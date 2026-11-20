@@ -6,7 +6,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const state = { summary: null, wg: null, logs: { source: "activity", entries: [], filter: "", level: "" },
-  traffic: { period: "today", data: null }, fwTab: "ipv6", lastConf: null, loading: false, tab: "overview" };
+  traffic: { period: "today", data: null }, fwTab: "ipv4", lastConf: null, loading: false, tab: "overview" };
 
 // ---- icons (24px stroke) ----------------------------------------------------
 const P = {
@@ -728,7 +728,7 @@ function renderFirewall() {
   const tab = state.fwTab;
   const svcPorts = Object.fromEntries(j.services.map((s) => [s.name, `${s.protocol} ${s.ports}`]));
   const services = [...new Set([...BUILTIN_SERVICES, ...j.services.map((s) => s.name)])];
-  const seg = `<div class="seg" role="group">${[["ipv6", `IPv6 rules (${j.ipv6_rules.length})`], ["ipv4", `IPv4 rules (${j.ipv4_rules.length})`], ["services", `Custom services (${j.services.length})`]]
+  const seg = `<div class="seg" role="group">${[["ipv4", `IPv4 rules (${j.ipv4_rules.length})`], ["ipv6", `IPv6 rules (${j.ipv6_rules.length})`], ["services", `Custom services (${j.services.length})`]]
     .map(([k, l]) => `<button data-act="fwtab" data-fw="${k}" aria-pressed="${k === tab}">${l}</button>`).join("")}</div>`;
   state.fwServices = services;
   let body;
