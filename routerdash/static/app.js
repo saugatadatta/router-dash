@@ -270,18 +270,39 @@ function renderOverview(s) {
     tile({ icon: "shield", label: "Firewall · Jio Gateway", value: jioOk ? enabledRules : "—", unit: jioOk ? `of ${rules} rules on` : "",
       meta: jioOk ? `${jio.ipv6_rules.length} IPv6 · ${jio.ipv4_rules.length} IPv4 · ${jio.services.length} custom services` : "" }),
   ];
-  const order = { bad: 0, warn: 1, info: 2, ok: 3 }; const tone = { bad: "bad", warn: "warn", info: "", ok: "ok" };
-  const iconFor = { bad: "x", warn: "alert", info: "info", ok: "check" };
-  const checks = [...(s.checks || [])].sort((a, b) => order[a.level] - order[b.level]);
-  const counts = ["ok", "warn", "bad"].map((l) => `${checks.filter((c) => c.level === l).length} ${l}`).join(" · ");
   $("#tab-overview").innerHTML = `
     ${flow}
     <div class="g4 mt">${tiles.join("")}</div>
-    <h2>At a glance <span class="muted">· ${counts}</span></h2>
-    <div class="checks">${checks.map((c) => `<div class="check ${c.level}"><span class="chipicon ${tone[c.level]}">${ico(iconFor[c.level])}</span>
-      <div class="body"><div class="title">${esc(c.title)}</div>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>
-      ${c.fix ? `<button class="btn small primary" data-act="fix" data-fix="${esc(c.fix)}">Fix</button>` : ""}</div>`).join("")}</div>`;
+    <div class="mt">${glanceBoard(s.checks || [])}</div>`;
   attachCharts($("#tab-overview"));
+}
+
+/* At a Glance: one board - a health bar, then each topic as a short list; problems open up in place. */
+const GLANCE_AREAS = [["internet", "Internet", "globe"], ["remote", "Remote access", "key"], ["privacy", "Privacy & DNS", "lock"],
+  ["storage", "USB storage", "disk"], ["routers", "Routers", "router"]];
+function glanceBoard(all) {
+  const order = { bad: 0, warn: 1, info: 2, ok: 3 }, n = (l) => all.filter((c) => c.level === l).length;
+  const ok = n("ok"), info = n("info"), issues = n("bad") + n("warn"), total = Math.max(1, all.length);
+  const seg = (count, cls) => count ? `<i class="${cls}" data-w="${(count / total) * 100}"></i>` : "";
+  const verdict = n("bad") ? `${n("bad") + n("warn")} need${n("bad") + n("warn") === 1 ? "s" : ""} attention` : n("warn") ? `${n("warn")} to look at` : "All healthy";
+  const head = `<div class="glance-head"><div><h3>At a Glance</h3><p>${esc(verdict)}</p></div>
+    <div class="glance-tally"><span class="ok"><b>${ok}</b> healthy</span>${issues ? `<span class="${n("bad") ? "bad" : "warn"}"><b>${issues}</b> to fix</span>` : ""}${info ? `<span><b>${info}</b> ${info === 1 ? "note" : "notes"}</span>` : ""}</div></div>
+    <div class="glance-bar" role="img" aria-label="${ok} healthy, ${issues} to fix, ${info} notes">${seg(n("bad"), "bad")}${seg(n("warn"), "warn")}${seg(ok, "ok")}${seg(info, "info")}</div>`;
+  const glyph = { ok: "check", warn: "alert", bad: "x", info: "info" };
+  const row = (c) => {
+    const open = c.level === "bad" || c.level === "warn";
+    return `<li class="${c.level}${open ? " open" : ""}"><span class="gstate">${ico(glyph[c.level])}</span>
+      <div class="gtext"><strong>${esc(c.title)}</strong>${c.detail ? `<span title="${esc(c.detail)}">${esc(c.detail)}</span>` : ""}</div>
+      ${c.fix ? `<button class="btn small primary" data-act="fix" data-fix="${esc(c.fix)}">Fix</button>` : ""}</li>`;
+  };
+  const groups = GLANCE_AREAS.map(([id, label, icon]) => {
+    const items = all.filter((c) => (c.area || "routers") === id).sort((a, b) => order[a.level] - order[b.level]);
+    if (!items.length) return "";
+    const worst = items[0].level, probs = items.filter((c) => c.level === "bad" || c.level === "warn").length;
+    return `<section class="glance-group ${worst}"><h4><span class="gicon">${ico(icon)}</span>${label}<em class="${probs ? worst : ""}">${probs ? `${probs} to fix` : "all good"}</em></h4>
+      <ul>${items.map(row).join("")}</ul></section>`;
+  }).join("");
+  return `<div class="card glance">${head}<div class="glance-groups">${groups}</div></div>`;
 }
 
 /* Internet card: live-looking status, both address families with their reachability, ISP line. */
@@ -504,6 +525,7 @@ function attachCharts(root) {
   $$(".chart[data-chart]", root).forEach((el) => columnChart(el, JSON.parse(el.dataset.chart)));
   $$(".hbar .bar[data-w]", root).forEach((b) => { b.style.width = `calc(${b.dataset.w}% - 70px)`; });
   $$(".bandbar .seg[data-w]", root).forEach((s) => { s.style.flexGrow = s.dataset.w; });
+  $$(".glance-bar i[data-w]", root).forEach((s) => { s.style.flexGrow = s.dataset.w; });
 }
 function columnChart(el, data) {
   const W = 720, H = 240, L = 52, R = 8, T = 10, B = 26, GAP = 2;

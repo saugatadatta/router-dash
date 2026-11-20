@@ -922,11 +922,24 @@ def suggested_endpoint(tp: dict) -> str:
     return f"[{v6}]:{port}" if v6 else ""
 
 
+# At a Glance groups each check under a topic, with a topic icon (first matching title prefix wins).
+CHECK_TOPICS = [
+    ("TP-Link Router not readable", "routers", "router"), ("Jio Gateway not readable", "routers", "fiber"),
+    ("IPv4 is behind", "internet", "globe"), ("Jio Gateway IPv6", "internet", "fiber"),
+    ("TP-Link Router has", "internet", "router"), ("Home devices", "internet", "home"), ("LAN devices", "internet", "home"),
+    ("WireGuard server", "remote", "key"), ("Router IPv6 changed", "remote", "qr"),
+    ("Jio Gateway lets", "remote", "shield"), ("Jio Gateway blocks", "remote", "shield"),
+    ("Secure DNS", "privacy", "lock"), ("VPN client", "privacy", "route"), ("Traffic statistics", "privacy", "chart"),
+    ("FTP", "storage", "disk"), ("Share ", "storage", "disk"),
+]
+
+
 def health_checks(tp: dict, jio: dict) -> list:
     checks = []
 
     def add(level, title, detail="", fix=None):
-        checks.append({"level": level, "title": title, "detail": detail, "fix": fix})
+        area, icon = next(((a, i) for p, a, i in CHECK_TOPICS if title.startswith(p)), ("routers", "info"))
+        checks.append({"level": level, "title": title, "detail": detail, "fix": fix, "area": area, "icon": icon})
 
     tp_ok, jio_ok = "error" not in tp and tp, "error" not in jio and jio
     if not tp_ok:
