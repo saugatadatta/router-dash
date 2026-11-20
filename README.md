@@ -1,0 +1,99 @@
+# RouterDash
+
+One local web page for the home network: the **Jio Centrum gateway** (ISP router, `192.168.29.1`)
+and the **TP-Link Archer** behind it (`192.168.0.1`) - status, live throughput, traffic history,
+WireGuard devices with QR codes, Jio firewall rules, TP-Link routing and logs.
+
+## Run
+
+```powershell
+.\run.ps1
+```
+
+The first run creates `.venv` and installs the packages in `requirements.txt`, then opens
+<http://127.0.0.1:8765/>. Use `.\run.ps1 --port 9000` for another port, or `--no-browser` to skip opening the browser.
+It needs Python 3.10+ and a PC on the TP-Link network (it talks to both routers directly).
+
+## What's on it
+
+| Section | Shows / does |
+|---|---|
+| **Overview** | Network path (internet → Jio → TP-Link → home), 8 tiles (internet, router IPv6, **live throughput**, traffic today, WireGuard, NAS, clients, secure DNS), *At a glance* health checks (one-click **Fix** if the Jio WireGuard rule is missing), today's traffic chart and top devices. |
+| **Jio Gateway** (main gateway) | Firmware/serial/uptime, WAN IPv4 (CGNAT flag), WAN IPv6, LAN IPv6, Wi-Fi networks, port counters, LAN clients; plus *Gateway details* (9 more gateway pages, ~15 s) read in the background right after each start-up / Refresh read, in the same session, so they are usually ready before you open the tab (cached 5 min; an incomplete read - e.g. another admin session took over - is retried once and never replaces good data): system uptime & hardware, router time / time zone / NTP, LAN & DHCP range/lease, security (DMZ v4/v6, UPnP, WAN ping, DoS protections) and Jio Wi-Fi clients with connected time. |
+| **TP-Link** | System (live CPU / memory), WAN, IPv6, **secure DNS (DoT/DoH, strict mode, servers)**, Wi-Fi networks, USB storage + sharing services, shared folders, VPN client, live throughput (download and upload lines), client list. |
+| **Traffic** | TP-Link traffic statistics for today (hourly), the last 7 days or the last 30 days: total, average, peak, chart with tooltips + table view, top devices; plus the Jio WAN counters. |
+| **WireGuard** | Server state, devices, **connected clients right now** (with Disconnect), access mode, create a device → QR code + `.conf`, re-show the QR, delete. |
+| **Firewall** (Jio) | IPv6 rules, IPv4 rules and custom services in full-width tables. **New / Edit** open in a popup; enable/disable switch and delete per rule; add/delete custom services. |
+| **Remote Access check** (WireGuard Server page) | Checks every link a phone needs: Jio Gateway IPv6, TP-Link Router public IPv6, the Jio inbound rule for the WireGuard port, WireGuard server on *and* its interface up, devices present, and for each device whether its QR was issued by RouterDash with the current router address and server key (configs exported by the TP-Link app point at `all.ddnskey.com` and cannot work). Shown as a **connection path** in the order a phone's traffic travels - Internet → Gateway rule → Router IPv6 → WireGuard → Phone configs → Connected - each step an icon in a green / amber / red ring with a short caption (hover for the full detail), dashed links where something is wrong. Only real problems are listed below it, each with its one-click fix; when all is well a single line says so. Runs on every visit and every 5 min in the background (sidebar badge). Optional **Auto-repair** restarts a stuck server and restores the Jio rule by itself; it never turns on a server you switched off. |
+| **VPN Merge** (TP-Link) | The router's *VPN Merge (Multi-VPN Clients)*: master on/off; VPN client profiles (WireGuard, OpenVPN via `.ovpn` upload, PPTP, L2TP/IPsec) with live connection status, connect/disconnect, kill switch, create / edit / delete (paste a WireGuard `.conf` to fill the form; stored secrets are never sent to the browser, blank = keep); devices: "selected devices" or "all devices → one profile", add devices, change a device's profile, on/off per device, remove. |
+| **Client actions** (TP-Link tab, and rename also from *Traffic → Live Traffic by Client*) | Rename a client (letters, digits, - _; the new name shows at once in every list, no refresh), block / unblock it (Access Control deny list; refuses to block the PC running RouterDash; respects an allow-list setup). |
+| **Routing** (TP-Link) | Live routing table and static routes; add (popup) / delete static routes. |
+| **Logs** | RouterDash's own activity log (every change it makes, every failure) and the TP-Link system log, with filter and level selector. |
+| **Settings** | Router addresses, username and password (saved), *Test login*, **Change router password** (changes it on the router, then saves the new one). |
+
+### Live status
+
+While the page is open, a background thread samples the TP-Link every **5 s** (throughput, CPU, memory, clients,
+connected WireGuard devices) and keeps the last 10 minutes. The page updates the tiles in place - no refresh needed.
+Sampling stops 30 s after the last browser tab closes. The Jio Gateway is too slow for live polling, so its data
+refreshes with **Refresh** (cached for 60 s).
+
+**Sessions are kept alive while the app is open.** Logging in costs ~4 s (TP-Link) and ~10 s (Jio); requests after
+that take ~0.5 s and ~1-3 s. So RouterDash keeps one login per router: the TP-Link stays warm through the 5 s
+sampling, and the Jio Gateway gets one small page request a minute. Once you close the app, keep-alive stops and
+both routers are logged out within ~2 minutes, freeing their single admin slot. If the Jio Gateway already has an
+admin session (e.g. its own web page), RouterDash takes it over the same way the page's *Forced Login → Continue* does.
+
+Measured: Jio part of a full read ~28 s cold → ~15 s warm; a Jio firewall read ~4 s warm; TP-Link changes ~1-3 s.
+
+## Where things are stored
+
+- Router addresses/usernames: `%APPDATA%\RouterDash\config.json`
+- Activity log: `%APPDATA%\RouterDash\activity.jsonl` (newest 5000 entries; no passwords or keys)
+- Router passwords: **Windows Credential Manager**, service `RouterDash` (entries `tplink`, `jio`). Never written to disk by the app, never sent to the browser.
+- WireGuard private keys live on the router; the app only fetches a device's config when you click *QR / config*.
+
+## Security model
+
+- Listens on `127.0.0.1` only.
+- Every change needs a per-run token embedded in the page, sent as a header with a JSON body; requests with any other `Host` header are refused. This stops other websites in the same browser from driving the routers (CSRF / DNS rebinding).
+- Strict Content-Security-Policy, no external scripts or fonts.
+
+## Good to know
+
+- **If the start screen stays up,** it now says why: a script error while starting, or *RouterDash may have stopped while the page was loading* (after 10 s), with a Reload button.
+- **One admin session per router.** Both routers allow a single admin login. While RouterDash is open it holds both sessions, so a router's own web page will log you out (and vice versa). Close RouterDash and wait ~2 minutes to use a router's own page undisturbed.
+- **Endpoint = IPv6 literal.** New device configs use `[router IPv6]:51820`, because the WireGuard Android app prefers IPv4 when a hostname has both A and AAAA records, and the IPv4 here is CGNAT. If Jio changes your prefix, the Overview warns you; re-issue the QR codes from the WireGuard tab.
+- **Units.** Traffic values come from the routers in KiB and are shown base-1024 (like the routers' own pages). Live throughput uses the same maths as the TP-Link UI (bytes/s × 8 ÷ 1024²). The Jio Gateway's byte counters are not shown as usage: they are 32-bit (wrap at 4 GB) and, measured against the live WAN speed, count only ~10% of the traffic (the rest takes a hardware fast path), so only its packet drop/error counts and uptime are used. TP-Link Router traffic totals count everything through the router, including LAN traffic to the router itself (e.g. the USB NAS).
+- **Clients include Wi-Fi 7 MLO devices.** The TP-Link's `client_status` list leaves out devices on MLO (multi-link); RouterDash merges in the TP-Link app's own list (`loadSpeed`), so the Clients card and Live Traffic agree.
+- **Usage History is the TP-Link Router's own data, unchanged** - the same totals, averages and hourly / daily figures as its Traffic Statistics page, stacked the same way (top device, 2nd device, other devices). Known router quirks show through as-is (seen on the BE400, fw 1.4.3): hourly slots aren't cleared at midnight, the hourly counter can get stuck adding up (one slot then mirrors the current hour), and the daily log skips days.
+- **IPv4 rules on the Jio gateway** filter traffic from its LAN (the TP-Link) to the internet - inbound IPv4 can't happen behind CGNAT.
+- Jio firewall changes take ~6-10 s with a warm session (the router's own dialog + save + re-reading the rules), ~20 s if it has to log in first.
+
+## Tested
+
+Against an Archer BE400 (firmware 1.4.3) and a Jio JCO4032 (SRCMTF1_JCO4032_R2.59.1), with throwaway objects that were removed afterwards:
+dashboard reads, health checks, live sampling, traffic (today/week/month), routing table + static route add/delete,
+Jio IPv4/IPv6 rule add / edit / enable / disable / delete, custom service add/delete, input validation,
+WireGuard device create / export / delete, Test login, the activity log and the request guards.
+
+**Not exercised on the live routers:** *Change router password* (both), WireGuard *Disconnect* (needs a connected
+device), and the Jio **Fix** button. They follow the exact requests the routers' own web pages send. The first time
+you change a password, keep the old one handy; if the re-login check fails the app keeps the previous password in
+Credential Manager as `tplink_previous` / `jio_previous`.
+
+## Files
+
+```
+run.ps1               start script (creates .venv on first run)
+requirements.txt
+routerdash/
+  __main__.py         entry point (python -m routerdash)
+  app.py              Flask routes, health checks, live sampler, request guards
+  tplink.py           TP-Link client (uses tplinkrouterc6u for login/encryption; v2 JSON endpoints)
+  jio.py              Jio Centrum client (session, HTML parsing, firewall, services, statistics, password)
+  activity.py         RouterDash activity log
+  store.py            config file + Credential Manager
+  templates/index.html
+  static/app.js, static/style.css
+```

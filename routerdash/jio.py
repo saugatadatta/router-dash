@@ -1,0 +1,540 @@
+"""Jio Centrum home gateway (TeamF1 firmware, e.g. JCO4032) client.
+
+The web UI is server-rendered HTML behind a cookie session (TeamF1Login) plus a per-page
+CSRF token. Only one admin session is allowed, so every operation logs in, does its work and
+logs out again.
+"""
+from __future__ import annotations
+
+import html
+import ipaddress
+import re
+import time
+import threading
+from contextlib import contextmanager
+from html.parser import HTMLParser
+
+import requests
+
+_LOCK = threading.Lock()
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RouterDash"
+# Logging in costs ~10 s, each page after that ~1-3 s, and an idle session stays valid for minutes,
+# so one logged-in session is kept and reused. It is logged out after IDLE_LOGOUT seconds unused,
+# which frees the gateway's single admin slot for its own web page.
+IDLE_LOGOUT = 120
+_SHARED: dict = {"s": None, "key": None, "last": 0.0}
+
+
+class JioError(Exception):
+    pass
+
+
+def _logout(s, cgi: str) -> None:
+    try:
+        s.get(cgi, params={"page": "index.html"}, headers={"Referer": cgi}, timeout=10)
+    except requests.RequestException:
+        pass
+    s.close()
+
+
+def drop_shared() -> None:
+    s, key = _SHARED["s"], _SHARED["key"]
+    _SHARED.update(s=None, key=None, last=0.0)
+    if s is not None and key:
+        _logout(s, key[0] + "/platform.cgi")
+
+
+def reap_idle() -> None:
+    if _SHARED["s"] is None or time.time() - _SHARED["last"] < IDLE_LOGOUT:
+        return
+    if _LOCK.acquire(blocking=False):
+        try:
+            if _SHARED["s"] is not None and time.time() - _SHARED["last"] >= IDLE_LOGOUT:
+                drop_shared()
+        finally:
+            _LOCK.release()
+
+
+def forget_session() -> None:
+    with _LOCK:
+        drop_shared()
+
+
+class Jio:
+    def __init__(self, host: str, username: str, password: str) -> None:
+        if not password:
+            raise JioError("No Jio password saved yet - add it under Settings.")
+        self.host, self.username, self.password = host.rstrip("/"), username, password
+        self.s: requests.Session | None = None
+
+    @property
+    def cgi(self) -> str:
+        return self.host + "/platform.cgi"
+
+    # ---- session ------------------------------------------------------------
+    @contextmanager
+    def session(self):
+        with _LOCK:
+            key = (self.host, self.username, self.password)
+            if _SHARED["s"] is not None and _SHARED["key"] == key and time.time() - _SHARED["last"] < IDLE_LOGOUT:
+                self.s, self._reused = _SHARED["s"], True      # validated lazily: page() re-logs in on a 401
+            else:
+                drop_shared()
+                self.s, self._reused = requests.Session(), False
+                self.s.headers.update({"User-Agent": UA})
+                self._login()
+                _SHARED.update(s=self.s, key=key, last=time.time())
+            try:
+                yield self
+            finally:
+                _SHARED["last"] = time.time()
+                self.s = None
+
+    def _relogin(self) -> None:
+        self.s.cookies.clear()
+        self._login()
+        self._reused = False
+
+    def _login(self) -> None:
+        try:
+            self.s.get(self.host + "/", timeout=10)
+            r = self.s.post(self.cgi, timeout=20, headers={"Referer": self.host + "/"}, data={
+                "thispage": "index.html",
+                "users.username": self.username,
+                "users.password": self.password,
+                "button.login.users.dashboard": "Login",
+            })
+            # Another admin session exists (e.g. the gateway's own web page, or a RouterDash process that
+            # didn't log out): the UI then shows "Forced Login" and the session only becomes valid after
+            # Continue. Send the same request its continueValidate() does, so this login takes over.
+            m = re.search(r"An Active Session already exists for the User '([^']+)'", r.text)
+            if m:
+                r = self.s.post(self.cgi, timeout=20, headers={"Referer": self.cgi, "X-Requested-With": "XMLHttpRequest"}, data={
+                    "button.continue.index": "Continue", "thispage": "index.html",
+                    "tf1_hTmp1": "1", "tf1_hTmp2": "1", "loginSession.username": m.group(1),
+                })
+                r = self.s.get(self.cgi, params={"page": "wanStatus.html"}, headers={"Referer": self.cgi}, timeout=20)
+        except requests.RequestException as e:
+            raise JioError(f"Jio router not reachable at {self.host}: {e}") from e
+        if "logOut" not in r.text and "tf1_logoutAnchor" not in r.text:
+            msg = _first(re.findall(r'class="loginError"[^>]*>([^<]+)', r.text)) or "check username/password"
+            raise JioError(f"Jio login failed: {msg.strip()}")
+
+    def page(self, name: str) -> str:
+        r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
+        if "401 Unauthorized" in r.text and getattr(self, "_reused", False):
+            self._relogin()  # kept session expired / was taken over - log in again once and retry
+            r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
+        if "401 Unauthorized" in r.text:
+            raise JioError(f"Jio session dropped while reading {name}")
+        return r.text
+
+    def post(self, data: dict, referer_page: str, ajax: bool = False) -> str:
+        headers = {"Referer": f"{self.cgi}?page={referer_page}"}
+        if ajax:
+            headers["X-Requested-With"] = "XMLHttpRequest"
+        r = self.s.post(self.cgi, data=data, headers=headers, timeout=25)
+        if "401 Unauthorized" in r.text:
+            raise JioError("Jio rejected the request (session/token)")
+        return r.text
+
+    # ---- dashboard data -------------------------------------------------------
+    def summary(self) -> dict:
+        wan_html = self.page("wanStatus.html")
+        wan = label_values(wan_html)
+        # Firmware / serial are in every page header; the dashboard page itself takes ~8 s to render.
+        firmware = _first(re.findall(r"Firmware Version<br>\s*<span>([^<]+)</span>", wan_html)) or ""
+        serial = _first(re.findall(r"Serial Number<br>\s*<span>([^<]+)</span>", wan_html)) or ""
+        model = _first(re.findall(r"_(JC[A-Z]?\d{3,5})_", firmware)) or "Jio Centrum"
+        lan_clients = table_rows(self.page("lanDhcpLeasedClients.html"))
+        wifi = table_rows(self.page("wirelessStatus.html"))
+        rules = self.rules()
+        services = self.services()
+        lan6 = form_values(self.page("lanIPv6Config.html"))
+        mapt = form_values(self.page("maptConfiguration.html"))
+        stats = self.statistics()
+
+        ipv6 = [a for a in _as_list(wan.get("IPv6 IP Address")) if not a.lower().startswith("fe80")]
+        v4 = _first(_as_list(wan.get("IPv4 IP Address"))) or ""
+        v4_ip = v4.split("/")[0].strip()
+        return {
+            "model": model,
+            "firmware": firmware.strip(),
+            "serial": serial.strip(),
+            "wan": {
+                "ipv4": v4_ip,
+                "ipv4_mask": v4.split("/")[1].strip() if "/" in v4 else "",
+                "cgnat": is_cgnat(v4_ip),
+                "ipv4_state": _first(_as_list(wan.get("IPv4 Connection State"))) or "",
+                "ipv6": ipv6,
+                "ipv6_state": _first(_as_list(wan.get("IPv6 Connection State"))) or "",
+                "ipv6_type": _first(_as_list(wan.get("IPv6 Connection Type"))) or "",
+                "gpon": _first(_as_list(wan.get("GPON State"))) or "",
+                "dns4": _first(_as_list(wan.get("IPv4 Primary DNS"))) or "",
+                "dns6": _first(_as_list(wan.get("IPv6 Primary DNS"))) or "",
+            },
+            "lan_ipv6": {"address": lan6.get("StaticIp", ""), "prefix_len": lan6.get("PrefixLength", ""),
+                          "prefix_delegation": lan6.get("prefixDelegation") == "1"},
+            "mapt_enabled": mapt.get("enable") == "1",
+            "lan_clients": [{"ipv4": r[0], "ipv6": "" if r[1] == "Not Available" else r[1], "mac": r[2]}
+                            for r in lan_clients if len(r) >= 3],
+            "wifi": [{"ssid": r[0], "security": r[1]} for r in wifi if r],
+            "ipv4_rules": rules["ipv4"],
+            "ipv6_rules": rules["ipv6"],
+            "services": services,
+            "stats": stats,
+        }
+
+    # ---- statistics -------------------------------------------------------------
+    def statistics(self) -> dict:
+        """Port + Wi-Fi counters. Byte counters are 32-bit on this firmware and wrap at 4 GiB."""
+        page = self.page("deviceStatistics.html")
+        tables = [_all_rows(t) for t in re.findall(r"(?is)<table.*?</table>", page)]
+        ports, aps = [], []
+        for t in tables:
+            if not t:
+                continue
+            head = [h.lower() for h in t[0]]
+            if head and head[0] == "port":
+                for r in t[1:]:
+                    if len(r) >= 11:
+                        ports.append({"port": r[0], "tx_pkts": _int(r[1]), "rx_pkts": _int(r[2]), "tx_bytes": _int(r[3]),
+                                      "rx_bytes": _int(r[4]), "drop_tx": _int(r[5]), "drop_rx": _int(r[6]),
+                                      "err_tx": _int(r[7]), "err_rx": _int(r[8]), "uptime": r[10]})
+            elif head and head[0] == "ap name":
+                for r in t[1:]:
+                    if len(r) >= 10 and (_int(r[3]) or _int(r[4])):
+                        aps.append({"ap": r[0], "rx_pkts": _int(r[1]), "tx_pkts": _int(r[2]),
+                                    "rx_bytes": _int(r[3]), "tx_bytes": _int(r[4]), "err_rx": _int(r[5]), "err_tx": _int(r[6])})
+        return {"ports": ports, "wifi": aps}
+
+    # ---- extra details (Jio tab only; ~10 s once logged in) -----------------------------
+    def details(self) -> dict:
+        dev = label_values(self.page("deviceStatus.html"))
+        wifi_clients = table_rows(self.page("wirelessClients.html"))
+        dmz4 = form_values(self.page("dmzHost.html"))
+        dmz6 = form_values(self.page("dmzV6Host.html"))
+        upnp = form_values(self.page("upnpConfig.html"))
+        tm_html = self.page("dateAndTime.html")
+        tm, tmf = label_values(tm_html), form_values(tm_html)
+        lan = label_values(self.page("lanStatus.html"))
+        lan4 = form_values(self.page("lanIPv4Config.html"))
+        atk = form_values(self.page("specificAttacks.html"))
+        wifi_on = form_values(self.page("wifiOnOff.html")).get("wifiOn")
+        first = lambda d, k: _first(_as_list(d.get(k))) or ""  # noqa: E731
+        return {
+            "system": {"model": first(dev, "Model Name"), "hardware": first(dev, "Hardware Version"),
+                       "uptime": first(dev, "Uptime"), "wifi_enabled": wifi_on == "1"},
+            "time": {"now": first(tm, "Current Router Time"), "zone": first(tm, "Time Zone"),
+                     "ntp": tmf.get("enabled") == "1",
+                     "servers": [s for s in (tmf.get("server1"), tmf.get("server2")) if s],
+                     "resync_min": tmf.get("reSyncNtpVal")},
+            "lan": {"mac": first(lan, "MAC Address"), "ipv4": first(lan, "IPv4 IP Address"),
+                    "ipv6": [a for a in " ".join(_as_list(lan.get("IPv6 IP Address"))).split() if a],
+                    "dhcp4": first(lan, "IPv4 DHCP Server"), "dhcp_relay": first(lan, "IPv4 DHCP Relay"),
+                    "dhcp6": first(lan, "IPv6 DHCP Server"),
+                    "dhcp_range": f"{lan4.get('dhcpStartIP', '')} – {lan4.get('dhcpStopIP', '')}".strip(" –"),
+                    "lease_hours": lan4.get("dhcpLeaseTime")},
+            "security": {
+                "dmz4": dmz4.get("dmz.enableDmz") == "1", "dmz4_host": dmz4.get("dmz.ipAddr", ""),
+                "dmz6": dmz6.get("dmz6.enableDmz") == "1", "dmz6_host": dmz6.get("dmz6.ipAddr", ""),
+                "upnp": upnp.get("upnpEnable") == "1",
+                "wan_ping": atk.get("ExternalPing") == "1",
+                "protections": {"Smurf": atk.get("SmurfAttack") == "1", "Ping of death": atk.get("PodAttack") == "1",
+                                "Fraggle": atk.get("FraggleAttack") == "1", "DNS amplification": atk.get("DnsAmpAttack") == "1"},
+            },
+            "wifi_clients": [{"ap": r[0], "mac": r[1], "security": r[2], "connected": _short_duration(r[5]) if len(r) > 5 else ""}
+                             for r in wifi_clients if len(r) >= 2],
+        }
+
+    # ---- firewall ------------------------------------------------------------------
+    RULE_PAGES = {
+        "ipv4": {"page": "firewallRules.html", "prefix": "firewallRules", "table": "firewallRules",
+                 "add": "button.add.firewallRules.firewallRules", "edit": "button.edit.firewallRules.firewallRules",
+                 "save": "button.config.firewallRules.firewallRules"},
+        "ipv6": {"page": "firewallRulesIPv6.html", "prefix": "firewallRules6", "table": "firewallRulesIPv6",
+                 "add": "button.add.firewallRules.firewallRulesIPv6", "edit": "button.edit.firewallRules6.firewallRulesIPv6",
+                 "save": "button.config.firewallRulesIPv6.firewallRulesIPv6"},
+    }
+
+    def rules(self) -> dict:
+        out = {}
+        for fam, cfg in self.RULE_PAGES.items():
+            rows = table_rows(self.page(cfg["page"]), with_ids=True)
+            items = []
+            for rid, r in rows:
+                if fam == "ipv6" and len(r) >= 7:
+                    items.append({"id": rid, "status": r[0], "direction": r[1], "service": r[2], "action": r[3],
+                                  "schedule": r[4], "source": r[5], "destination": r[6]})
+                elif fam == "ipv4" and len(r) >= 6:
+                    items.append({"id": rid, "status": r[0], "direction": "Outbound", "service": r[1], "action": r[2],
+                                  "schedule": r[3], "source": r[4], "destination": r[5]})
+            out[fam] = items
+        return out
+
+    def rule_options(self) -> dict:
+        """Service names the rule dialogs accept (built-ins + custom services) and schedules."""
+        cfg = self.RULE_PAGES["ipv6"]
+        dialog = self.post({cfg["add"] + ".-1": "add", "thispage": cfg["page"], "id": "-1"}, cfg["page"], ajax=True)
+        return {"services": _select_options(dialog, "ServiceName"), "schedules": _select_options(dialog, "ScheduleName")}
+
+    def add_rule(self, family: str, service: str, action: str, direction: str = "Inbound",
+                 source: tuple[str, str, str] = ("0", "", ""), destination: tuple[str, str, str] = ("0", "", ""),
+                 schedule: str = "No Schedule") -> None:
+        self._submit_rule(family, None, service, action, direction, source, destination, schedule)
+
+    def edit_rule(self, family: str, rule_id: str, service: str, action: str, direction: str = "Inbound",
+                  source: tuple[str, str, str] = ("0", "", ""), destination: tuple[str, str, str] = ("0", "", ""),
+                  schedule: str = "No Schedule") -> None:
+        self._submit_rule(family, rule_id, service, action, direction, source, destination, schedule)
+
+    def _submit_rule(self, family, rule_id, service, action, direction, source, destination, schedule) -> None:
+        """Opens the router's add/edit dialog (as its UI does), then posts the form back."""
+        cfg = self._rule_cfg(family)
+        if action not in ("ACCEPT", "DROP"):
+            raise JioError("Action must be ACCEPT or DROP")
+        if rule_id is None:
+            n = "-1"
+            self.page(cfg["page"])
+            dialog = self.post({cfg["add"] + ".-1": "add", "thispage": cfg["page"], "id": "-1"}, cfg["page"], ajax=True)
+        else:
+            n = _row_num(rule_id, cfg["prefix"])
+            self.page(cfg["page"])
+            dialog = self.post({f"{cfg['edit']}.{n}": "edit", "thispage": cfg["page"], "configRowId": n}, cfg["page"], ajax=True)
+        allowed = _select_options(dialog, "ServiceName")
+        if service not in allowed:
+            raise JioError(f"Unknown service '{service}'. Create it under Custom services first.")
+        data = {"thispage": cfg["page"], "token": _popup_token(dialog), "ServiceName": service, "Action": action,
+                "ScheduleName": schedule or "No Schedule", f"{cfg['save']}.{n}": "Save"}
+        log_level = re.search(r'<input[^>]*type="radio"[^>]*checked[^>]*name="LogLevel"[^>]*value="(\d+)"', dialog)
+        if log_level:  # IPv4 dialog only; keep whatever the rule had (new rules: the form default)
+            data["LogLevel"] = log_level.group(1)
+        if family == "ipv6":
+            if direction not in ("Inbound", "Outbound"):
+                raise JioError("Direction must be Inbound or Outbound")
+            data["Direction"] = direction
+        # The browser only submits address fields that are enabled for the chosen type.
+        for prefix, (kind, start, end) in (("Source", source), ("Destination", destination)):
+            if kind not in ("0", "1", "2"):
+                raise JioError(f"{prefix} type must be any, single or range")
+            data[f"{prefix}AddressType"] = kind
+            if kind in ("1", "2"):
+                _check_ip(start, family)
+                data[f"{prefix}AddressStart"] = start
+            if kind == "2":
+                _check_ip(end, family)
+                data[f"{prefix}AddressEnd"] = end
+        self.post(data, cfg["page"])
+
+    def delete_rule(self, family: str, rule_id: str) -> None:
+        cfg = self._rule_cfg(family)
+        self._row_action(cfg["page"], {f"{cfg['prefix']}.checkbox": _row_num(rule_id, cfg["prefix"]),
+                                       f"button.delete.{cfg['prefix']}.{cfg['table']}": "delete"})
+
+    def set_rule_enabled(self, family: str, rule_id: str, enabled: bool) -> None:
+        cfg = self._rule_cfg(family)
+        status = "enable" if enabled else "disable"
+        self._row_action(cfg["page"], {f"{cfg['prefix']}.checkbox": _row_num(rule_id, cfg["prefix"]),
+                                       f"button.{status}.{cfg['prefix']}.{cfg['table']}": status})
+
+    def _rule_cfg(self, family: str) -> dict:
+        if family not in self.RULE_PAGES:
+            raise JioError("family must be ipv4 or ipv6")
+        return self.RULE_PAGES[family]
+
+    def _row_action(self, page_name: str, fields: dict) -> None:
+        """Mimics the UI's deleteRows()/changeRowStauts(): row id + button name + the page's form token."""
+        page = self.page(page_name)
+        m = re.search(r'id="tf1_form_hid_token"\s+value="([a-z]+)"', page)
+        if not m:
+            raise JioError(f"Could not find the form token on {page_name}")
+        self.post({"thispage": page_name, "token": m.group(1), **fields}, page_name)
+
+    # ---- custom services ---------------------------------------------------------------
+    def services(self) -> list:
+        return [{"id": rid, "name": r[0], "protocol": r[1], "ports": r[2]}
+                for rid, r in table_rows(self.page("customServices.html"), with_ids=True) if len(r) >= 3]
+
+    def add_service(self, name: str, protocol: str, port_start: int, port_end: int | None = None) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name or ""):
+            raise JioError("Service name: letters, digits, - or _ (max 32)")
+        proto = {"TCP": "6", "UDP": "17"}.get((protocol or "").upper())
+        if not proto:
+            raise JioError("Protocol must be TCP or UDP")
+        port_end = port_end or port_start
+        if not (1 <= int(port_start) <= int(port_end) <= 65535):
+            raise JioError("Ports must be 1-65535 and start <= end")
+        if any(s["name"] == name for s in self.services()):
+            raise JioError(f"A service called {name} already exists")
+        dialog = self.post({"button.add.customServices.customServices.-1": "add", "thispage": "customServices.html", "id": "-1"},
+                           "customServices.html", ajax=True)
+        self.post({
+            "thispage": "customServices.html", "token": _popup_token(dialog), "ServiceName": name, "oldServiceName": "",
+            "Protocol": proto, "PortType": "1", "DestinationPortStart": str(port_start),
+            "DestinationPortEnd": str(port_end), "MultiPort": "",
+            "button.config.customServices.customServices.-1": "Save",
+        }, "customServices.html")
+
+    def ensure_service(self, name: str, protocol: str, port: int) -> None:
+        if not any(s["name"] == name for s in self.services()):
+            self.add_service(name, protocol, port)
+
+    def delete_service(self, service_id: str) -> None:
+        self._row_action("customServices.html", {"customServices.checkbox": _row_num(service_id, "customServices"),
+                                                  "button.delete.customServices.customServices": "delete"})
+
+    def add_inbound_ipv6_rule(self, service: str, destination: str = "") -> None:
+        self.add_rule("ipv6", service, "ACCEPT", "Inbound",
+                      destination=("1", destination, "") if destination else ("0", "", ""))
+
+    # ---- admin password -----------------------------------------------------------
+    def change_password(self, new: str) -> None:
+        problem = jio_password_problem(new)
+        if problem:
+            raise JioError(problem)
+        page = self.page("changePassword.html")
+        m = re.search(r'name="token"\s+value="([a-z]+)"\s+id="tf1_token_changePassword"', page)
+        if not m:
+            raise JioError("Could not find the change-password form token")
+        self.post({
+            "button.changePassword.changePassword": "changwPwd",  # sic - matches the router UI
+            "thispage": "changePassword.html",
+            "adminNewPassword": "", "adminCnfPassword": "", "guestNewPassword": "", "guestCnfPassword": "",
+            "pwdExp": new, "pwdExpCnfm": new, "token": m.group(1),
+        }, "changePassword.html", ajax=True)
+
+
+def jio_password_problem(pw: str) -> str:
+    if not 8 <= len(pw) <= 32:
+        return "Jio passwords must be 8-32 characters."
+    if any(c in pw for c in "'\" |;"):
+        return "Jio passwords cannot contain spaces, quotes, | or ;"
+    if "jiocentrum" in pw.lower():
+        return "Jio does not allow passwords containing 'jiocentrum'."
+    return ""
+
+
+# ---- HTML parsing helpers ---------------------------------------------------------
+class _LabelParser(HTMLParser):
+    """Collects <label>text</label> followed by one or more <p>value</p> siblings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.out: dict[str, list[str]] = {}
+        self._in, self._buf, self._label = None, [], None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("label", "p"):
+            self._in, self._buf = tag, []
+
+    def handle_endtag(self, tag):
+        if tag != self._in:
+            return
+        text = " ".join("".join(self._buf).split())
+        if tag == "label":
+            self._label = text or None
+        elif tag == "p" and self._label and text:
+            self.out.setdefault(self._label, []).append(text)
+        self._in = None
+
+    def handle_data(self, data):
+        if self._in:
+            self._buf.append(data)
+
+
+def label_values(page: str) -> dict:
+    p = _LabelParser()
+    p.feed(re.sub(r"(?is)<script\b.*?</script>", "", page))
+    return p.out
+
+
+def table_rows(page: str, with_ids: bool = False):
+    m = re.search(r'(?is)<table[^>]*id="recordsData".*?</table>', page)
+    if not m:
+        return []
+    rows = []
+    for tr in re.finditer(r'(?is)<tr([^>]*)>(.*?)</tr>', m.group(0)):
+        cells = [html.unescape(" ".join(re.sub(r"(?s)<[^>]+>", " ", c).split()))
+                 for c in re.findall(r'(?is)<td[^>]*>(.*?)</td>', tr.group(2))]
+        cells = [c for c in cells if c]  # drops the empty checkbox column
+        if not cells:
+            continue
+        if with_ids:
+            rows.append((_first(re.findall(r'\bid="([^"]+)"', tr.group(1))) or "", cells))
+        else:
+            rows.append(cells)
+    return rows
+
+
+def form_values(page: str) -> dict:
+    out = {}
+    for tag in re.findall(r"(?is)<input\b[^>]*>", page):
+        n = re.search(r'name="([^"]+)"', tag)
+        v = re.search(r'value="([^"]*)"', tag)
+        if n and n.group(1) not in out:
+            out[n.group(1)] = html.unescape(v.group(1)) if v else ""
+    return out
+
+
+def _all_rows(table_html: str) -> list:
+    return [[html.unescape(" ".join(re.sub(r"(?s)<[^>]+>", " ", c).replace("&nbsp;", " ").split()))
+             for c in re.findall(r"(?is)<t[hd][^>]*>(.*?)</t[hd]>", tr)]
+            for tr in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", table_html)]
+
+
+def _select_options(page: str, name: str) -> list:
+    m = re.search(rf'(?is)<select[^>]*name="{re.escape(name)}"[^>]*>(.*?)</select>', page)
+    return [html.unescape(v) for v in re.findall(r'(?is)<option[^>]*value="([^"]*)"', m.group(1))] if m else []
+
+
+def _check_ip(value: str, family: str) -> None:
+    try:
+        ip = ipaddress.ip_address((value or "").strip())
+    except ValueError as e:
+        raise JioError(f"'{value}' is not a valid IP address") from e
+    if (family == "ipv4") != (ip.version == 4):
+        raise JioError(f"{value} is not an {family.upper()} address")
+
+
+def _short_duration(text: str) -> str:
+    """'1 days, 2 hours, 14 minutes, 28 seconds' -> '1d 2h 14m'."""
+    parts = dict((u[0], int(n)) for n, u in re.findall(r"(\d+)\s*(day|hour|minute|second)", text or ""))
+    d, h, m = parts.get("d", 0), parts.get("h", 0), parts.get("m", 0)
+    return (f"{d}d " if d else "") + (f"{h}h " if d or h else "") + f"{m}m" if parts else text
+
+
+def _row_num(row_id: str, prefix: str) -> str:
+    """Table rows carry ids like 'firewallRules13'; the UI's deleteRows()/changeRowStauts()
+    strip the row prefix and submit just '13' (IPv6 rows have bare ids already)."""
+    rid = str(row_id)
+    return rid[len(prefix):] if rid.startswith(prefix) and rid[len(prefix):].isdigit() else rid
+
+
+def _int(v) -> int:
+    try:
+        return int(str(v).replace(",", ""))
+    except ValueError:
+        return 0
+
+
+def _popup_token(dialog_html: str) -> str:
+    m = re.search(r'name="token"\s+value="([a-z]+)"\s+id="tf1_popupform_hid_token"', dialog_html)
+    if not m:
+        raise JioError("Could not open the Jio dialog (no form token)")
+    return m.group(1)
+
+
+def is_cgnat(ip: str) -> bool:
+    parts = ip.split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return False
+    a, b = int(parts[0]), int(parts[1])
+    return a == 10 or (a == 100 and 64 <= b <= 127) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+
+
+def _as_list(v):
+    return v if isinstance(v, list) else ([v] if v else [])
+
+
+def _first(v):
+    return v[0] if v else None

@@ -1,0 +1,5 @@
+flask>=3.0
+tplinkrouterc6u>=5.41
+requests>=2.31
+qrcode>=7.4
+keyring>=25.0

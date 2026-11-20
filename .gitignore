@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Never commit secrets: router passwords live in Windows Credential Manager and
+# settings/logs in %APPDATA%\RouterDash, but keep stray copies out too
+*.conf
+*.key
+*.pem
+.env
+config.json
+activity.jsonl
+*.log

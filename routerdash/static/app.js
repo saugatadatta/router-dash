@@ -1,0 +1,1285 @@
+"use strict";
+/* RouterDash front end. No frameworks, no external assets (strict CSP). */
+const TOKEN = document.querySelector('meta[name="rd-token"]').content;
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const state = { summary: null, wg: null, logs: { source: "activity", entries: [], filter: "", level: "" },
+  traffic: { period: "today", data: null }, fwTab: "ipv6", lastConf: null, loading: false, tab: "overview" };
+
+// ---- icons (24px stroke) ----------------------------------------------------
+const P = {
+  grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  router: "M3 14h18v5H3zM7 16.5h.01M11 16.5h.01M8 10a5.6 5.6 0 0 1 8 0M5.5 7.5a9 9 0 0 1 13 0",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9S14.5 18.4 12 21c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z",
+  chart: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+  key: "M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zM16 10h.01",
+  shield: "M12 3l8 3v6c0 4.6-3.4 8.3-8 9-4.6-.7-8-4.4-8-9V6z",
+  route: "M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 15V9a4 4 0 0 1 4-4h6M18 9v6a4 4 0 0 1-4 4H8",
+  logs: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+  refresh: "M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5",
+  check: "M20 6L9 17l-5-5", x: "M18 6L6 18M6 6l12 12", alert: "M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
+  info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
+  plus: "M12 5v14M5 12h14", trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+  qr: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4h-4",
+  power: "M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10", down: "M12 5v14M19 12l-7 7-7-7", up: "M12 19V5M5 12l7-7 7 7",
+  wifi: "M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0M12 20h.01",
+  disk: "M22 12H2M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6zM6 16h.01M10 16h.01",
+  users: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
+  lock: "M5 11h14v10H5zM8 11V7a4 4 0 1 1 8 0v4", cpu: "M6 6h12v12H6zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4M10 10h4v4h-4z",
+  clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2", download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  home: "M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", fiber: "M2 12h4l3-8 4 16 3-8h6",
+  activity: "M22 12h-4l-3 9L9 3l-3 9H2", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
+  sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  toggleOn: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM16 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  toggleOff: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM8 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+};
+const ico = (name, cls = "") => `<span class="ico ${cls}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[name] || P.info}"/></svg></span>`;
+const fillIcons = (root = document) => $$("[data-icon]", root).forEach((el) => { el.innerHTML = ico(el.dataset.icon).replace(/^<span class="ico ">|<\/span>$/g, ""); });
+
+const TABS = [
+  { id: "overview", label: "Overview", icon: "grid", sub: "Both routers at a glance", group: "Monitor" },
+  { id: "jio", label: "Jio Gateway", icon: "fiber", sub: "Main gateway · ISP fibre connection", group: "Monitor" },
+  { id: "tplink", label: "TP-Link Router", icon: "router", sub: "Home router behind the Jio Gateway", group: "Monitor" },
+  { id: "traffic", label: "Traffic", icon: "chart", sub: "Usage history from both routers", group: "Monitor" },
+  { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
+  { id: "routing", label: "LAN Routing", icon: "route", sub: "TP-Link Router routing table and static routes", group: "Manage" },
+  { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
+  { id: "vpn", label: "VPN Merge", icon: "link", sub: "Multi-VPN clients on the TP-Link Router: profiles and which devices use them", group: "Manage" },
+  { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity and the TP-Link system log", group: "System" },
+  { id: "settings", label: "Settings", icon: "gear", sub: "Router addresses, logins and passwords", group: "System" },
+];
+
+// ---- helpers -----------------------------------------------------------------
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-RouterDash-Token": TOKEN }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+/* A modal dialog puts everything else under its blurred backdrop, so while one is open the notice
+   is moved inside it (same layer as the dialog); it moves back to the page when the dialog closes. */
+function toast(msg, isError = false) {
+  const t = $("#toast");
+  const host = $$("dialog[open]").pop() || document.body;
+  if (t.parentElement !== host) host.appendChild(t);
+  t.textContent = msg; t.className = "toast" + (isError ? " error" : ""); t.hidden = false;
+  t.style.animation = "none"; void t.offsetWidth; t.style.animation = "";   // replay the entrance
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), isError ? 7000 : 3200);
+}
+$$("dialog").forEach((d) => d.addEventListener("close", () => { const t = $("#toast"); if (d.contains(t)) document.body.appendChild(t); }));
+async function busy(btn, fn) {
+  if (btn) { btn.disabled = true; btn.classList.add("spin"); }
+  try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn) { btn.disabled = false; btn.classList.remove("spin"); } }
+}
+function confirmBox(title, text, okLabel = "Continue", danger = false) {
+  const d = $("#confirm");
+  $("#confirm-title").textContent = title; $("#confirm-text").textContent = text;
+  const ok = $("#confirm-ok"); ok.textContent = okLabel; ok.className = "btn " + (danger ? "danger solid" : "primary");
+  d.showModal();
+  return new Promise((res) => d.addEventListener("close", () => res(d.returnValue === "ok"), { once: true }));
+}
+/* Form popup: stays open while saving, shows the router's error inline, closes on success. */
+function formDialog({ title, body, ok = "Save", danger = false, onSubmit }) {
+  const d = $("#formdlg"), f = $("#formdlg-form"), okBtn = $("#formdlg-ok"), err = $("#formdlg-err");
+  $("#formdlg-title").textContent = title; $("#formdlg-body").innerHTML = body; err.hidden = true;
+  okBtn.textContent = ok; okBtn.className = "btn " + (danger ? "danger solid" : "primary");
+  fillIcons(d); d.showModal();
+  $("input:not([type=hidden]), select", $("#formdlg-body"))?.focus();
+  f.onsubmit = async (e) => {
+    if (e.submitter?.value !== "ok") return;           // Cancel / close: let the dialog close
+    e.preventDefault();
+    if (!f.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(f));   // read before disabling: disabled fields aren't submitted
+    const status = $("#formdlg-status"), fields = $$("input, select, button", f).filter((x) => !x.disabled);
+    fields.forEach((x) => (x.disabled = true)); status.hidden = false; err.hidden = true;
+    const label = okBtn.textContent; okBtn.textContent = "Saving…";
+    let msg = null;
+    try { msg = await onSubmit(data, f); d.close(); if (msg) toast(msg); }
+    catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    finally { fields.forEach((x) => (x.disabled = false)); status.hidden = true; okBtn.textContent = label; }
+  };
+}
+const fmtBytes = (b) => {
+  if (b == null || isNaN(b)) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; let v = Number(b);  // base 1024, like the routers' own pages
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1).replace(/\.0$/, "")} ${u[i]}`;
+};
+const splitBytes = (b) => { const s = fmtBytes(b).split(" "); return { v: s[0], u: s[1] || "" }; };
+const fmtMbps = (bps) => { if (bps == null) return "—"; const m = bps / 1048576; return m >= 100 ? m.toFixed(0) : m.toFixed(1); };  // same maths as the router UI
+const fmtUptime = (s) => { if (s == null) return ""; const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return (d ? `${d}d ` : "") + `${h}h ${m}m`; };
+const timeAgo = (t) => { const s = Math.round(Date.now() / 1000 - t); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(t * 1000).toLocaleTimeString(); };
+const SERVICE_NAMES = { samba: "SMB", ftp: "FTP (LAN)", ftpex: "FTP via Internet", sftp: "SFTP", sftpex: "SFTP via Internet" };
+const BUILTIN_SERVICES = ["ANY", "HTTP", "HTTPS", "DNS", "DNS-TCP", "FTP", "SSH", "TELNET", "TFTP", "ICQ", "IRC", "IMAP2", "IMAP3", "NFS", "POP3", "PPTP", "REAL-AUDIO", "RIP", "SIP-UDP", "SIP-TCP"];
+
+const kv = (rows) => `<dl class="kv">${rows.filter((r) => r && r[1] !== undefined && r[1] !== null && r[1] !== "")
+  .map(([k, v, mono]) => `<dt>${esc(k)}</dt><dd${mono ? ' class="mono"' : ""}>${mono === "html" ? v : esc(v)}</dd>`).join("")}</dl>`;
+/* Headings use Title Case ("Wi-Fi Networks", "Static Routes"); words that already carry capitals
+   (IPv6, WAN, TP-Link, JCO4032) are left exactly as written; short joining words stay lower-case. */
+const SMALL_WORDS = new Set(["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "via", "vs"]);
+const titleCase = (s) => String(s).split(" ").map((w, i) =>
+  /[A-Z]/.test(w) || !/^[a-z]/.test(w) ? w : (i && SMALL_WORDS.has(w) ? w : w[0].toUpperCase() + w.slice(1))).join(" ");
+const card = (icon, title, body, extra = "", cls = "") =>
+  `<div class="card ${cls}"><div class="card-head"><div class="t"><span class="chipicon">${ico(icon)}</span><h3>${esc(titleCase(title))}</h3></div>${extra}</div>${body}</div>`;
+const tileValue = (value, unit) => `${esc(value ?? "—")}${unit ? `<span class="unit">${esc(unit)}</span>` : ""}`;
+const tile = ({ icon, label, value, unit = "", meta = "", tone = "", small = false, meter = null, meterTone = "", id = "", extra = "", valueHtml = "", cls = "" }) => `
+  <div class="card tile ${cls}"${id ? ` id="${id}"` : ""}><div class="top"><span class="label">${esc(label)}</span><span class="chipicon ${tone}">${ico(icon)}</span></div>
+  <div class="value${small ? " small" : ""}">${valueHtml || tileValue(value, unit)}</div>
+  ${meter != null ? `<div class="meter ${meterTone}"><i style="width:${Math.max(0, Math.min(100, meter))}%"></i></div>` : ""}
+  <div class="meta">${meta}</div>${extra}</div>`;
+const chip = (tone, text, icon) => `<span class="chip ${tone}">${icon ? ico(icon) : ""}${esc(text)}</span>`;
+const table = (head, rows, empty = "Nothing here") => rows.length
+  ? `<div class="tablewrap"><table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
+  : `<div class="empty">${esc(empty)}</div>`;
+const td = (v, cls = "") => `<td class="${cls}">${esc(v)}</td>`;
+const tdh = (html, cls = "") => `<td class="${cls}">${html}</td>`;
+const errCard = (msg) => `<div class="card"><div class="card-head"><div class="t"><span class="chipicon bad">${ico("alert")}</span><h3>Router not readable</h3></div></div><p class="err">${esc(msg)}</p></div>`;
+
+// meter widths use inline style -> CSP blocks style attributes, so set them after render
+function applyMeters(root) { $$(".meter > i[style]", root).forEach((i) => { const w = i.getAttribute("style").match(/width:([\d.]+)%/); i.removeAttribute("style"); if (w) i.style.width = w[1] + "%"; }); }
+
+// ---- navigation ----------------------------------------------------------------
+function renderNav() {
+  const bad = (state.summary?.checks || []).filter((c) => c.level === "bad").length;
+  let group = "";
+  $("#nav").innerHTML = TABS.map((t) => {
+    const head = t.group !== group ? `<div class="nav-group">${(group = t.group)}</div>` : "";
+    const remote = state.remote || (typeof live !== "undefined" ? live.remote : null);
+    const badge = t.id === "overview" && bad ? bad : t.id === "wireguard" && remote && remote.problems ? remote.problems : 0;
+    const tone = t.id === "wireguard" && remote && remote.status === "warn" ? " warn" : "";
+    return `${head}<button role="tab" data-tab="${t.id}" aria-selected="${t.id === state.tab}">${ico(t.icon)}<span>${t.label}</span>${badge ? `<span class="badge${tone}" title="${t.id === "wireguard" ? "Remote access needs attention" : "Failing checks"}">${badge}</span>` : ""}</button>`;
+  }).join("");
+}
+$("#nav").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) showTab(b.dataset.tab); });
+function showTab(id) {
+  state.tab = id;
+  const t = TABS.find((x) => x.id === id) || TABS[0];
+  $("#page-title").textContent = t.label; $("#page-sub").textContent = t.sub;
+  $$(".tab").forEach((s) => (s.hidden = s.id !== `tab-${id}`));
+  $("#tooltip").hidden = true;
+  renderNav();
+  try { localStorage.setItem("rd-tab", id); } catch (_) {}
+  const loaders = { wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => loadJioDetails(), vpn: () => loadVpn(), tplink: () => loadBlocked(),
+    traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
+  (loaders[id] || (() => {}))();
+  window.scrollTo({ top: 0 });
+}
+
+// ---- loading: splash + refresh with live per-router progress ---------------------
+const ROUTER_LABEL = { tplink: "TP-Link Router", jio: "Jio Gateway" };
+function progressMarkup(p) {
+  return ["jio", "tplink"].map((r) => {
+    const x = p?.[r] || { state: "idle" };
+    const pct = x.state === "done" || x.state === "error" ? 100 : x.state === "reading" ? Math.min(95, (x.elapsed / (x.expected || 20)) * 100) : 2;
+    const txt = x.state === "reading" ? `${x.elapsed}s / ~${Math.round(x.expected || 20)}s` : x.state === "done" ? `read in ${x.took}s` : x.state === "error" ? "failed" : "waiting";
+    const icon = { done: "check", error: "x", reading: "refresh" }[x.state] || "clock";
+    return `<div class="step ${x.state}">${ico(icon)}<strong>${ROUTER_LABEL[r]}</strong><span class="state">${txt}</span><div class="meter ${x.state === "error" ? "bad" : ""}"><i style="width:${pct}%"></i></div></div>`;
+  }).join("");
+}
+function renderChips(p) {
+  $("#router-chips").innerHTML = ["jio", "tplink"].map((r) => {
+    const x = p?.[r] || {}; const st = x.state || "idle";
+    const t = st === "reading" ? `${x.elapsed ?? 0}s` : st === "done" ? `${x.took}s` : st === "error" ? "error" : "";
+    return `<span class="rchip ${st}"><span class="dot"></span>${r === "tplink" ? "TP-Link Router" : "Jio Gateway"}${t ? ` · ${t}` : ""}</span>`;
+  }).join("");
+}
+async function loadSummary(fresh = false, first = false) {
+  if (state.loading) return; state.loading = true;
+  $("#busybar").hidden = false; $("#refresh").classList.add("spin"); $("#refresh").disabled = true;
+  $("#content").classList.add("stale");
+  const poll = setInterval(async () => {
+    try { const p = await api("/api/progress"); renderChips(p); if (first) { $("#splash-steps").innerHTML = progressMarkup(p); applyMeters($("#splash-steps")); } } catch (_) {}
+  }, 600);
+  try {
+    const s = await api("/api/summary" + (fresh ? "?fresh=1" : ""));
+    state.summary = s;
+    renderAll();
+    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span><span>TP-Link ${s.timing?.tplink ?? "?"}s · Jio ${s.timing?.jio ?? "?"}s</span>`;
+    renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.error ? "error" : "done", took: s.timing?.jio } });
+    if (fresh && !first) toast("Both routers refreshed");
+  } catch (e) { toast("Refresh failed: " + e.message, true); }
+  finally {
+    clearInterval(poll); state.loading = false;
+    $("#busybar").hidden = true; $("#refresh").classList.remove("spin"); $("#refresh").disabled = false;
+    $("#content").classList.remove("stale");
+    if (first) { $("#splash").classList.add("out"); setTimeout(() => ($("#splash").hidden = true), 450); }
+  }
+}
+$("#refresh").addEventListener("click", () => loadSummary(true));
+
+function renderAll() {
+  const s = state.summary; if (!s) return;
+  renderNav(); renderOverview(s); renderTplink(s.tplink); renderJio(s.jio); renderFirewall(); renderRouting();
+  if (state.traffic.period === "today" && s.tplink?.traffic) state.traffic.data = s.tplink.traffic;  // never replace good data with a failed read
+  renderTraffic();
+  if (state.tab === "wireguard") renderWg();
+  applyMeters($("#content"));
+}
+
+// ---- overview ------------------------------------------------------------------------
+function storageNumbers(st) {
+  const cap = Number((st.disks[0] || "").match(/\(([\d.]+)\s*GB\)/)?.[1] || 0);
+  const free = Number(st.available || 0);
+  return { cap, free, used: cap && free ? cap - free : null };
+}
+function renderOverview(s) {
+  const tp = s.tplink || {}, jio = s.jio || {}; const tpOk = !tp.error, jioOk = !jio.error;
+  const wg = tp.wireguard || {}, tr = tp.traffic || {}, sd = tp.secure_dns || {};
+  const st = tp.storage ? storageNumbers(tp.storage) : {};
+  const flow = networkFlow(tp, jio);
+  const today = splitBytes(tr.total);
+  const wanPort = jioOk ? (jio.stats?.ports || []).find((p) => p.port === "WAN") || {} : {};
+  const rules = jioOk ? jio.ipv4_rules.length + jio.ipv6_rules.length : 0;
+  const enabledRules = jioOk ? [...jio.ipv4_rules, ...jio.ipv6_rules].filter((r) => r.status === "Enabled").length : 0;
+  const tiles = [
+    // row 1 - connectivity and who is on the network
+    internetTile(jio, jioOk, wanPort),
+    tile({ icon: "link", label: "Public IPv6", value: tp.wan?.ipv6 || "none", small: true, tone: tp.wan?.ipv6 ? "" : "bad",
+      meta: tpOk ? `TP-Link Router · WAN up ${esc(fmtUptime(tp.wan.uptime_s))} · LAN stays IPv4` : "" }),
+    tile({ icon: "users", label: "Clients", value: tpOk ? tp.clients.length : "—", unit: "on Home Network", id: "live-clients",
+      extra: tpOk ? bandBar(tp.clients.filter((c) => /5G/i.test(c.link)).length, tp.clients.filter((c) => /2\.4/i.test(c.link)).length, tp.clients.length) : "",
+      meta: tpOk ? `${jioOk ? jio.lan_clients.length : "?"} more on the Jio Gateway LAN` : "" }),
+    tile({ icon: "key", label: "WireGuard", value: wg.enabled ? `${(wg.connected || []).length} online` : "Off", tone: wg.enabled ? "ok" : "bad", id: "live-wg",
+      extra: wg.enabled ? `<div class="peer-list">${(wg.peers || []).map((p) => { const on = (wg.connected || []).some((c) => c.user === p.name);
+        return `<span class="peer ${on ? "on" : ""}"><i></i>${esc(p.name)}</span>`; }).join("") || `<span class="muted small">No devices yet</span>`}</div>` : "",
+      meta: wg.enabled ? `UDP ${esc(wg.port)} · ${wg.access === "home" ? "home network only" : "home + internet"}` : "" }),
+    // row 2 - live: TP-Link Router health and throughput, today's traffic
+    tile({ icon: "cpu", label: "CPU · TP-Link Router", value: tp.cpu ?? "—", unit: "%", id: "live-cpu-tile", meter: tp.cpu ?? 0,
+      meta: "Updates every 5 s", extra: `<div class="spark" id="spark-cpu"></div>` }),
+    tile({ icon: "disk", label: "Memory · TP-Link Router", value: tp.mem ?? "—", unit: "%", id: "live-mem-tile", meter: tp.mem ?? 0,
+      meta: "Updates every 5 s", extra: `<div class="spark" id="spark-mem"></div>` }),
+    tile({ icon: "activity", label: "Live Throughput", value: tpOk ? fmtMbps(tp.speed.down_bps) : "—", unit: "Mbps ↓", id: "live-tput",
+      meta: tpOk ? `${fmtMbps(tp.speed.up_bps)} Mbps ↑ upload right now` : "", extra: `<div class="spark" id="spark"></div>` }),
+    tile({ icon: "chart", label: "Traffic Today", value: today.v, unit: today.u, tone: "violet", id: "live-traffic",
+      meta: tr.enabled ? `avg ${fmtBytes(tr.average)}/h · top: ${esc(tr.top_devices?.[0]?.name || "—")}` : "Traffic statistics off" }),
+    // row 3 - services and the gateway
+    tile({ icon: "disk", label: "NAS (USB)", value: st.free ? `${st.free}` : "No disk", unit: st.free ? "GB free" : "", meter: st.cap ? (st.used / st.cap) * 100 : null,
+      meterTone: st.cap && st.used / st.cap > .9 ? "bad" : "", meta: tpOk ? `${esc(st.cap ? st.cap + " GB NVMe" : "")} · ${tp.storage.services.filter((x) => x.enabled).map((x) => esc(SERVICE_NAMES[x.protocol] || x.protocol)).join(" · ")}` : "" }),
+    tile({ icon: "lock", label: "Secure DNS", value: sd.mode && sd.mode !== "none" ? sd.mode.toUpperCase() : "Off", unit: sd.strict ? "strict" : "", tone: sd.mode && sd.mode !== "none" ? "ok" : "warn",
+      meta: esc((sd.servers || []).join(" · ") || "Queries leave unencrypted") }),
+    tile({ icon: "fiber", label: "Jio Gateway", value: jioOk ? (wanPort.uptime ? wanPort.uptime.replace(/ Days? /, "d ").replace(/:\d\d$/, "") : "Online") : "—", small: false,
+      tone: jioOk ? "ok" : "bad", meta: jioOk ? `WAN uptime · GPON ${esc(jio.wan.gpon)} · ${esc(jio.model)}` : esc(jio.error || "") }),
+    tile({ icon: "shield", label: "Firewall · Jio Gateway", value: jioOk ? enabledRules : "—", unit: jioOk ? `of ${rules} rules on` : "",
+      meta: jioOk ? `${jio.ipv6_rules.length} IPv6 · ${jio.ipv4_rules.length} IPv4 · ${jio.services.length} custom services` : "" }),
+  ];
+  const order = { bad: 0, warn: 1, info: 2, ok: 3 }; const tone = { bad: "bad", warn: "warn", info: "", ok: "ok" };
+  const iconFor = { bad: "x", warn: "alert", info: "info", ok: "check" };
+  const checks = [...(s.checks || [])].sort((a, b) => order[a.level] - order[b.level]);
+  const counts = ["ok", "warn", "bad"].map((l) => `${checks.filter((c) => c.level === l).length} ${l}`).join(" · ");
+  $("#tab-overview").innerHTML = `
+    ${flow}
+    <div class="g4 mt">${tiles.join("")}</div>
+    <h2>At a glance <span class="muted">· ${counts}</span></h2>
+    <div class="checks">${checks.map((c) => `<div class="check ${c.level}"><span class="chipicon ${tone[c.level]}">${ico(iconFor[c.level])}</span>
+      <div class="body"><div class="title">${esc(c.title)}</div>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>
+      ${c.fix ? `<button class="btn small primary" data-act="fix" data-fix="${esc(c.fix)}">Fix</button>` : ""}</div>`).join("")}</div>`;
+  attachCharts($("#tab-overview"));
+}
+
+/* Internet card: live-looking status, both address families with their reachability, ISP line. */
+function internetTile(jio, jioOk, wanPort) {
+  if (!jioOk) return tile({ icon: "globe", label: "Internet", value: "Unknown", tone: "bad", meta: esc(jio?.error || "Jio Gateway not read") });
+  const v6 = (jio.wan.ipv6[0] || "").split("/")[0], up = !!v6 && jio.wan.ipv6_state.toUpperCase() === "CONNECTED";
+  const v4up = jio.wan.ipv4_state.toUpperCase() === "CONNECTED";
+  const uptime = (wanPort.uptime || "").replace(/ Days? /, "d ").replace(/:(\d\d):\d\d$/, "h $1m");
+  return tile({ icon: "globe", label: "Internet", tone: up ? "ok" : "bad", cls: "net-tile",
+    valueHtml: `<span class="status-line"><span class="pulse ${up ? "ok" : "bad"}"></span>${up ? "Online" : "IPv6 down"}</span>`,
+    extra: `<div class="netrows">
+      <div class="netrow"><span class="fam">IPv4</span><span class="mono" title="${esc(jio.wan.ipv4)}">${esc(jio.wan.ipv4)}</span>
+        ${jio.wan.cgnat ? chip("warn", "CGNAT") : chip(v4up ? "ok" : "bad", v4up ? "public" : "down")}</div>
+      <div class="netrow"><span class="fam">IPv6</span><span class="mono" title="${esc(v6)}">${esc(shortV6(v6) || "none")}</span>
+        ${chip(up ? "ok" : "bad", up ? "public" : "down")}</div>
+    </div>`,
+    meta: `<span class="isp">${ico("fiber")} Jio Fibre · GPON ${esc(jio.wan.gpon)}${uptime ? ` · up ${esc(uptime)}` : ""}</span>` });
+}
+/* Clients split by band: one segmented bar (no axis), parts named in the legend line under it. */
+function bandBar(n5, n24, total) {
+  const other = Math.max(0, total - n5 - n24), seg = (n, cls) => n ? `<i class="seg ${cls}" data-w="${(n / Math.max(1, total)) * 100}"></i>` : "";
+  return `<div class="bandbar" role="img" aria-label="${n5} on 5 GHz, ${n24} on 2.4 GHz, ${other} on MLO or wired">${seg(n5, "s1")}${seg(n24, "s2")}${seg(other, "s3")}</div>
+    <div class="bandlegend"><span><i class="sw s1"></i>5 GHz <b>${n5}</b></span><span><i class="sw s2"></i>2.4 GHz <b>${n24}</b></span>${other ? `<span><i class="sw s3"></i>MLO / wired <b>${other}</b></span>` : ""}</div>`;
+}
+/* Network Path: Internet → Jio Gateway → TP-Link Router → Home Network, with labelled links. */
+const shortV6 = (a) => { if (!a) return ""; const p = a.split(":"); return p.length > 5 ? `${p.slice(0, 2).join(":")}:…:${p.slice(-2).join(":")}` : a; };
+function networkFlow(tp, jio) {
+  const tpOk = tp && !tp.error, jioOk = jio && !jio.error, wg = tp?.wireguard || {}, st = tpOk ? storageNumbers(tp.storage) : {};
+  const row = (k, v, cls = "") => (v === undefined || v === null || v === "") ? "" : `<dt>${esc(k)}</dt><dd class="${cls}">${v}</dd>`;
+  const node = ({ icon, tone = "", title, sub, ok, rows }) => `
+    <div class="fnode">
+      <div class="fnode-top"><span class="chipicon ${tone}">${ico(icon)}</span>
+        <div class="fnode-title"><h4>${esc(title)}</h4><small>${esc(sub)}</small></div>
+        <span class="sdot ${ok === true ? "ok" : ok === false ? "bad" : ""}" title="${ok === true ? "OK" : ok === false ? "Problem" : "Unknown"}"></span></div>
+      <dl class="fkv">${rows.join("")}</dl>
+    </div>`;
+  const link = (top, bottom, ok) => `<div class="flink${ok === false ? " down" : ""}" aria-hidden="true"><span class="flabel">${esc(top)}</span><div class="fline"><i></i></div><span class="flabel sub">${esc(bottom)}</span></div>`;
+  const v6 = jioOk && jio.wan.ipv6.length;
+  return `<section class="card flow" aria-label="Network path">
+    <div class="card-head"><div class="t"><span class="chipicon">${ico("route")}</span><h3>Network Path</h3></div>
+      <span class="muted small">How traffic reaches your home</span></div>
+    <div class="flow-row">
+      ${node({ icon: "globe", tone: "violet", title: "Internet", sub: "Jio Fibre (ISP)", ok: jioOk ? !!v6 : undefined, rows: jioOk ? [
+        row("IPv4", `<span class="mono">${esc(jio.wan.ipv4)}</span> ${jio.wan.cgnat ? chip("warn", "CGNAT") : ""}`),
+        row("IPv6", v6 ? chip("ok", "public") : chip("bad", "down")),
+      ] : [row("Status", esc(jio?.error || "not read"))] })}
+      ${link("Fibre", jioOk ? `GPON ${jio.wan.gpon}` : "", jioOk ? jio.wan.gpon === "O5" : undefined)}
+      ${node({ icon: "fiber", title: "Jio Gateway", sub: `${jioOk ? jio.model : "JCO4032"} · main gateway`, ok: jioOk ? true : false, rows: jioOk ? [
+        row("WAN IPv6", `<span class="mono" title="${esc(jio.wan.ipv6[0] || "")}">${esc(shortV6((jio.wan.ipv6[0] || "").split("/")[0]))}</span>`),
+        row("LAN", `<span class="mono">192.168.29.1</span> · ${jio.lan_clients.length} device(s)`),
+        row("Firewall", `${jio.ipv6_rules.length} IPv6 · ${jio.ipv4_rules.length} IPv4 rules`),
+      ] : [row("Status", esc(jio?.error || "not read"))] })}
+      ${link("Ethernet", "192.168.29.0/24", tpOk && jioOk ? true : undefined)}
+      ${node({ icon: "router", title: "TP-Link Router", sub: tpOk ? tp.model : "Archer", ok: tpOk ? true : false, rows: tpOk ? [
+        row("WAN", `<span class="mono">${esc(tp.wan.ipv4)}</span>`),
+        row("IPv6", `<span class="mono" title="${esc(tp.wan.ipv6)}">${esc(shortV6(tp.wan.ipv6) || "none")}</span>`),
+        row("Load", `<span id="flow-load">CPU ${tp.cpu ?? "?"}% · Mem ${tp.mem ?? "?"}%</span>`),
+      ] : [row("Status", esc(tp?.error || "not read"))] })}
+      ${link("Wi-Fi · LAN", tpOk ? `${(tp.lan_ip || "192.168.0.1").split(".").slice(0, 3).join(".")}.0/24` : "", tpOk ? true : undefined)}
+      ${node({ icon: "home", tone: "ok", title: "Home Network", sub: tpOk ? `LAN ${tp.lan_ip}` : "", ok: tpOk ? true : undefined, rows: tpOk ? [
+        row("Clients", `<span id="flow-clients">${tp.clients.length}</span> · IPv4 only`),
+        row("WireGuard", wg.enabled ? `on · <span id="flow-wg">${(wg.connected || []).length}</span> connected` : "off"),
+        row("NAS", st.free ? `${st.free} GB free` : "no disk"),
+      ] : [] })}
+    </div>
+  </section>`;
+}
+
+// ---- TP-Link ----------------------------------------------------------------------------
+function renderTplink(tp) {
+  const el = $("#tab-tplink");
+  if (!tp || tp.error) { el.innerHTML = errCard(tp?.error || "No data"); return; }
+  const pd = { prefix: "on (LAN gets IPv6)", non_temp: "off (router only)" }[tp.wan.prefix_delegation] || tp.wan.prefix_delegation;
+  const st = tp.storage, sd = tp.secure_dns, sn = storageNumbers(st);
+  el.innerHTML = `<div class="g3">
+    ${card("router", `TP-Link Router · ${tp.model}`, `${kv([["Hardware", tp.hardware], ["Firmware", tp.firmware], ["LAN", tp.lan_ip, 1], ["LAN MAC", tp.lan_mac, 1]])}
+      <div class="duo"><div><div class="muted" id="live-cpu-t">CPU ${tp.cpu ?? "?"}%</div><div class="meter"><i id="live-cpu" style="width:${tp.cpu || 0}%"></i></div></div>
+      <div><div class="muted" id="live-mem-t">Memory ${tp.mem ?? "?"}%</div><div class="meter ${tp.mem > 85 ? "warn" : ""}"><i id="live-mem" style="width:${tp.mem || 0}%"></i></div></div></div>
+      <div class="spark tall" id="spark-load"></div>`, `<span class="rchip done live"><span class="dot"></span>live</span>`)}
+    ${card("activity", "Live Throughput", `<div class="duo"><div><div class="muted">${ico("down")} Download</div><div class="tile"><div class="value" id="live-down">${fmtMbps(tp.speed.down_bps)}<span class="unit">Mbps</span></div></div></div>
+      <div><div class="muted">${ico("up")} Upload</div><div class="tile"><div class="value" id="live-up">${fmtMbps(tp.speed.up_bps)}<span class="unit">Mbps</span></div></div></div></div>
+      <div class="spark tall" id="spark-tp"></div>
+      <p class="hint" id="live-tp-hint">Updates every 5 s while this page is open.</p>`, `<span class="rchip done live" id="live-badge-tp"><span class="dot"></span>live</span>`)}
+    ${card("globe", "Internet side (WAN)", kv([["IPv4", tp.wan.ipv4, 1], ["Gateway", tp.wan.gateway, 1], ["DNS", tp.wan.dns.join(", "), 1], ["Type", tp.wan.type], ["WAN MAC", tp.wan.mac, 1], ["Uptime", fmtUptime(tp.wan.uptime_s)]]))}
+    ${card("link", "IPv6", kv([["Status", tp.wan.ipv6_enabled ? "on" : "off"], ["Address", tp.wan.ipv6 || "none", 1], ["Gateway", tp.wan.ipv6_gateway, 1], ["Type", tp.wan.ipv6_type], ["Prefix delegation", pd], ["LAN IPv6", tp.lan_ipv6.prefix || "none (IPv4 only)"]]))}
+    ${card("lock", "Secure DNS", `${kv([["Protocol", sd.mode === "dot" ? "DNS over TLS (DoT)" : sd.mode === "doh" ? "DNS over HTTPS (DoH)" : "off"],
+        ["Mode", sd.strict ? "Strict - no fallback to plain DNS" : "Opportunistic - falls back to plain DNS"]])}
+        ${sd.servers.length ? `<div class="stack">${sd.servers.map((x, i) => `<div class="row"><span class="chip ${i ? "neutral" : "ok"}">${i ? "Secondary" : "Primary"}</span><span class="mono">${esc(x)}</span></div>`).join("")}</div>` : `<p class="muted">No servers configured.</p>`}`,
+        chip(sd.mode && sd.mode !== "none" ? "ok" : "warn", sd.mode && sd.mode !== "none" ? "encrypted" : "plain", sd.mode && sd.mode !== "none" ? "lock" : "alert"))}
+    ${card("wifi", "Wi-Fi networks", table(["Band", "SSID", "State"], tp.wifi.map((w) => `<tr>${td(w.band)}${td(w.ssid)}${tdh(w.enabled ? chip("ok", "on") : chip("neutral", "off"))}</tr>`), "No Wi-Fi data"))}
+    ${card("disk", "USB storage", `${kv([["Disk", st.disks.join(", ")], ["Free", sn.free ? `${sn.free} of ${sn.cap} GB` : ""], ["Sharing login", st.auth]])}
+      ${sn.cap ? `<div class="meter ${sn.used / sn.cap > .9 ? "bad" : ""}"><i style="width:${(sn.used / sn.cap) * 100}%"></i></div>` : ""}
+      ${table(["Service", "State", "Address"], st.services.map((x) => `<tr>${td(SERVICE_NAMES[x.protocol] || x.protocol)}${tdh(x.enabled ? chip(x.protocol.endsWith("ex") ? "warn" : "ok", "on") : chip("neutral", "off"))}${td(x.link || "", "mono")}</tr>`))}`)}
+    ${card("shield", "Shared folders", table(["Folder", "Write", "Guest Wi-Fi", "Auth"], st.folders.map((f) => `<tr>${td(`${f.volume} (${f.path})`)}${td(f.writable ? "yes" : "no")}${tdh(f.guest_network ? chip("warn", "yes") : chip("ok", "no"))}${td(f.authentication)}</tr>`)))}
+    ${card("key", "VPN client", kv([["State", tp.vpn_client.enabled ? "on" : "off"], ["Server", tp.vpn_client.endpoint, 1], ["Tunnel address", tp.vpn_client.address, 1]]),
+        chip(tp.vpn_client.enabled ? "info" : "neutral", tp.vpn_client.enabled ? "connected" : "off"))}
+  </div>
+  <div class="g3 mt">
+    <div class="span2">${card("users", `Clients (${tp.clients.length})`, table(["Name", "IP", "MAC", "Link", ""], tp.clients.map((c) => `<tr>${tdh(`<strong>${esc(c.name || "—")}</strong>`)}${td(c.ip, "mono nowrap")}${td(c.mac, "mono nowrap")}${tdh(chip(`${/5G/i.test(c.link) ? "info" : "neutral"} fixed-band`, c.link || "?"))}
+      <td class="actions"><button class="btn small" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}">${ico("edit")}Rename</button>
+      <button class="btn small danger" data-act="client-block" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}" data-ip="${esc(c.ip)}">${ico("x")}Block</button></td></tr>`)))}</div>
+    ${card("shield", "Blocked Devices", `<div id="tp-blocked">${blockedTable()}</div>
+      <p class="hint">Blocked devices can still join Wi-Fi but get no internet. Uses the TP-Link Router's Access Control (deny list).</p>`)}
+  </div>`;
+}
+
+// ---- Jio ---------------------------------------------------------------------------------
+function renderJio(j) {
+  const el = $("#tab-jio");
+  if (!j || j.error) { el.innerHTML = errCard(j?.error || "No data"); return; }
+  const wanPort = j.stats?.ports?.find((p) => p.port === "WAN") || {};
+  el.innerHTML = `<div class="g3">
+    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]))}
+    ${card("globe", "WAN IPv4", kv([["Address", `${j.wan.ipv4} / ${j.wan.ipv4_mask}`, 1], ["State", j.wan.ipv4_state], ["DNS", j.wan.dns4, 1]]) +
+        `<p class="hint">${j.wan.cgnat ? "This is a CGNAT (shared private) address. Nothing on the internet can reach you over IPv4." : "Public IPv4."}</p>`,
+        chip(j.wan.cgnat ? "warn" : "ok", j.wan.cgnat ? "CGNAT" : "public"))}
+    ${card("link", "WAN IPv6", kv([["Address", j.wan.ipv6.join(", "), 1], ["State", j.wan.ipv6_state], ["Type", j.wan.ipv6_type], ["DNS", j.wan.dns6, 1]]),
+        chip(j.wan.ipv6.length ? "ok" : "bad", j.wan.ipv6.length ? "online" : "down"))}
+    ${card("home", "LAN IPv6", kv([["Gateway address", j.lan_ipv6.address, 1], ["Prefix length", `/${j.lan_ipv6.prefix_len}`], ["Prefix delegation", j.lan_ipv6.prefix_delegation ? "on" : "off"]]))}
+    ${card("wifi", "Wi-Fi networks", table(["SSID", "Security"], j.wifi.map((w) => `<tr>${td(w.ssid)}${td(w.security)}</tr>`)))}
+    ${card("activity", "Port Health", table(["Port", "Packets in", "Packets out", "Dropped", "Errors", "Up"], (j.stats?.ports || []).map((p) => `<tr>${td(p.port)}${td(Number(p.rx_pkts).toLocaleString())}${td(Number(p.tx_pkts).toLocaleString())}${tdh(chip(p.drop_rx + p.drop_tx ? "warn" : "ok", String(p.drop_rx + p.drop_tx)))}${tdh(chip(p.err_rx + p.err_tx ? "bad" : "ok", String(p.err_rx + p.err_tx)))}${td(p.uptime)}</tr>`)) +
+        `<p class="hint">Byte totals are left out on purpose: on this firmware they wrap at 4 GB and, measured against the live WAN speed, miss about 90% of the traffic (most of it takes a hardware fast path). Usage figures come from the TP-Link Router.</p>`)}
+  </div>
+  <h2>Gateway details <span class="muted" id="jio-details-age"></span></h2>
+  <div id="jio-details"></div>
+  <div class="mt">${card("users", `LAN clients (${j.lan_clients.length})`, table(["IPv4", "IPv6", "MAC"], j.lan_clients.map((c) => `<tr>${td(c.ipv4, "mono")}${td(c.ipv6 || "—", "mono")}${td(c.mac, "mono")}</tr>`)))}</div>`;
+  renderJioDetails();
+}
+
+/* Extra Jio pages (system, time, LAN/DHCP, security, Wi-Fi clients): loaded when the tab is opened, cached 5 min. */
+async function loadJioDetails(fresh = false) {
+  if (state.jioDetailsLoading) return;
+  if (!fresh && state.jioDetails && Date.now() / 1000 - state.jioDetails.cached_at < 300) { renderJioDetails(); return; }
+  state.jioDetailsLoading = true; renderJioDetails();
+  try { state.jioDetails = await api("/api/jio/details" + (fresh ? "?fresh=1" : "")); state.jioDetailsError = null; }
+  catch (e) { state.jioDetailsError = e.message; }
+  finally { state.jioDetailsLoading = false; renderJioDetails(); }
+}
+/* Jio Gateway security: what should stay closed, then what should stay on - each row says what it means. */
+const PROTECTION_INFO = {
+  "DNS amplification": ["globe", "Stops the gateway being used to reflect DNS floods"],
+  "Fraggle": ["activity", "Drops UDP echo floods sent to broadcast"],
+  "Ping of death": ["alert", "Drops oversized, malformed ping packets"],
+  "Smurf": ["wifi", "Drops ICMP floods sent to broadcast"],
+};
+function jioSecurityCard(sec) {
+  const exposure = [
+    { icon: "router", name: "DMZ (IPv4)", what: sec.dmz4 ? `Every inbound IPv4 connection goes to ${sec.dmz4_host || "one device"}` : "No device takes all inbound IPv4", bad: sec.dmz4 },
+    { icon: "globe", name: "DMZ (IPv6)", what: sec.dmz6 ? `${sec.dmz6_host || "One device"} is open to all inbound IPv6` : "No device is open to all inbound IPv6", bad: sec.dmz6 },
+    { icon: "link", name: "UPnP", what: sec.upnp ? "Devices can open ports on the gateway by themselves" : "Devices can't open ports by themselves", bad: sec.upnp },
+    { icon: "activity", name: "Ping on WAN", what: sec.wan_ping ? "Answers pings from the internet" : "Silent to pings from the internet", bad: sec.wan_ping },
+  ];
+  const guards = Object.entries(sec.protections).map(([k, v]) => ({ icon: (PROTECTION_INFO[k] || ["shield"])[0], name: k, what: (PROTECTION_INFO[k] || [, "Blocks this attack"])[1], bad: !v, on: v }));
+  const issues = exposure.filter((x) => x.bad).length + guards.filter((x) => x.bad).length, total = exposure.length + guards.length;
+  const row = (x, on) => `<li class="${x.bad ? "bad" : ""}"><span class="sicon">${ico(x.icon)}</span>
+      <div><strong>${esc(x.name)}</strong><p>${esc(x.what)}</p></div>${chip(`${x.bad ? "warn" : "ok"} fixed-state`, on ? "on" : "off")}</li>`;
+  const score = `<div class="secscore ${issues ? "warn" : "ok"}"><span class="ring">${ico(issues ? "alert" : "check")}</span>
+      <div><strong>${issues ? `${issues} of ${total} need attention` : `All ${total} as recommended`}</strong>
+      <p>${issues ? "Highlighted rows differ from the safe setting." : "Nothing is exposed and every attack filter is on."}</p></div></div>`;
+  return card("shield", "Security", `${score}
+    <div class="secgroups"><section><h4 class="sechead">Exposure <span>safest off</span></h4><ul class="seclist">${exposure.map((x) => row(x, x.bad)).join("")}</ul></section>
+    <section><h4 class="sechead">Attack protection <span>keep on</span></h4><ul class="seclist">${guards.map((x) => row(x, x.on)).join("")}</ul></section></div>`);
+}
+function renderJioDetails() {
+  const el = $("#jio-details"); if (!el) return;
+  const d = state.jioDetails, age = $("#jio-details-age");
+  if (!d) {
+    el.innerHTML = state.jioDetailsError ? errCard(state.jioDetailsError)
+      : `<div class="g2 stale">${["System & time", "LAN & DHCP"].map((t) => card("clock", t, `<p class="muted">Reading from the gateway…</p>`)).join("")}</div>
+        <div class="mt stale">${card("shield", "Security", `<p class="muted">Reading from the gateway…</p>`)}</div>`;
+    if (age) age.textContent = state.jioDetailsLoading ? "· loading…" : ""; return;
+  }
+  if (age) age.innerHTML = `· read ${esc(timeAgo(d.cached_at))} <button class="btn small ghost" data-act="jio-details-reload">${ico("refresh")}Reload</button>`;
+  const sec = d.security;
+  el.innerHTML = `<div class="g2${state.jioDetailsLoading ? " stale" : ""}">
+    ${card("clock", "System & time", kv([["Model", `${d.system.model} · HW ${d.system.hardware}`], ["System uptime", d.system.uptime], ["Wi-Fi radio", d.system.wifi_enabled ? "on" : "off"],
+      ["Router time", d.time.now], ["Time zone", d.time.zone], ["NTP", d.time.ntp ? d.time.servers.join(", ") : "off", 1], ["Resync", d.time.resync_min ? `every ${Math.round(d.time.resync_min / 60)} h` : ""]]))}
+    ${card("home", "LAN & DHCP", kv([["Address", d.lan.ipv4, 1], ["MAC", d.lan.mac, 1], ["DHCP (IPv4)", `${d.lan.dhcp4}${d.lan.dhcp_range ? ` · ${d.lan.dhcp_range}` : ""}`],
+      ["Lease", d.lan.lease_hours ? `${d.lan.lease_hours} h` : ""], ["DHCP relay", d.lan.dhcp_relay], ["DHCP (IPv6)", d.lan.dhcp6], ["IPv6", d.lan.ipv6.filter((a) => !a.startsWith("fe80")).join(", "), 1]]))}
+  </div>
+  <div class="mt${state.jioDetailsLoading ? " stale" : ""}">${jioSecurityCard(sec)}</div>
+  <div class="mt">${card("wifi", `Jio Wi-Fi clients (${d.wifi_clients.length})`, table(["Access point", "MAC", "Security", "Connected for"],
+    d.wifi_clients.map((c) => `<tr>${td(c.ap)}${td(c.mac, "mono")}${td(c.security)}${td(c.connected)}</tr>`), "No devices on the Jio Wi-Fi"))}</div>`;
+}
+
+// ---- Traffic -----------------------------------------------------------------------------
+// today: clock hours from midnight. week / month: the last 7 / 30 days ending today (router's own convention).
+function bucketLabels(period, n) {
+  if (period === "today") return Array.from({ length: n }, (_, i) => `${String(i).padStart(2, "0")}:00`);
+  const now = new Date();
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(now); d.setDate(now.getDate() - (n - 1 - i));
+    if (i === n - 1) return "Today";
+    return period === "week" ? d.toLocaleDateString(undefined, { weekday: "short" }) : d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  });
+}
+function trafficChartCard(tr, cls = "", period = "today") {
+  if (!tr || !tr.enabled) return card("chart", "Traffic", `<div class="empty">Traffic statistics are off on the TP-Link.</div>`, "", cls);
+  const labels = bucketLabels(period, tr.buckets.length);
+  const named = (t) => t && t.name && t.name !== "unknow";
+  const data = tr.buckets.map((b, i) => ({ label: labels[i], value: b.total,
+    range: period === "today" ? `${String(i).padStart(2, "0")}:00 – ${String((i + 1) % 24).padStart(2, "0")}:00` : labels[i],
+    // stacked like the TP-Link page: other devices at the bottom, then the 2nd and the top device
+    segs: [{ name: "Other devices", bytes: b.other, cls: "s3" },
+           { name: named(b.top[1]) ? b.top[1].name : "", bytes: b.top[1]?.bytes || 0, cls: "s2" },
+           { name: named(b.top[0]) ? b.top[0].name : "", bytes: b.top[0]?.bytes || 0, cls: "s1" }] }));
+  const title = { today: "Today by hour", week: "This week by day", month: "This month by day" }[period];
+  const notes = (tr.notes || []).length ? `<p class="hint">${ico("info")} ${tr.notes.map(esc).join(" · ")}</p>` : "";
+  return card("chart", title, `<div class="chart" data-chart='${esc(JSON.stringify(data))}'></div>${notes}`,
+    `<span class="muted">${fmtBytes(tr.total)} total</span>`, cls);
+}
+function topDevicesCard(tr) {
+  const list = (tr?.top_devices || []).filter((d) => d.name && d.name !== "unknow");
+  const max = Math.max(1, ...list.map((d) => d.bytes));
+  return card("users", "Top devices", list.length ? `<div class="hbars">${list.map((d) => `<div class="hbar"><span class="name" title="${esc(d.name)}">${esc(d.name)}</span>
+    <div class="track"><div class="bar" data-w="${(d.bytes / max) * 100}"></div><span class="val">${fmtBytes(d.bytes)}</span></div></div>`).join("")}</div>
+    <p class="hint">Built from each period's top two devices, so smaller users are under-counted.</p>` : `<div class="empty">No per-device data yet</div>`);
+}
+function attachCharts(root) {
+  $$(".chart[data-chart]", root).forEach((el) => columnChart(el, JSON.parse(el.dataset.chart)));
+  $$(".hbar .bar[data-w]", root).forEach((b) => { b.style.width = `calc(${b.dataset.w}% - 70px)`; });
+  $$(".bandbar .seg[data-w]", root).forEach((s) => { s.style.flexGrow = s.dataset.w; });
+}
+function columnChart(el, data) {
+  const W = 720, H = 240, L = 52, R = 8, T = 10, B = 26, GAP = 2;
+  const max = Math.max(1, ...data.map((d) => d.value));
+  const { max: nice, steps } = niceScale(max);
+  const band = (W - L - R) / data.length, colW = Math.min(24, Math.max(4, band - 2));
+  const px = (v) => (H - T - B) * (v / nice);
+  let g = `<g class="grid">`;
+  for (let i = 0; i <= steps; i++) { const yy = T + ((H - T - B) * i) / steps; g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/>`; }
+  g += `</g><g class="axis">`;
+  for (let i = 0; i <= steps; i++) { const v = nice * (1 - i / steps); g += `<text x="${L - 8}" y="${T + ((H - T - B) * i) / steps + 4}" text-anchor="end">${esc(fmtBytes(v))}</text>`; }
+  const every = data.length > 16 ? Math.ceil(data.length / 8) : 1;
+  data.forEach((d, i) => { if (i % every === 0) g += `<text x="${L + band * i + band / 2}" y="${H - 6}" text-anchor="middle">${esc(d.label)}</text>`; });
+  g += `</g>`;
+  let cols = "";
+  data.forEach((d, i) => {
+    const x = L + band * i + (band - colW) / 2;
+    let parts = d.segs.filter((p) => px(p.bytes) >= 3);   // slivers are unreadable: tiny parts fold into one thin mark
+    if (!parts.length && d.value > 0) parts = [{ bytes: Math.max(d.value, nice * 0.008), cls: "s1" }];
+    let base = H - B;
+    parts.forEach((p, k) => {
+      const last = k === parts.length - 1, gap = k ? GAP : 0;
+      const h = Math.max(1, px(p.bytes) - gap), top = base - gap - h, r = last ? Math.min(4, h, colW / 2) : 0;
+      cols += `<path class="col ${p.cls}" d="M${x},${top + h} V${top + r} Q${x},${top} ${x + r},${top} H${x + colW - r} Q${x + colW},${top} ${x + colW},${top + r} V${top + h} Z"/>`;
+      base = top;
+    });
+    cols += `<rect class="hit" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>`;
+  });
+  const legend = `<div class="chart-legend"><span><i class="sw s1"></i>Top device</span><span><i class="sw s2"></i>2nd device</span><span><i class="sw s3"></i>Other devices</span></div>`;
+  const part = (p) => (p.name ? `${p.name} · ${fmtBytes(p.bytes)}` : "");
+  el.innerHTML = `${legend}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Traffic column chart">${g}${cols}</svg>
+    <details class="mt"><summary class="muted">Table view</summary>${table(["Period", "Total traffic", "Top device", "2nd device", "Other devices"],
+      data.map((d) => `<tr>${td(d.range)}${td(fmtBytes(d.value))}${td(part(d.segs[2]))}${td(part(d.segs[1]))}${td(fmtBytes(d.segs[0].bytes))}</tr>`))}</details>`;
+  const tip = $("#tooltip");
+  $$(".hit", el).forEach((h) => {
+    h.addEventListener("mousemove", (e) => {
+      const d = data[h.dataset.i];
+      const line = (p) => `<div class="tiprow"><span><i class="sw ${p.cls}"></i>${esc(p.name)}</span><b>${esc(fmtBytes(p.bytes))}</b></div>`;
+      tip.innerHTML = `<div class="tiprow head"><span>Total Traffic</span><b>${esc(fmtBytes(d.value))}</b></div>
+        ${[d.segs[2], d.segs[1], d.segs[0]].filter((p) => p.name && p.bytes).map(line).join("")}<div class="tipfoot">${esc(d.range)}</div>`;
+      tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 270) + "px"; tip.style.top = e.clientY + 14 + "px";
+    });
+    h.addEventListener("mouseleave", () => (tip.hidden = true));
+  });
+}
+// Round the axis in the unit it is displayed in (bytes are shown base-1024), so ticks read 0/50/100/150/200 GB.
+function niceScale(v) {
+  const k = Math.max(0, Math.floor(Math.log(v) / Math.log(1024))), unit = Math.pow(1024, k), x = v / unit;
+  const p = Math.pow(10, Math.floor(Math.log10(x))), n = x / p;
+  const m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 4 : n <= 5 ? 5 : n <= 8 ? 8 : 10;
+  return { max: m * p * unit, steps: m === 5 || m === 10 || m === 1 ? 5 : 4 };   // 0/10/20/30/40/50, 0/50/100/150/200…
+}
+
+async function loadTraffic(period) {
+  state.traffic.period = period; renderTraffic(true);
+  try { state.traffic.data = await api(`/api/traffic?period=${period}`); } catch (e) { toast(e.message, true); }
+  renderTraffic();
+}
+function renderTraffic(loading = false) {
+  const el = $("#tab-traffic"); const tr = state.traffic.data; const period = state.traffic.period; const j = state.summary?.jio;
+  const seg = `<div class="seg" role="group">${["today", "week", "month"].map((p) => `<button data-act="period" data-period="${p}" aria-pressed="${p === period}">${p[0].toUpperCase() + p.slice(1)}</button>`).join("")}</div>`;
+  // live sections first, then the usage history with its Today / Week / Month selector
+  const liveBadge = `<span class="rchip done live"><span class="dot"></span>live · every 5 s</span>`;
+  const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="live-now" id="live-thru-now"></div><div class="spark tall" id="spark-traffic"></div>`, liveBadge)}
+    <div class="mt">${card("users", "Live Traffic by Client", `<div id="live-clients-body">${liveClientsTable()}</div>`, liveBadge)}</div>`;
+  const historyBar = (note) => `<h2>Usage History</h2><div class="toolbar">${seg}<span class="muted">${esc(note)}</span></div>`;
+  if (!tr) {
+    el.innerHTML = `${liveCards}${historyBar(loading ? "Loading…" : "")}<div class="empty mt">${loading ? "Loading…" : "No traffic data"}</div>`;
+    applyLive(); renderLiveClients(); return;
+  }
+  const peak = tr.buckets.reduce((m, b, i) => (b.total > m.v ? { v: b.total, i } : m), { v: 0, i: -1 });
+  const labels = bucketLabels(period, tr.buckets.length);
+  const tot = splitBytes(tr.total), avg = splitBytes(tr.average), pk = splitBytes(peak.v);
+  const wan = j?.stats?.ports?.find((p) => p.port === "WAN");
+  const updated = tr.t ? `updated ${timeAgo(tr.t)} · refreshes every 30 s` : "TP-Link Router traffic statistics";
+  el.innerHTML = `${liveCards}
+    ${historyBar(loading ? "Loading…" : period === "today" ? updated : "TP-Link Router traffic statistics")}
+    <div class="g4 mt">
+      ${tile({ icon: "chart", label: `Total · ${period === "today" ? "Today" : period === "week" ? "Last 7 Days" : "Last 30 Days"}`, value: tot.v, unit: tot.u, tone: "violet", meta: "as reported by the TP-Link Router, incl. LAN / NAS" })}
+      ${tile({ icon: "activity", label: "Average", value: avg.v, unit: avg.u, meta: "as reported by the TP-Link Router" })}
+      ${tile({ icon: "up", label: "Peak", value: pk.v, unit: pk.u, meta: peak.i >= 0 ? `at ${esc(labels[peak.i])}` : "" })}
+      ${wanHealthTile(wan)}
+    </div>
+    <div class="g3 mt">${trafficChartCard(tr, "span2", period)}${topDevicesCard(tr)}</div>`;
+  attachCharts(el); applyMeters(el); applyLive(); renderLiveClients();
+}
+
+// ---- WireGuard -----------------------------------------------------------------------------
+async function loadWg() {
+  if (!state.wg) $("#tab-wireguard").innerHTML = `<div class="empty">Reading WireGuard…</div>`;
+  try { state.wg = await api("/api/wg"); renderWg(); } catch (e) { $("#tab-wireguard").innerHTML = errCard(e.message); }
+  if (!state.remote || Date.now() / 1000 - state.remote.t > 120) loadRemote();   // check on every visit (cached 2 min)
+}
+function renderWg() {
+  const w = state.wg; if (!w) return; const sv = w.server;
+  const endpoint = $("#wg-endpoint")?.value || w.suggested_endpoint || "";
+  $("#tab-wireguard").innerHTML = `
+    <div id="remote-check" class="mb">${remoteCheckCard()}</div>
+    <div class="g3">
+      ${tile({ icon: "power", label: "WireGuard Server", tone: sv.enabled ? "ok" : "bad",
+        valueHtml: `<span class="status-line"><button class="switch${sv.enabled ? " on" : ""}" role="switch" aria-checked="${sv.enabled}" data-act="wg-server-toggle" data-on="${sv.enabled}" title="Turn the WireGuard server ${sv.enabled ? "off" : "on"}"><i></i></button>${sv.enabled ? "Running" : "Off"}</span>`,
+        meta: sv.enabled ? `UDP ${esc(sv.port)} · ${sv.access === "home" ? "home network only" : "home + internet"}` : sv.peers.length ? "Turn on to allow remote access" : "Add a device first, then turn it on" })}
+      ${tile({ icon: "key", label: "Devices", value: sv.peers.length, meta: esc(sv.peers.map((p) => p.name).join(", ") || "none yet") })}
+      ${wgConnectedTile(sv.connected)}
+    </div>
+    <div class="mt">${card("activity", "Active Sessions", `<div id="wg-sessions">${wgSessionsTable(sv.connected)}</div>`,
+      `<span class="rchip done live"><span class="dot"></span>live · every 5 s</span>`)}</div>
+    <div class="g2 mt">
+      ${card("gear", "Server", `${kv([["Tunnel address", sv.address, 1], ["Public key", sv.public_key, 1], ["Router IPv6", w.wan_ipv6 || "none", 1], ["Last issued endpoint", w.issued_endpoint || "—", 1]])}
+        <form class="form" data-form="wg-access"><label>Access for connected devices<select name="access">
+          <option value="home"${sv.access === "home" ? " selected" : ""}>Home network only</option>
+          <option value="internet"${sv.access === "internet" ? " selected" : ""}>Home network + internet</option></select></label>
+          <div class="row"><button class="btn" type="submit">${ico("check")}Save access</button></div></form>`)}
+      ${card("plus", "New device", `<form class="form" data-form="wg-add">
+          <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tab-s9"></label>
+          <label>Route through tunnel<select name="mode"><option value="lan">Home network only (recommended)</option><option value="all">All traffic</option></select></label>
+          <label>Endpoint <input name="endpoint" id="wg-endpoint" value="${esc(endpoint)}"></label>
+          <p class="hint">Keep the IPv6 literal: the WireGuard Android app prefers IPv4 when a hostname has both records, and your IPv4 is CGNAT.</p>
+          <div class="row"><button class="btn primary" type="submit">${ico("qr")}Create &amp; show QR</button></div></form>`)}
+    </div>
+    <div class="mt">${card("key", "Devices", table(["Name", "Tunnel address", "Routes", ""], sv.peers.map((p) => `<tr>${td(p.name)}${td(p.address, "mono")}${td(p.allowed, "mono")}
+      <td class="actions"><button class="btn small" data-act="wg-qr" data-key="${esc(p.key)}">${ico("qr")}QR / config</button>
+      <button class="btn small danger" data-act="wg-del" data-key="${esc(p.key)}" data-name="${esc(p.name)}">${ico("trash")}Delete</button></td></tr>`), "No devices yet"))}</div>
+    <div class="mt" id="wg-output"></div>`;
+  if (state.lastConf) showConf(state.lastConf);
+}
+/* Remote Access check: every link a phone needs, with a one-click fix per problem.
+   Runs in the background every 5 min while RouterDash is open; "Auto-repair" applies the safe fixes itself. */
+async function loadRemote(fresh = false) {
+  state.remoteLoading = true; drawRemote();
+  try { state.remote = await api("/api/remote/check" + (fresh ? "?fresh=1" : "")); state.remoteError = null; }
+  catch (e) { state.remoteError = e.message; }
+  finally { state.remoteLoading = false; drawRemote(); renderNav(); }
+}
+const drawRemote = () => { const el = $("#remote-check"); if (el) { el.innerHTML = remoteCheckCard(); fillIcons(el); } };
+/* The check drawn as the path a phone's connection takes: one step per link, problems listed under it. */
+const REMOTE_STEPS = [
+  { ids: ["jio-ipv6"], icon: "globe", label: "Internet", cap: (c) => c ? shortV6((c.detail || "").split("/")[0]) || "IPv6" : "" },
+  { ids: ["jio-rule"], icon: "shield", label: "Gateway rule", cap: (c) => c?.level === "ok" ? "UDP open" : "blocked" },
+  { ids: ["tp-ipv6"], icon: "router", label: "Router IPv6", cap: (c) => { const p = (c?.detail || "").split(":"); return c?.level === "ok" && p.length > 3 ? "…:" + p.slice(-2).join(":") : "none"; } },
+  { ids: ["wg-on", "wg-devices"], icon: "key", label: "WireGuard", cap: (c, all) => c?.level === "ok" ? (c.detail.match(/UDP \d+/) || ["running"])[0] : (all.find((x) => x.id === "wg-devices") ? "no devices" : "off") },
+  { prefix: "dev-", icon: "qr", label: "Phone configs", cap: (c, all) => { const d = all.filter((x) => x.id.startsWith("dev-")); const ok = d.filter((x) => x.level === "ok").length; return d.length ? `${ok}/${d.length} up to date` : "none"; } },
+  { ids: ["wg-sessions"], icon: "activity", label: "Connected", cap: (c) => c ? (c.title.match(/^\d+/) || ["0"])[0] + " now" : "" },
+];
+const LEVEL_RANK = { bad: 3, warn: 2, info: 1, ok: 0 };
+function remoteCheckCard() {
+  const r = state.remote;
+  const head = r ? (r.status === "ok" ? chip("ok", "all links OK", "check") : chip(r.status === "bad" ? "bad" : "warn", `${r.problems} to fix`, "alert")) : "";
+  const runBtn = `<button class="btn small" data-act="remote-run"${state.remoteLoading ? " disabled" : ""}>${ico("refresh")}${state.remoteLoading ? "Checking…" : "Check now"}</button>`;
+  if (state.remoteError) return card("route", "Remote Access", `<p class="err">${esc(state.remoteError)}</p>`, runBtn);
+  if (!r) return card("route", "Remote Access", `<div class="rpath loading">${REMOTE_STEPS.map((s) => `<div class="rstep"><span class="rnode">${ico(s.icon)}</span><span class="rlabel">${s.label}</span><span class="rcap">checking…</span></div>`).join("")}</div>`, runBtn);
+  const steps = REMOTE_STEPS.map((s) => {
+    const mine = r.checks.filter((c) => (s.ids && s.ids.includes(c.id)) || (s.prefix && c.id.startsWith(s.prefix)));
+    const worst = mine.reduce((w, c) => (LEVEL_RANK[c.level] > LEVEL_RANK[w.level] ? c : w), mine[0] || { level: "info" });
+    const level = mine.length ? worst.level : "info";
+    const title = mine.map((c) => `${c.title}${c.detail ? ` - ${c.detail}` : ""}`).join("\n");
+    return `<div class="rstep ${level}" title="${esc(title)}"><span class="rnode">${ico(s.icon)}<i class="rbadge">${ico({ ok: "check", warn: "alert", bad: "x", info: "info" }[level])}</i></span>
+      <span class="rlabel">${s.label}</span><span class="rcap">${esc(s.cap(worst, r.checks))}</span></div>`;
+  }).join("");
+  const issues = r.checks.filter((c) => c.level === "bad" || c.level === "warn");
+  const list = issues.length
+    ? `<ul class="rissues">${issues.map((c) => `<li class="${c.level}"><span class="ricon">${ico(c.level === "bad" ? "x" : "alert")}</span>
+        <div><strong>${esc(c.title)}</strong><p>${esc(c.detail)}</p></div>
+        ${c.fix ? `<button class="btn small ${c.level === "bad" ? "primary" : ""}" data-act="remote-fix" data-fix="${esc(c.fix)}">${esc(c.fix_label || "Fix")}</button>` : ""}</li>`).join("")}</ul>`
+    : `<p class="rcalm">${ico("check")} Everything a phone needs to reach your home network is in place.${r.checks.find((c) => c.id === "wg-sessions" && c.level !== "ok") ? " Nobody is connected right now — that is normal until a phone opens its tunnel." : ""}</p>`;
+  const foot = `<div class="rfoot"><label class="checkline"><input type="checkbox" data-act="auto-repair" ${r.auto_repair ? "checked" : ""}> Auto-repair</label>
+    <span class="muted small" title="Restarts a stuck WireGuard server and restores the Jio Gateway rule by itself. Never turns on a server you switched off.">restarts a stuck server, restores the gateway rule · never turns on a server you switched off</span>
+    <span class="muted small rwhen">checked ${esc(timeAgo(r.t))} · every 5 min</span></div>`;
+  return card("route", "Remote Access", `<div class="rpath">${steps}</div>${list}${foot}`, `<div class="row">${head}${runBtn}</div>`);
+}
+/* Active WireGuard sessions come with the 5 s TP-Link Router sample; these two parts redraw in place. */
+const wgConnectedTile = (conn) => tile({ icon: "activity", label: "Connected Now", value: conn.length, tone: conn.length ? "ok" : "", id: "wg-connected-tile",
+  meta: conn.length ? esc(conn.map((c) => c.user).join(", ")) : "No active sessions" });
+function wgSessionsTable(conn) {
+  return table(["Device", "Tunnel IP", "From (endpoint)", ""], conn.map((c) => `<tr>${tdh(`<span class="peer on"><i></i>${esc(c.user)}</span>`)}${td(c.tunnel_ip, "mono nowrap")}${td(c.endpoint, "mono")}
+    <td class="actions"><button class="btn small danger" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}">${ico("unplug")}Disconnect</button></td></tr>`), "Nobody is connected right now");
+}
+function applyLiveWg(conn) {
+  if (!state.wg || !Array.isArray(conn)) return;
+  const sig = (l) => l.map((c) => `${c.user}|${c.tunnel_ip}|${c.endpoint}`).join(",");
+  const changed = sig(conn) !== sig(state.wg.server.connected || []);
+  state.wg.server.connected = conn;
+  if (!changed || state.tab !== "wireguard") return;   // redraw only when someone connects / disconnects
+  const box = $("#wg-sessions"); if (box) box.innerHTML = wgSessionsTable(conn);
+  const t = $("#wg-connected-tile"); if (t) t.outerHTML = wgConnectedTile(conn);
+}
+function showConf(c) {
+  state.lastConf = c;
+  $("#wg-output").innerHTML = card("qr", `Config · ${c.filename.replace(/\.conf$/, "")}`, `<div class="qrwrap"><div class="qr">${c.qr_svg}</div>
+    <div class="stack"><pre>${esc(c.conf)}</pre><div class="row"><button class="btn" data-act="wg-download">${ico("download")}Download .conf</button>
+    <button class="btn" data-act="wg-copy">${ico("copy")}Copy</button><button class="btn ghost" data-act="wg-hide">${ico("eye")}Hide</button></div>
+    <p class="hint">Contains the device's private key. Scan it, then hide it.</p></div></div>`);
+  $("#wg-output").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// ---- Firewall (Jio) ---------------------------------------------------------------------------
+function renderFirewall() {
+  const el = $("#tab-firewall"); const j = state.summary?.jio;
+  if (!j || j.error) { el.innerHTML = errCard(j?.error || "Jio not read yet"); return; }
+  const tab = state.fwTab;
+  const svcPorts = Object.fromEntries(j.services.map((s) => [s.name, `${s.protocol} ${s.ports}`]));
+  const services = [...new Set([...BUILTIN_SERVICES, ...j.services.map((s) => s.name)])];
+  const seg = `<div class="seg" role="group">${[["ipv6", `IPv6 rules (${j.ipv6_rules.length})`], ["ipv4", `IPv4 rules (${j.ipv4_rules.length})`], ["services", `Custom services (${j.services.length})`]]
+    .map(([k, l]) => `<button data-act="fwtab" data-fw="${k}" aria-pressed="${k === tab}">${l}</button>`).join("")}</div>`;
+  state.fwServices = services;
+  let body;
+  if (tab === "services") {
+    body = card("shield", "Custom services", table(["Name", "Protocol", "Ports", "Used by", ""], j.services.map((s) => {
+      const used = [...j.ipv4_rules, ...j.ipv6_rules].filter((r) => r.service === s.name).length;
+      return `<tr>${tdh(`<strong>${esc(s.name)}</strong>`)}${tdh(chip("neutral", s.protocol))}${td(s.ports, "mono")}${td(used ? `${used} rule(s)` : "—")}
+        <td class="actions"><button class="btn small danger" data-act="svc-del" data-id="${esc(s.id)}" data-name="${esc(s.name)}" data-used="${used}">${ico("trash")}Delete</button></td></tr>`; }), "No custom services"),
+      `<button class="btn small primary" data-act="svc-new">${ico("plus")}New service</button>`);
+  } else {
+    const rules = tab === "ipv6" ? j.ipv6_rules : j.ipv4_rules;
+    const title = tab === "ipv6" ? "IPv6 rules" : "IPv4 rules · LAN → internet";
+    body = card("shield", title, table(["", "Direction", "Service", "Action", "Source", "Destination", "Schedule", ""],
+      rules.map((r) => { const on = r.status === "Enabled"; const allow = r.action.startsWith("Allow"); const label = `${r.service} ${r.source} → ${r.destination}`;
+        return `<tr class="${on ? "" : "off"}">${tdh(`<button class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" title="${on ? "Enabled - click to disable" : "Disabled - click to enable"}" data-act="rule-toggle" data-id="${esc(r.id)}" data-on="${on}" data-label="${esc(label)}"><i></i></button>`)}
+        ${tdh(`<span class="dir">${ico(r.direction === "Inbound" ? "down" : "up")}${esc(r.direction)}</span>`)}
+        ${tdh(`<strong>${esc(r.service)}</strong>${svcPorts[r.service] ? `<div class="muted small">${esc(svcPorts[r.service])}</div>` : ""}`)}
+        ${tdh(chip(allow ? "ok" : "bad", allow ? "allow" : "block", allow ? "check" : "x"))}
+        ${td(r.source === "ANY" ? "Any" : r.source, "mono")}${td(r.destination === "ANY" ? "Any" : r.destination, "mono")}${td(r.schedule === "No Schedule" ? "Always" : r.schedule)}
+        <td class="actions"><button class="btn small" data-act="rule-edit" data-id="${esc(r.id)}">${ico("gear")}Edit</button>
+        <button class="btn small icon danger" title="Delete" aria-label="Delete rule" data-act="rule-del" data-id="${esc(r.id)}" data-label="${esc(label)}">${ico("trash")}</button></td></tr>`; }),
+      "No rules yet"), `<button class="btn small primary" data-act="rule-new">${ico("plus")}New rule</button>`);
+    if (tab === "ipv4") body += `<p class="hint mt">The Jio Gateway's IPv4 rules filter traffic from its LAN (192.168.29.x, i.e. the TP-Link) out to the internet. Inbound IPv4 is impossible behind CGNAT.</p>`;
+  }
+  el.innerHTML = `<div class="toolbar">${seg}<button class="btn small" data-act="fw-reload">${ico("refresh")}Reload from Jio</button></div><div class="mt">${body}</div>`;
+}
+
+const addrKind = (v) => (!v || v === "ANY" ? "0" : v.includes("-") ? "2" : "1");
+function ruleForm(family, r) {
+  const services = state.fwServices || BUILTIN_SERVICES;
+  const sel = (name, opts, cur) => `<select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(cur) ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  const addr = (p, label, val) => { const k = addrKind(val); const [a, b] = k === "2" ? val.split("-") : [k === "1" ? val : "", ""];
+    return `<label>${label} ${sel(`${p}_type`, [["0", "Any"], ["1", "Single address"], ["2", "Address range"]], k).replace("<select", `<select data-act="addrtype"`)}</label>
+      <div class="two" data-addr="${p}"${k === "0" ? " hidden" : ""}><input name="${p}_start" value="${esc(a.trim())}" placeholder="${family === "ipv6" ? "2405:201:…" : "192.168.29.x"}"><input name="${p}_end" value="${esc(b.trim())}" placeholder="range end"${k === "2" ? "" : " disabled"}></div>`; };
+  return `<input type="hidden" name="family" value="${family}">
+    ${family === "ipv6" ? `<label>Direction ${sel("direction", [["Inbound", "Inbound · internet → home"], ["Outbound", "Outbound · home → internet"]], r?.direction || "Inbound")}</label>`
+      : `<p class="hint">IPv4 rules filter traffic from the gateway's LAN out to the internet.</p>`}
+    <div class="two"><label>Service ${sel("service", services.map((s) => [s, s]), r?.service || "ANY")}</label>
+    <label>Action ${sel("action", [["ACCEPT", "Allow always"], ["DROP", "Block always"]], r ? (r.action.startsWith("Allow") ? "ACCEPT" : "DROP") : "ACCEPT")}</label></div>
+    ${addr("source", "Source", r?.source)}${addr("dest", "Destination", r?.destination)}
+    <p class="hint">Need a port that isn't listed? Add it under <strong>Custom services</strong> first.</p>`;
+}
+async function reloadFirewall(given) {
+  const fw = given && given.rules ? given : await api("/api/jio/firewall");
+  Object.assign(state.summary.jio, { ipv4_rules: fw.rules.ipv4, ipv6_rules: fw.rules.ipv6, services: fw.services });
+  renderFirewall();
+}
+
+// ---- VPN Merge (TP-Link Router multi-VPN clients) ---------------------------------------------------------
+async function loadVpn() {
+  if (!state.vpn) $("#tab-vpn").innerHTML = `<div class="empty">Reading VPN Merge from the TP-Link Router…</div>`;
+  try { state.vpn = await api("/api/vpn"); renderVpn(); } catch (e) { $("#tab-vpn").innerHTML = errCard(e.message); }
+}
+const vpnStatusChip = (p) => p.status === "connected" ? chip("ok", "connected", "check") : p.status === "connecting" ? chip("info", "connecting") : chip("neutral", p.enabled ? "not connected" : "off");
+function renderVpn() {
+  const v = state.vpn; if (!v) return;
+  const connected = v.profiles.filter((p) => p.status === "connected").length, using = v.assigned.filter((a) => a.enabled).length;
+  const stale = v.assigned.filter((a) => a.stale);
+  const profOpts = (cur) => v.profiles.map((p) => `<option value="${esc(p.key)}"${p.key === cur ? " selected" : ""}>${esc(p.name)}${p.enabled ? "" : " (off)"}</option>`).join("");
+  $("#tab-vpn").innerHTML = `
+  <div class="g3">
+    ${tile({ icon: "power", label: "VPN Merge", tone: v.enabled ? "ok" : "", id: "vpn-master",
+      valueHtml: `<span class="status-line"><button class="switch${v.enabled ? " on" : ""}" role="switch" aria-checked="${v.enabled}" data-act="vpn-enable" data-on="${v.enabled}" title="Turn VPN Merge ${v.enabled ? "off" : "on"}"><i></i></button>${v.enabled ? "On" : "Off"}</span>`,
+      meta: v.enabled ? "Devices listed below go out through their VPN" : "No device uses a VPN while this is off" })}
+    ${tile({ icon: "link", label: "VPN Profiles", value: v.profiles.length, unit: `· ${connected} connected`, tone: connected ? "ok" : "",
+      meta: esc(v.profiles.map((p) => p.name).join(" · ") || "No profiles yet") })}
+    ${tile({ icon: "users", label: "Devices Using a VPN", value: v.mode === "all" ? "All" : using, unit: v.mode === "all" ? "devices" : `of ${v.assigned.length} listed`,
+      tone: stale.length ? "warn" : "", meta: v.mode === "all" ? `Every device → ${esc(v.mode_server_des || "?")}` : stale.length ? `${stale.length} device(s) point to a deleted profile` : "Only the devices you pick" })}
+  </div>
+  <div class="mt">${card("link", "VPN Profiles", table(["Status", "Name", "Type", "Server", "Kill switch", "On", ""], v.profiles.map((p) => `<tr class="${p.enabled ? "" : "off"}">
+      <td>${vpnStatusChip(p)}</td><td><strong>${esc(p.name)}</strong></td><td>${chip("neutral", p.type_label)}</td>
+      <td class="mono">${esc(p.server)}${p.port ? `:${esc(p.port)}` : ""}</td>
+      <td>${p.kill_switch == null ? "—" : chip(p.kill_switch ? "info" : "neutral", p.kill_switch ? "on" : "off")}</td>
+      <td><button class="switch${p.enabled ? " on" : ""}" role="switch" aria-checked="${p.enabled}" data-act="vpn-prof-toggle" data-key="${esc(p.key)}" data-on="${p.enabled}" data-label="${esc(p.name)}" title="${p.enabled ? "Disconnect" : "Connect"} ${esc(p.name)}"><i></i></button></td>
+      <td class="actions"><button class="btn small" data-act="vpn-prof-edit" data-key="${esc(p.key)}">${ico("gear")}Edit</button>
+        <button class="btn small icon danger" title="Delete" aria-label="Delete profile" data-act="vpn-prof-del" data-key="${esc(p.key)}" data-label="${esc(p.name)}">${ico("trash")}</button></td></tr>`), "No VPN profiles yet"),
+    `<div class="row"><button class="btn small" data-act="vpn-reload">${ico("refresh")}Reload</button><button class="btn small primary" data-act="vpn-prof-new">${ico("plus")}New profile</button></div>`)}</div>
+  <div class="mt">${card("users", "Devices", `
+    <div class="toolbar"><div class="seg" role="group">
+        <button data-act="vpn-mode" data-mode="custom" aria-pressed="${v.mode !== "all"}">Selected devices</button>
+        <button data-act="vpn-mode" data-mode="all" aria-pressed="${v.mode === "all"}">All devices</button></div>
+      ${v.mode === "all" ? `<div class="row"><span class="muted small">All devices use</span><select id="vpn-all-profile">${profOpts(v.mode_server_key)}</select>
+        <button class="btn small primary" data-act="vpn-mode-save">${ico("check")}Save</button></div>`
+      : `<span class="muted small">Only these devices go through a VPN; everything else uses the normal internet.</span>`}</div>
+    ${v.mode === "all" ? `<p class="hint">Every device on the Home Network is routed through the chosen profile.</p>` : table(["Device", "MAC", "VPN profile", "On", ""], v.assigned.map((a) => `<tr class="${a.enabled ? "" : "off"}">
+      <td><div class="dev"><strong>${esc(a.name || a.mac)}</strong><span class="muted small">${esc(a.type)}</span></div></td><td class="mono">${esc(a.mac)}</td>
+      <td><div class="row nowrap"><select data-act="vpn-assign-profile" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}">${a.stale ? `<option value="" selected>deleted profile</option>` : ""}${profOpts(a.server_key)}</select>${a.stale ? chip("warn", "re-point", "alert") : ""}</div></td>
+      <td><button class="switch${a.enabled ? " on" : ""}" role="switch" aria-checked="${a.enabled}" data-act="vpn-assign-toggle" data-mac="${esc(a.raw_mac)}" data-on="${a.enabled}" data-label="${esc(a.name)}" ${a.stale ? "disabled title=\"Pick a profile first\"" : ""}><i></i></button></td>
+      <td class="actions"><button class="btn small icon danger" title="Remove from VPN Merge" aria-label="Remove" data-act="vpn-unassign" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}">${ico("trash")}</button></td></tr>`), "No devices use a VPN yet")}`,
+    v.mode === "all" ? "" : `<button class="btn small primary" data-act="vpn-assign-new"${v.profiles.length ? "" : " disabled title=\"Create a profile first\""}>${ico("plus")}Add devices</button>`)}</div>`;
+}
+/* Profile form - fields follow the profile type, like the router's own dialog. */
+const VPN_TYPES = [["wireguard", "WireGuard"], ["openvpn", "OpenVPN"], ["pptpvpn", "PPTP"], ["l2tpvpn", "L2TP/IPsec"]];
+function vpnFieldsHtml(type, f = {}, editing = false) {
+  const keep = (has) => editing && has ? "•••••••• (leave blank to keep)" : "";
+  const p = state.vpnEditing, has = (k) => (p?.has || []).includes(k);
+  const inp = (name, label, val = "", attrs = "") => `<label>${label} <input name="${name}" value="${esc(val ?? "")}" ${attrs}></label>`;
+  const secret = (name, label, req) => `<label>${label} <input name="${name}" type="password" autocomplete="new-password" placeholder="${esc(keep(has(name)))}" ${req && !(editing && has(name)) ? "required" : ""}></label>`;
+  if (type === "wireguard") return `
+    <label>Paste a WireGuard .conf to fill the fields <textarea id="wg-paste" rows="3" placeholder="[Interface]&#10;PrivateKey = …"></textarea></label>
+    <div class="row"><button type="button" class="btn small" data-act="wg-parse">${ico("download")}Fill from pasted config</button></div>
+    <div class="two">${secret("private_key", "Private key", true)}${inp("address", "Tunnel address", f.address, 'required placeholder="10.2.0.2/32"')}</div>
+    <div class="two">${inp("public_key", "Server public key", f.public_key, "required")}${secret("preshared_key", "Preshared key (optional)", false)}</div>
+    <div class="two">${inp("endpoint_address", "Endpoint address", f.endpoint_address, 'required placeholder="vpn.example.com"')}${inp("endpoint_port", "Endpoint port", f.endpoint_port || "51820", 'required inputmode="numeric"')}</div>
+    <div class="two">${inp("wg_dns", "DNS", f.wg_dns)}${inp("wg_dns_bk", "Secondary DNS", f.wg_dns_bk)}</div>
+    <div class="two">${inp("allowed_ips", "Allowed IPs", f.allowed_ips || "0.0.0.0/0")}${inp("persistent_keepalive", "Keepalive (s)", f.persistent_keepalive || "25")}</div>
+    <div class="two">${inp("mtu", "MTU", f.mtu || "1420")}<label class="checkline"><input type="checkbox" name="nat" ${f.nat === false ? "" : "checked"}> NAT</label></div>`;
+  if (type === "openvpn") return `
+    ${editing ? `<p class="hint">The .ovpn file stays as uploaded; to replace it, delete and re-create the profile.</p>` : `<label>.ovpn file from your VPN provider <input type="file" name="ovpn_file" accept=".ovpn,.conf" required></label>`}
+    <div class="two">${inp("username", "Username (if required)", f.username, 'autocomplete="off"')}${secret("password", "Password", false)}</div>`;
+  const common = `${inp("server", "Server", f.server, 'required placeholder="vpn.example.com"')}
+    <div class="two">${inp("username", "Username", f.username, 'required autocomplete="off"')}${secret("password", "Password", true)}</div>`;
+  if (type === "pptpvpn") return `${common}<label>Encryption <select name="encryption">${[["auto", "Auto"], ["max", "Maximum (MPPE-128)"], ["none", "None"]].map(([v, l]) => `<option value="${v}"${(f.encryption || "auto") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>`;
+  return `${common}${secret("psk", "Pre-shared key (IPsec)", true)}`;
+}
+function vpnProfileForm(p) {
+  const type = p?.type || "wireguard", f = p?.fields || {};
+  return `<div class="two"><label>Profile name <input name="des" required maxlength="32" pattern="[A-Za-z0-9 _.\\-]+" value="${esc(p?.name || "")}" placeholder="e.g. Singapore"></label>
+    <label>Type <select name="type" data-act="vpntype"${p ? " disabled" : ""}>${VPN_TYPES.map(([v, l]) => `<option value="${v}"${v === type ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>
+    ${p ? `<input type="hidden" name="type" value="${esc(type)}">` : ""}
+    <div id="vpn-type-fields" class="form">${vpnFieldsHtml(type, f, !!p)}</div>
+    <div class="two"><label class="checkline"><input type="checkbox" name="enable" ${p ? (p.enabled ? "checked" : "") : ""}> Connect now</label>
+    <label class="checkline"><input type="checkbox" name="kill_switch" ${p?.kill_switch ? "checked" : ""}> Kill switch (block traffic if the VPN drops)</label></div>`;
+}
+const fileToB64 = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(file); });
+async function vpnProfilePayload(d) {
+  const out = { ...d, enable: d.enable === "on", kill_switch: d.kill_switch === "on", nat: d.nat === "on" };
+  delete out.ovpn_file;
+  if (d.ovpn_file instanceof File && d.ovpn_file.size) { out.ovpn_b64 = await fileToB64(d.ovpn_file); out.ovpn_name = d.ovpn_file.name; }
+  return out;
+}
+function parseWgConf(text) {
+  const get = (k) => (text.match(new RegExp(`^\\s*${k}\\s*=\\s*(.+)$`, "im")) || [])[1]?.trim() || "";
+  const ep = get("Endpoint"), m = ep.match(/^\[?([^\]]+?)\]?:(\d+)$/), dns = get("DNS").split(",").map((s) => s.trim()).filter(Boolean);
+  return { private_key: get("PrivateKey"), address: get("Address").split(",")[0].trim(), public_key: get("PublicKey"), preshared_key: get("PresharedKey"),
+    endpoint_address: m ? m[1] : ep, endpoint_port: m ? m[2] : "", wg_dns: dns[0] || "", wg_dns_bk: dns[1] || "",
+    allowed_ips: get("AllowedIPs"), persistent_keepalive: get("PersistentKeepalive"), mtu: get("MTU") };
+}
+
+// ---- TP-Link Router clients: rename / block -------------------------------------------------------------
+async function loadBlocked() {
+  try { state.access = await api("/api/tplink/blocked"); } catch (_) { return; }
+  const box = $("#tp-blocked"); if (box) box.innerHTML = blockedTable();
+}
+function blockedTable() {
+  const a = state.access;
+  if (!a) return `<div class="empty">Reading the deny list…</div>`;
+  if (a.mode === "white" && a.enabled) return `<p class="hint">Access Control runs as an <strong>allow list</strong> on this router: only listed devices get internet. Blocking removes a device from that list.</p>`;
+  const rows = a.enabled ? a.list : [];
+  return table(["Device", "MAC", ""], rows.map((x) => `<tr><td><strong>${esc(x.name || x.mac)}</strong></td><td class="mono">${esc(x.mac)}</td>
+    <td class="actions"><button class="btn small" data-act="client-unblock" data-mac="${esc(x.mac)}" data-name="${esc(x.name)}">${ico("unplug")}Unblock</button></td></tr>`), "No devices are blocked");
+}
+
+// ---- Routing (TP-Link) ------------------------------------------------------------------------
+function renderRouting(routes) {
+  const el = $("#tab-routing"); const tp = state.summary?.tplink;
+  if (!tp || tp.error) { el.innerHTML = errCard(tp?.error || "TP-Link not read yet"); return; }
+  const r = routes || tp.routes; tp.routes = r;
+  const ifTone = (i) => ({ wan: "info", lan: "ok" }[String(i).toLowerCase()] || "neutral");
+  const ifName = (i) => ({ wan: "WAN", lan: "LAN", wg_s: "WireGuard server", vpn0: "VPN client" }[String(i).toLowerCase()] || i);
+  el.innerHTML = `<div class="g3">
+    ${tile({ icon: "route", label: "Routes in table", value: r.system.length, meta: `${r.system.filter((x) => x.interface === "wan").length} via WAN · ${r.system.filter((x) => x.interface === "lan").length} on LAN` })}
+    ${tile({ icon: "globe", label: "Default gateway", value: r.system.find((x) => x.dest === "0.0.0.0/0")?.gateway || "—", small: true, meta: "All other traffic goes here (the Jio Gateway)" })}
+    ${tile({ icon: "plus", label: "Static routes", value: `${r.static.length}`, unit: r.max ? `of ${r.max}` : "", meta: r.static.length ? esc(r.static.map((x) => x.name).join(", ")) : "None defined" })}
+  </div>
+  <div class="g2 mt">
+    ${card("route", "Routing table · live", table(["Destination", "Gateway", "Interface"], r.system.map((x) => `<tr>${td(x.dest, "mono")}${td(x.gateway === "0.0.0.0" ? "direct" : x.gateway, "mono")}${tdh(chip(ifTone(x.interface), ifName(x.interface)))}</tr>`)),
+      `<button class="btn small" data-act="routes-reload">${ico("refresh")}Reload</button>`)}
+    ${card("route", "Static routes", table(["Name", "Destination", "Gateway", "Interface", ""], r.static.map((x) => `<tr>${tdh(`<strong>${esc(x.name)}</strong>`)}${td(x.target, "mono")}${td(x.gateway, "mono")}${tdh(chip(ifTone(x.interface), x.interface))}
+      <td class="actions"><button class="btn small icon danger" title="Delete" aria-label="Delete route" data-act="route-del" data-index="${x.index}" data-label="${esc(`${x.name} ${x.target}`)}">${ico("trash")}</button></td></tr>`), "No static routes"),
+      `<button class="btn small primary" data-act="route-new">${ico("plus")}New route</button>`)}
+  </div>`;
+}
+const routeForm = () => `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9 _\\-]+" placeholder="e.g. lab-net"></label>
+  <div class="two"><label>Destination network <input name="target" required placeholder="10.10.0.0/24"></label>
+  <label>Gateway <input name="gateway" required placeholder="192.168.0.250"></label></div>
+  <label>Interface <select name="interface"><option value="LAN">LAN / Wi-Fi</option><option value="WAN">WAN</option></select></label>
+  <p class="hint">Traffic for the destination network is sent to the gateway, which must be reachable on the chosen interface.</p>`;
+const serviceForm = () => `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. HomeSSH"></label>
+  <label>Protocol <select name="protocol"><option>TCP</option><option>UDP</option></select></label>
+  <div class="two"><label>Port from <input name="port_start" type="number" min="1" max="65535" required></label><label>Port to <input name="port_end" type="number" min="1" max="65535" placeholder="same as from"></label></div>
+  <p class="hint">A service names a protocol and port range so firewall rules can use it.</p>`;
+
+// ---- Logs ------------------------------------------------------------------------------------------
+async function loadLogs() {
+  const L = state.logs;
+  $("#tab-logs").innerHTML = logsShell(true);
+  try { L.entries = (await api(`/api/logs?source=${L.source}&limit=1000`)).entries; } catch (e) { toast(e.message, true); L.entries = []; }
+  renderLogs();
+}
+function logsShell(loading) {
+  const L = state.logs;
+  return `<div class="toolbar"><div class="seg" role="group">${[["activity", "RouterDash activity"], ["tplink", "TP-Link system log"]].map(([k, l]) => `<button data-act="logsrc" data-src="${k}" aria-pressed="${k === L.source}">${l}</button>`).join("")}</div>
+    <div class="row"><input id="log-filter" placeholder="Filter…" value="${esc(L.filter)}"><select id="log-level"><option value="">All levels</option>${(L.source === "activity" ? ["ok", "error", "info"] : ["ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"]).map((l) => `<option${L.level === l ? " selected" : ""}>${l}</option>`).join("")}</select>
+    <button class="btn small" data-act="logs-reload">${ico("refresh")}Reload</button>${L.source === "activity" ? `<button class="btn small danger" data-act="logs-clear">${ico("trash")}Clear</button>` : ""}</div></div>
+    <div class="mt" id="log-body">${loading ? `<div class="empty">Loading…</div>` : ""}</div>`;
+}
+function renderLogs() {
+  const L = state.logs; const el = $("#tab-logs");
+  if (!$("#log-body", el)) el.innerHTML = logsShell(false);
+  const f = L.filter.toLowerCase();
+  const rows = L.entries.filter((e) => (!L.level || e.level === L.level) && (!f || JSON.stringify(e).toLowerCase().includes(f)));
+  const tone = (l) => ({ ok: "ok", error: "bad", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
+  const body = L.source === "activity"
+    ? table(["Time", "Result", "Where", "Action", "Detail"], rows.map((e) => `<tr>${td(new Date(e.time * 1000).toLocaleString())}${tdh(chip(tone(e.level), e.level))}${td({ tplink: "TP-Link", jio: "Jio", app: "App" }[e.router] || e.router)}${td(e.action)}${td(e.detail)}</tr>`), "No activity recorded yet")
+    : table(["Time", "Level", "Type", "Message"], rows.map((e) => `<tr>${td(e.time)}${tdh(chip(tone(e.level), e.level))}${td(e.type)}${td(e.message)}</tr>`), "The router log is empty");
+  $("#log-body", el).innerHTML = card("logs", `${rows.length} of ${L.entries.length} entries`, body);
+}
+$("#tab-logs").addEventListener("input", (e) => {
+  if (e.target.id === "log-filter") { state.logs.filter = e.target.value; renderLogs(); }
+  if (e.target.id === "log-level") { state.logs.level = e.target.value; renderLogs(); }
+});
+
+// ---- Settings ------------------------------------------------------------------------------------
+const NAMES = { tplink: "TP-Link Router", jio: "Jio Gateway" };
+async function loadSettings() {
+  try {
+    const s = await api("/api/settings");
+    $("#tab-settings").innerHTML = `<div class="g2">${["jio", "tplink"].map((r) => card(r === "tplink" ? "router" : "fiber", NAMES[r], `
+      <form class="form" data-form="save" data-router="${r}">
+        <label>Address <input name="host" value="${esc(s[r].host)}" required></label>
+        ${r === "jio" ? `<label>Username <input name="username" value="${esc(s[r].username)}" required></label>` : ""}
+        <label>Password <input name="password" type="password" autocomplete="off" placeholder="${s[r].has_password ? "•••••••• (leave blank to keep)" : "router admin password"}"></label>
+        <div class="row"><button class="btn primary" type="submit">${ico("check")}Save &amp; test</button><button class="btn" type="button" data-act="test" data-router="${r}">${ico("power")}Test login</button></div>
+      </form>
+      <h3 class="mt">Change router password</h3>
+      <form class="form" data-form="password" data-router="${r}">
+        <div class="two"><label>New password <input name="new" type="password" autocomplete="new-password" required></label>
+        <label>Confirm <input name="confirm" type="password" autocomplete="new-password" required></label></div>
+        <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
+        <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
+      </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
+      <div class="mt">${card("info", "Where things are stored", kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
+  } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
+}
+
+// ---- actions (one delegated handler for every button) ----------------------------------------------
+$("#content").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-act]"); if (!b || b.tagName === "SELECT") return;
+  const a = b.dataset.act, s = state.summary;
+  const run = (fn) => busy(b, fn);
+  switch (a) {
+    case "fix": if (await confirmBox("Allow WireGuard in", "Add an inbound IPv6 allow rule for the WireGuard port on the Jio Gateway?", "Add rule")) run(async () => { await api(`/api/fix/${b.dataset.fix}`, {}); toast("Rule added"); await loadSummary(true); }); break;
+    case "period": loadTraffic(b.dataset.period); break;
+    case "fwtab": state.fwTab = b.dataset.fw; renderFirewall(); break;
+    case "fw-reload": run(reloadFirewall); break;
+    case "rule-toggle": { const on = b.dataset.on === "true"; run(async () => { const r = await api(`/api/jio/rules/${state.fwTab}/${encodeURIComponent(b.dataset.id)}/${on ? "disable" : "enable"}`, { label: b.dataset.label }); toast(on ? "Rule disabled" : "Rule enabled"); await reloadFirewall(r); }); break; }
+    case "rule-del": if (await confirmBox("Delete firewall rule", `Delete "${b.dataset.label}" from the Jio Gateway?`, "Delete", true)) run(async () => { const r = await api(`/api/jio/rules/${state.fwTab}/${encodeURIComponent(b.dataset.id)}/delete`, { label: b.dataset.label }); toast("Rule deleted"); await reloadFirewall(r); }); break;
+    case "svc-del": if (await confirmBox("Delete custom service", `Delete service "${b.dataset.name}"?${Number(b.dataset.used) ? ` ${b.dataset.used} rule(s) still use it.` : ""}`, "Delete", true)) run(async () => { const r = await api(`/api/jio/services/${encodeURIComponent(b.dataset.id)}/delete`, { label: b.dataset.name }); toast("Service deleted"); await reloadFirewall(r); }); break;
+    case "rule-new": formDialog({ title: `New ${state.fwTab === "ipv6" ? "IPv6" : "IPv4"} rule`, body: ruleForm(state.fwTab), ok: "Add rule",
+      onSubmit: async (d) => { const r = await api("/api/jio/rules", d); await reloadFirewall(r); return "Rule added"; } }); break;
+    case "rule-edit": { const fam = state.fwTab; const r = (fam === "ipv6" ? s.jio.ipv6_rules : s.jio.ipv4_rules).find((x) => x.id === b.dataset.id);
+      if (!r) break;
+      formDialog({ title: `Edit ${fam === "ipv6" ? "IPv6" : "IPv4"} rule`, body: ruleForm(fam, r), ok: "Save changes",
+        onSubmit: async (d) => { const x = await api(`/api/jio/rules/${fam}/${encodeURIComponent(r.id)}/edit`, d); await reloadFirewall(x); return "Rule updated"; } }); break; }
+    case "svc-new": formDialog({ title: "New custom service", body: serviceForm(), ok: "Add service",
+      onSubmit: async (d) => { const r = await api("/api/jio/services", d); await reloadFirewall(r); return "Service added"; } }); break;
+    case "route-new": formDialog({ title: "New static route", body: routeForm(), ok: "Add route",
+      onSubmit: async (d) => { await api("/api/tplink/routes", d); renderRouting(await api("/api/tplink/routes")); return "Route added"; } }); break;
+    // ---- VPN Merge
+    case "vpn-reload": run(loadVpn); break;
+    case "vpn-enable": { const on = b.dataset.on === "true";
+      if (await confirmBox(on ? "Turn VPN Merge off" : "Turn VPN Merge on", on ? "Devices that use a VPN will go back to the normal internet connection." : "Devices assigned below will start going out through their VPN.", on ? "Turn off" : "Turn on", on))
+        run(async () => { state.vpn = (await api("/api/vpn/enable", { on: !on })).vpn; renderVpn(); toast(`VPN Merge ${on ? "off" : "on"}`); }); break; }
+    case "vpn-prof-toggle": { const on = b.dataset.on === "true";
+      run(async () => { state.vpn = (await api(`/api/vpn/profiles/${encodeURIComponent(b.dataset.key)}/${on ? "disable" : "enable"}`, { label: b.dataset.label })).vpn; renderVpn(); toast(`${b.dataset.label} ${on ? "disconnected" : "connecting…"}`); }); break; }
+    case "vpn-prof-del": if (await confirmBox("Delete VPN profile", `Delete "${b.dataset.label}"? Devices that use it will need another profile.`, "Delete", true))
+      run(async () => { state.vpn = (await api(`/api/vpn/profiles/${encodeURIComponent(b.dataset.key)}/delete`, { label: b.dataset.label })).vpn; renderVpn(); toast("Profile deleted"); }); break;
+    case "vpn-prof-new": state.vpnEditing = null;
+      formDialog({ title: "New VPN Profile", body: vpnProfileForm(null), ok: "Create profile",
+        onSubmit: async (d) => { state.vpn = (await api("/api/vpn/profiles", await vpnProfilePayload(d))).vpn; renderVpn(); return "Profile created"; } }); break;
+    case "vpn-prof-edit": { const p = state.vpn.profiles.find((x) => x.key === b.dataset.key); if (!p) break; state.vpnEditing = p;
+      formDialog({ title: `Edit ${p.name}`, body: vpnProfileForm(p), ok: "Save changes",
+        onSubmit: async (d) => { state.vpn = (await api(`/api/vpn/profiles/${encodeURIComponent(p.key)}`, await vpnProfilePayload(d))).vpn; renderVpn(); return "Profile saved"; } }); break; }
+    case "vpn-mode": if (b.dataset.mode === "custom" && state.vpn.mode === "all")
+        run(async () => { state.vpn = (await api("/api/vpn/mode", { mode: "custom" })).vpn; renderVpn(); toast("Only selected devices use a VPN"); });
+      else if (b.dataset.mode === "all" && state.vpn.mode !== "all") { state.vpn.mode = "all"; renderVpn(); toast("Pick the profile for all devices, then Save"); }
+      break;
+    case "vpn-mode-save": { const key = $("#vpn-all-profile").value, p = state.vpn.profiles.find((x) => x.key === key);
+      if (await confirmBox("Route all devices", `Send every device on the Home Network through "${p?.name}"?`, "Route all"))
+        run(async () => { state.vpn = (await api("/api/vpn/mode", { mode: "all", server_key: key, label: p?.name })).vpn; renderVpn(); toast(`All devices → ${p?.name}`); }); break; }
+    case "vpn-assign-toggle": { const on = b.dataset.on === "true";
+      run(async () => { state.vpn = (await api(`/api/vpn/assign/${encodeURIComponent(b.dataset.mac)}/update`, { enabled: !on, label: b.dataset.label })).vpn; renderVpn(); toast(`${b.dataset.label}: VPN ${on ? "off" : "on"}`); }); break; }
+    case "vpn-unassign": if (await confirmBox("Remove from VPN Merge", `${b.dataset.label} will use the normal internet connection.`, "Remove", true))
+      run(async () => { state.vpn = (await api(`/api/vpn/assign/${encodeURIComponent(b.dataset.mac)}/delete`, { label: b.dataset.label })).vpn; renderVpn(); toast("Removed"); }); break;
+    case "vpn-assign-new": { const v = state.vpn, taken = new Set(v.assigned.map((a) => a.mac));
+      const cands = v.candidates.filter((c) => !taken.has(c.mac));
+      formDialog({ title: "Add Devices to VPN Merge", ok: "Add devices",
+        body: `<label>VPN profile <select name="server_key">${v.profiles.map((p) => `<option value="${esc(p.key)}">${esc(p.name)}${p.enabled ? "" : " (off)"}</option>`).join("")}</select></label>
+          <div class="devpick">${cands.map((c, i) => `<label class="checkline"><input type="checkbox" name="dev${i}" value="${i}"> <span><strong>${esc(c.name || c.mac)}</strong>
+            <span class="muted small">${esc([c.type, c.ip, c.mac].filter(Boolean).join(" · "))}${c.online ? "" : " · offline"}</span></span></label>`).join("") || `<div class="empty">Every device is already listed</div>`}</div>`,
+        onSubmit: async (d) => { const picked = Object.keys(d).filter((k) => k.startsWith("dev")).map((k) => cands[Number(d[k])]);
+          if (!picked.length) throw new Error("Tick at least one device.");
+          const p = v.profiles.find((x) => x.key === d.server_key);
+          state.vpn = (await api("/api/vpn/assign", { devices: picked, server_key: d.server_key, label: p?.name })).vpn; renderVpn(); return `${picked.length} device(s) added`; } }); break; }
+    // ---- TP-Link Router clients
+    case "client-rename": formDialog({ title: "Rename Device", ok: "Rename",
+      body: `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" value="${esc(b.dataset.name)}"></label>
+        <p class="hint">Letters, digits, - and _ only (the TP-Link Router's rule). Shown everywhere this device appears.</p>`,
+      onSubmit: async (d) => { await api("/api/tplink/clients/rename", { mac: b.dataset.mac, name: d.name, old: b.dataset.name }); applyRename(b.dataset.mac, d.name); return `Renamed to ${d.name}`; } }); break;
+    case "client-block": if (await confirmBox("Block device", `${b.dataset.name || b.dataset.mac} will stay on Wi-Fi but lose internet access until you unblock it.`, "Block", true))
+      run(async () => { const r = await api("/api/tplink/clients/block", { mac: b.dataset.mac, name: b.dataset.name, ip: b.dataset.ip, blocked: true }); state.access = r.access; loadBlocked(); toast(`${b.dataset.name} blocked`); }); break;
+    case "client-unblock": run(async () => { const r = await api("/api/tplink/clients/block", { mac: b.dataset.mac, name: b.dataset.name, blocked: false }); state.access = r.access; loadBlocked(); toast(`${b.dataset.name} unblocked`); }); break;
+    case "routes-reload": run(async () => renderRouting(await api("/api/tplink/routes"))); break;
+    case "route-del": if (await confirmBox("Delete static route", `Delete route "${b.dataset.label}"?`, "Delete", true)) run(async () => { await api(`/api/tplink/routes/${b.dataset.index}/delete`, { label: b.dataset.label }); toast("Route deleted"); renderRouting(await api("/api/tplink/routes")); }); break;
+    case "wg-reload": run(loadWg); break;
+    case "remote-run": loadRemote(true); break;
+    case "remote-fix": {
+      const fix = b.dataset.fix;
+      if (fix.startsWith("qr:")) {   // device config: show its QR (records it as issued)
+        run(async () => { showConf(await api(`/api/wg/peers/${encodeURIComponent(fix.slice(3))}/config`, { endpoint: "" })); toast("Scan this QR in the WireGuard app (replace the old tunnel)"); await loadRemote(true); });
+        break;
+      }
+      const labels = { "wg-start": "Turn on the WireGuard server", "wg-restart": "Restart the WireGuard server", "jio-wireguard-rule": "Allow WireGuard through the Jio Gateway" };
+      if (await confirmBox(labels[fix] || "Apply fix", fix === "wg-restart" ? "Connected devices drop for a few seconds and reconnect by themselves." : "RouterDash will make this change and re-check.", "Fix it"))
+        run(async () => { const r = await api(`/api/remote/fix/${encodeURIComponent(fix)}`, {}); state.remote = r.check; drawRemote(); renderNav(); toast(r.message); await loadWg(); });
+      break; }
+    case "wg-server-toggle": { const on = b.dataset.on === "true";
+      if (!on && !state.wg?.server?.peers?.length) { toast("Create a device first - the server needs at least one device.", true); break; }
+      if (await confirmBox(on ? "Turn off the WireGuard server" : "Turn on the WireGuard server",
+        on ? "Remote access to your home network stops for every device until you turn it back on." : "Devices with a WireGuard config can connect to your home network again.", on ? "Turn off" : "Turn on", on))
+        run(async () => { await api("/api/wg/server", { enable: !on }); toast(`WireGuard server ${on ? "off" : "on"}`); await loadWg(); });
+      break; }
+    case "jio-details-reload": run(() => loadJioDetails(true)); break;
+    case "wg-kick": if (await confirmBox("Disconnect device", `Disconnect ${b.dataset.user} (${b.dataset.endpoint})? It can reconnect straight away; delete the device to block it.`, "Disconnect", true)) run(async () => { await api("/api/wg/connections/disconnect", { key: b.dataset.key, index: Number(b.dataset.index), user: b.dataset.user, endpoint: b.dataset.endpoint }); toast("Disconnected"); await loadWg(); }); break;
+    case "wg-qr": run(async () => showConf(await api(`/api/wg/peers/${encodeURIComponent(b.dataset.key)}/config`, { endpoint: $("#wg-endpoint")?.value || "" }))); break;
+    case "wg-del": {
+      const sv = state.wg?.server, last = sv && sv.enabled && sv.peers.length === 1;
+      const ok = last
+        ? await confirmBox("Delete the last WireGuard device", `"${b.dataset.name}" is the only device left. The TP-Link Router only allows deleting it with the WireGuard server off, so this turns the server off and then deletes it. Remote access stops until you add a device and turn the server back on.`, "Turn off & delete", true)
+        : await confirmBox("Delete WireGuard device", `Delete "${b.dataset.name}"? It will no longer be able to connect.`, "Delete", true);
+      if (ok) run(async () => { const r = await api(`/api/wg/peers/${encodeURIComponent(b.dataset.key)}/delete`, { disable_server: !!last }); toast(r.server_off ? "Device deleted - WireGuard server is now off" : "Device deleted"); state.lastConf = null; await loadWg(); });
+      break; }
+    case "wg-hide": state.lastConf = null; $("#wg-output").innerHTML = ""; break;
+    case "wg-copy": try { await navigator.clipboard.writeText(state.lastConf?.conf || ""); toast("Copied"); } catch (_) { toast("Copy failed", true); } break;
+    case "wg-download": { if (!state.lastConf) break; const l = document.createElement("a"); l.href = URL.createObjectURL(new Blob([state.lastConf.conf], { type: "text/plain" })); l.download = state.lastConf.filename; l.click(); setTimeout(() => URL.revokeObjectURL(l.href), 1000); break; }
+    case "logsrc": state.logs.source = b.dataset.src; state.logs.level = ""; loadLogs(); break;
+    case "logs-reload": run(loadLogs); break;
+    case "logs-clear": if (await confirmBox("Clear activity log", "Remove all RouterDash activity entries?", "Clear", true)) run(async () => { await api("/api/logs/clear", {}); await loadLogs(); }); break;
+    case "test": run(async () => { const r = await api("/api/test", { router: b.dataset.router }); toast(r.ok ? "Login works" : r.message, !r.ok); }); break;
+  }
+});
+document.addEventListener("change", (e) => {
+  const act = e.target.dataset.act;
+  if (act === "auto-repair") {
+    const on = e.target.checked;
+    api("/api/remote/auto-repair", { on }).then(() => { if (state.remote) state.remote.auto_repair = on; toast(`Auto-repair ${on ? "on" : "off"}`); })
+      .catch((err) => { e.target.checked = !on; toast(err.message, true); });
+  }
+  if (act === "addrtype") {
+    const p = e.target.name.replace("_type", ""); const box = $(`[data-addr="${p}"]`, e.target.form); const v = e.target.value;
+    box.hidden = v === "0"; $(`[name="${p}_end"]`, box).disabled = v !== "2";
+  }
+  if (act === "vpntype") { $("#vpn-type-fields").innerHTML = vpnFieldsHtml(e.target.value, {}, false); fillIcons($("#vpn-type-fields")); }
+  if (act === "vpn-assign-profile" && e.target.value) {
+    const sel = e.target, p = state.vpn.profiles.find((x) => x.key === sel.value); sel.disabled = true;
+    api(`/api/vpn/assign/${encodeURIComponent(sel.dataset.mac)}/update`, { server_key: sel.value, label: `${sel.dataset.label} -> ${p?.name}` })
+      .then((r) => { state.vpn = r.vpn; renderVpn(); toast(`${sel.dataset.label} → ${p?.name}`); })
+      .catch((err) => { toast(err.message, true); sel.disabled = false; });
+  }
+});
+// buttons inside the form popup (outside #content)
+$("#formdlg").addEventListener("click", (e) => {
+  const b = e.target.closest('[data-act="wg-parse"]'); if (!b) return;
+  const f = b.closest("form"), cfg = parseWgConf($("#wg-paste", f).value || "");
+  Object.entries(cfg).forEach(([k, val]) => { const el = $(`[name="${k}"]`, f); if (el && val) el.value = val; });
+  toast(cfg.private_key ? "Filled from the config" : "No [Interface] PrivateKey found in that text", !cfg.private_key);
+});
+$("#content").addEventListener("submit", async (e) => {
+  const f = e.target.closest("form[data-form]"); if (!f) return; e.preventDefault();
+  const d = Object.fromEntries(new FormData(f)); const btn = e.submitter || $("button[type=submit]", f);
+  switch (f.dataset.form) {
+    case "wg-add":
+      if (d.mode === "all" && !(await confirmBox("All-traffic device", "This switches the WireGuard server to 'Home network + internet' access. Continue?"))) return;
+      busy(btn, async () => { showConf(await api("/api/wg/peers", d)); toast("Device created"); const keep = state.lastConf; await loadWg(); showConf(keep); }); break;
+    case "wg-access": busy(btn, async () => { await api("/api/wg/server", { access: d.access }); toast("Saved"); await loadWg(); }); break;
+    case "save": busy(btn, async () => { const r = await api("/api/settings", { router: f.dataset.router, ...d }); toast(r.test.ok ? "Saved - login works" : "Saved, but login failed: " + r.test.message, !r.test.ok); loadSettings(); loadSummary(true); }); break;
+    case "password":
+      if (d.new !== d.confirm) { toast("Passwords do not match", true); return; }
+      if (!(await confirmBox("Change router password", `Change the admin password on the ${NAMES[f.dataset.router]}? You'll need the new one for its own web page too.`, "Change password", true))) return;
+      busy(btn, async () => { const r = await api("/api/password", { router: f.dataset.router, ...d }); toast(r.test.ok ? "Password changed and saved" : "Changed, but re-login failed: " + r.test.message, !r.test.ok); f.reset(); loadSettings(); }); break;
+  }
+});
+
+// ---- live TP-Link status ---------------------------------------------------------------------------------
+// The server samples the TP-Link every 5 s in the background while this page keeps asking.
+const live = { samples: [], since: 0, timer: null, error: null, trafficT: 0 };
+async function pollLive() {
+  if (document.visibilityState !== "visible") return;
+  try {
+    const wantClients = state.tab === "traffic";
+    const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? "&clients=1" : ""}`);
+    live.error = r.error; live.jio = r.jio; live.tp = r.tplink;
+    if (r.remote && r.remote.t !== live.remote?.t) {   // a background Remote Access check finished
+      live.remote = r.remote;
+      if (state.remote && r.remote.t > state.remote.t) { if (state.tab === "wireguard") loadRemote(); else state.remote = null; }
+      renderNav();
+    }
+    if (r.clients) { live.clients = r.clients; renderLiveClients(); }
+    if (r.samples.length) {
+      live.samples.push(...r.samples); live.samples = live.samples.slice(-120);
+      live.since = live.samples[live.samples.length - 1].t;
+    }
+    if (r.traffic) applyLiveTraffic(r.traffic);
+    applyLive();
+  } catch (e) { live.error = e.message; applyLive(); }
+}
+/* One renderer for every live line chart. All series in a chart share ONE axis (never dual-axis):
+   throughput = download (series 1) + upload (series 2) in Mbps; CPU / memory in %. */
+const LIVE_CHARTS = {
+  thru: { series: [{ key: "down_bps", label: "Download", cls: "s1" }, { key: "up_bps", label: "Upload", cls: "s2" }],
+          val: (s, k) => (s[k] || 0) / 1048576, fmt: (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1)), unit: "Mbps", min: 0.5 },
+  load: { series: [{ key: "cpu", label: "CPU", cls: "s1" }, { key: "mem", label: "Memory", cls: "s2" }],
+          val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
+  cpu:  { series: [{ key: "cpu", label: "CPU", cls: "s1" }], val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
+  mem:  { series: [{ key: "mem", label: "Memory", cls: "s1" }], val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
+};
+function sparkline(el, samples, kind = "thru") {
+  if (!el) return;
+  const C = LIVE_CHARTS[kind], tall = el.classList.contains("tall"), mini = el.classList.contains("mini"), multi = C.series.length > 1 && !mini;
+  if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
+  const W = 300, H = tall ? 84 : mini ? 24 : 40, top = mini ? 2 : 4, bottom = mini ? 2 : 3;
+  const max = C.fixed || Math.max(C.min || 1, ...samples.flatMap((s) => C.series.map((t) => C.val(s, t.key))));
+  const x = (i) => (i / (samples.length - 1)) * W, y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
+  const last = samples[samples.length - 1];
+  const paths = C.series.map((t) => {
+    const line = samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(C.val(s, t.key)).toFixed(1)}`).join(" ");
+    return `${t.cls === "s1" ? `<path class="spark-area" d="${line} L${W},${H} L0,${H} Z"/>` : ""}<path class="spark-line ${t.cls}" d="${line}"/>
+      <circle class="spark-dot ${t.cls}" cx="${W}" cy="${y(C.val(last, t.key)).toFixed(1)}" r="3"/>`;
+  }).join("");
+  const mins = Math.max(1, Math.round((samples.length * 5) / 60));
+  // a legend only when there is more than one series (a single series is named by its tile)
+  const legend = multi ? `<div class="legend">${C.series.map((t) => `<span><i class="sw ${t.cls}"></i>${t.label} <b>${C.fmt(C.val(last, t.key))}</b> ${C.unit}</span>`).join("")}
+    ${tall ? `<span class="muted">${C.fixed ? `0–${C.fixed}${C.unit}` : `scale 0–${C.fmt(max)} ${C.unit}`} · last ${mins} min</span>` : ""}</div>` : "";
+  el.innerHTML = `${legend}<div class="spark-plot"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
+    aria-label="${C.series.map((t) => t.label).join(" and ")}, last ${mins} minutes">${paths}${tall ? `<line class="spark-x" x1="0" x2="0" y1="0" y2="${H}" hidden/>` : ""}</svg></div>`;
+  if (!tall) return;
+  const plot = $(".spark-plot", el), cross = $(".spark-x", el), tip = $("#tooltip");
+  plot.onmousemove = (e) => {
+    const r = plot.getBoundingClientRect(); const i = Math.max(0, Math.min(samples.length - 1, Math.round(((e.clientX - r.left) / r.width) * (samples.length - 1))));
+    const s = samples[i]; cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.removeAttribute("hidden");
+    tip.innerHTML = `<b>${new Date(s.t * 1000).toLocaleTimeString()}</b>${C.series.map((t) => `<div><i class="sw ${t.cls}"></i>${t.label}: ${C.fmt(C.val(s, t.key))} ${C.unit}</div>`).join("")}`;
+    tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 220) + "px"; tip.style.top = e.clientY + 14 + "px";
+  };
+  plot.onmouseleave = () => { tip.hidden = true; cross.setAttribute("hidden", ""); };
+}
+/* Jio Gateway WAN health. Its byte counters are not usable as totals: they are 32-bit (wrap at 4 GB)
+   and, measured against the live WAN speed, miss ~90% of traffic (hardware fast path). Packet drop and
+   error counts and the link uptime are still meaningful, so that is what this tile shows. */
+function wanHealthTile(wan) {
+  if (!wan) return tile({ icon: "fiber", label: "Jio Gateway WAN Health", value: "—", meta: "Jio Gateway not read" });
+  const drops = (wan.drop_rx || 0) + (wan.drop_tx || 0), errs = (wan.err_rx || 0) + (wan.err_tx || 0), bad = drops + errs > 0;
+  const up = (wan.uptime || "").replace(/ Days? /, "d ").replace(/:(\d\d):\d\d$/, "h $1m");
+  return tile({ icon: "fiber", label: "Jio Gateway WAN Health", tone: bad ? "warn" : "ok",
+    valueHtml: `<span class="status-line"><span class="pulse ${bad ? "bad" : "ok"}"></span>${bad ? "Issues" : "Healthy"}</span>`,
+    meta: `${drops} dropped · ${errs} errors · link up ${esc(up)}` });
+}
+/* Per-client real-time rates (the TP-Link app's client list), same 5 s sampling, same session. */
+const fmtRate = (bps) => { if (!bps) return "0"; return bps < 1048576 ? `${(bps / 1024).toFixed(bps < 10240 ? 1 : 0)} Kbps` : `${(bps / 1048576).toFixed(bps < 104857600 ? 1 : 0)} Mbps`; };
+// fixed-width badges (class "fixed-*") so 5 s updates never shift the table columns
+const signalChip = (dbm) => dbm == null ? `<span class="chip neutral fixed-sig">—</span>` : chip(`${dbm >= -60 ? "ok" : dbm >= -70 ? "info" : "warn"} fixed-sig`, `${dbm} dBm`);
+/* A rename shows at once in the TP-Link Router clients card, the live table and the overview - no full refresh. */
+const macKey = (m) => (m || "").toUpperCase().replace(/-/g, ":");
+function applyRename(mac, name) {
+  const k = macKey(mac), fix = (list) => (list || []).forEach((c) => { if (macKey(c.mac) === k) c.name = name; });
+  fix(state.summary?.tplink?.clients); fix(live.clients);
+  renderAll(); renderLiveClients();
+}
+function liveClientsTable() {
+  const rows = live.clients;
+  if (!rows) return `<div class="empty">Waiting for the first sample…</div>`;
+  if (!rows.length) return `<div class="empty">No clients online</div>`;
+  const max = Math.max(1, ...rows.flatMap((c) => [c.down_bps, c.up_bps]));
+  const active = rows.filter((c) => c.down_bps + c.up_bps > 0).length;
+  const totDown = rows.reduce((a, c) => a + c.down_bps, 0), totUp = rows.reduce((a, c) => a + c.up_bps, 0);
+  const bar = (v, cls) => `<div class="rate"><span>${esc(fmtRate(v))}</span><i class="rbar ${cls}" data-w="${(v / max) * 100}"></i></div>`;
+  return `<p class="hint">${rows.length} online · ${active} moving data · total ${esc(fmtRate(totDown))} ↓ / ${esc(fmtRate(totUp))} ↑ · bars share one scale (0–${esc(fmtRate(max))})</p>
+    <div class="tablewrap"><table class="clients-live"><thead><tr><th>Device</th><th>Band</th><th><i class="sw s1"></i> Download</th><th><i class="sw s2"></i> Upload</th><th>Last 2 min</th><th>Link</th><th>Online</th><th>Used</th></tr></thead><tbody>
+    ${rows.map((c, i) => `<tr class="${c.down_bps + c.up_bps ? "" : "idle"}">
+      <td><div class="devname"><div class="dev"><strong>${esc(c.name)}</strong><span class="muted small">${esc([c.type, c.ip].filter(Boolean).join(" · "))}${c.guest ? " · guest" : ""}</span></div>
+        <button class="btn small ghost icon" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}" title="Rename ${esc(c.name)}" aria-label="Rename ${esc(c.name)}">${ico("edit")}</button></div></td>
+      <td><div class="row nowrap">${chip(`${c.band === "Wired" ? "neutral" : /5|6|MLO/.test(c.band) ? "info" : "neutral"} fixed-band`, c.band || "?")}${signalChip(c.signal)}</div></td>
+      <td>${bar(c.down_bps, "s1")}</td><td>${bar(c.up_bps, "s2")}</td>
+      <td><div class="spark mini" data-ci="${i}"></div></td>
+      <td class="muted small">${c.link_rx_mbps || c.link_tx_mbps ? `${c.link_rx_mbps ?? "?"}/${c.link_tx_mbps ?? "?"} Mbps` : "—"}</td>
+      <td class="small">${esc(fmtUptime(c.online_s))}</td><td class="small">${esc(fmtBytes(c.usage))}</td></tr>`).join("")}
+    </tbody></table></div>`;
+}
+function renderLiveClients() {
+  const box = $("#live-clients-body"); if (!box) return;
+  box.innerHTML = liveClientsTable();
+  $$(".rbar[data-w]", box).forEach((b) => { b.style.width = `${Math.max(b.dataset.w > 0 ? 2 : 0, b.dataset.w)}%`; });
+  $$(".spark.mini[data-ci]", box).forEach((el) => {
+    const c = live.clients[el.dataset.ci];
+    sparkline(el, (c.hist || []).map(([d, u]) => ({ down_bps: d, up_bps: u })), "thru");
+  });
+}
+/* Today's traffic arrives every 30 s with the live samples (same TP-Link session). */
+function applyLiveTraffic(tr) {
+  live.trafficT = tr.t;
+  if (state.summary?.tplink && !state.summary.tplink.error) state.summary.tplink.traffic = tr;
+  const t = $("#live-traffic");
+  if (t) { const v = splitBytes(tr.total); $(".value", t).innerHTML = tileValue(v.v, v.u); $(".meta", t).textContent = `avg ${fmtBytes(tr.average)}/h · top: ${(tr.top_devices || [])[0]?.name || "—"}`; }
+  if (state.traffic.period === "today") { state.traffic.data = tr; if (state.tab === "traffic") renderTraffic(); }
+}
+const stat = (arr) => ({ avg: arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0, peak: arr.length ? Math.max(...arr) : 0 });
+function applyLive() {
+  const s = live.samples[live.samples.length - 1];
+  const badge = $("#live-badge");
+  badge.className = "rchip " + (live.error ? "error" : s ? "done live" : "reading");
+  badge.innerHTML = `<span class="dot"></span>${live.error ? "live: error" : s ? "Live" : "Live…"}`;
+  const jioState = live.jio?.alive === true ? `Jio Gateway session kept alive (checked ${timeAgo(live.jio.last)})`
+    : live.jio?.alive === false ? "Jio Gateway keep-alive failed - next action logs in again" : "Jio Gateway: connecting";
+  badge.title = (live.error || (s ? `TP-Link sampled every 5 s - last ${new Date(s.t * 1000).toLocaleTimeString()}` : "Waiting for the first TP-Link sample")) + "\n" + jioState;
+  if (!s) return;
+  const down = live.samples.map((x) => (x.down_bps || 0) / 1048576);
+  const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+  const t = $("#live-tput");
+  if (t) { $(".value", t).innerHTML = tileValue(fmtMbps(s.down_bps), "Mbps ↓"); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down in the last ${Math.max(1, Math.round((live.samples.length * 5) / 60))} min`; }
+  sparkline($("#spark"), live.samples); sparkline($("#spark-tp"), live.samples); sparkline($("#spark-traffic"), live.samples);
+  sparkline($("#spark-load"), live.samples, "load");
+  for (const k of ["cpu", "mem"]) {
+    const el = $(`#live-${k}-tile`); if (!el) continue;
+    const st = stat(live.samples.map((x) => x[k] || 0));
+    $(".value", el).innerHTML = tileValue(s[k] ?? "—", "%");
+    const m = $(".meter > i", el); if (m) { m.style.width = `${s[k] || 0}%`; m.parentElement.className = "meter" + (s[k] > 90 ? " bad" : s[k] > 75 ? " warn" : ""); }
+    $(".meta", el).textContent = `avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${Math.max(1, Math.round((live.samples.length * 5) / 60))} min`;
+    sparkline($(`#spark-${k}`), live.samples, k);
+  }
+  const set2 = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set2("flow-load", `CPU ${s.cpu ?? "?"}% · Mem ${s.mem ?? "?"}%`); set2("flow-clients", s.clients); set2("flow-wg", s.wg_connected.length);
+  const lt = $("#live-thru-now");
+  if (lt) lt.innerHTML = `${tileValue(fmtMbps(s.down_bps), "Mbps ↓")}<span class="sep"></span>${tileValue(fmtMbps(s.up_bps), "Mbps ↑")}`;
+  const c = $("#live-clients");
+  if (c) {
+    $(".value", c).innerHTML = tileValue(s.clients, "on Home Network");
+    const old = $(".bandbar", c); if (old) { old.nextElementSibling?.remove(); old.remove(); }
+    $(".meta", c).insertAdjacentHTML("beforebegin", bandBar(s.clients_5g, s.clients_24g, s.clients)); attachCharts(c);
+  }
+  const w = $("#live-wg");
+  if (w && state.summary?.tplink?.wireguard?.enabled) { $(".value", w).innerHTML = tileValue(`${s.wg_connected.length} online`); }
+  set("live-down", tileValue(fmtMbps(s.down_bps), "Mbps")); set("live-up", tileValue(fmtMbps(s.up_bps), "Mbps"));
+  const cpu = $("#live-cpu"), mem = $("#live-mem");
+  if (cpu) { cpu.style.width = `${s.cpu || 0}%`; $("#live-cpu-t").textContent = `CPU ${s.cpu ?? "?"}%`; }
+  if (mem) { mem.style.width = `${s.mem || 0}%`; $("#live-mem-t").textContent = `Memory ${s.mem ?? "?"}%`; }
+  const hint = $("#live-tp-hint"); if (hint) hint.textContent = `Live · sampled every 5 s · last ${new Date(s.t * 1000).toLocaleTimeString()}`;
+  // keep the WireGuard tab's "connected now" tile current without re-rendering its forms
+  applyLiveWg(s.wg_connected);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollLive(); });
+
+// ---- light / dark toggle (theme.js applies it before first paint) ------------------------------------------
+function syncThemeButton() {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark", b = $("#theme-toggle");
+  $("#theme-icon").innerHTML = ico(dark ? "sun" : "moon").replace(/^<span class="ico ">|<\/span>$/g, "");
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  b.setAttribute("aria-label", label); b.title = label;
+}
+$("#theme-toggle").addEventListener("click", () => {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  window.rdSetTheme(dark ? "light" : "dark"); syncThemeButton();  // charts use CSS variables, so no redraw needed
+});
+new MutationObserver(syncThemeButton).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+// ---- start --------------------------------------------------------------------------------------------
+(function start() {
+  try { fillIcons(); syncThemeButton(); } catch (e) { console.error(e); }
+  let tab = "overview"; try { tab = localStorage.getItem("rd-tab") || "overview"; } catch (_) {}
+  if (!TABS.some((t) => t.id === tab)) tab = "overview";
+  $("#splash-steps").innerHTML = progressMarkup(null); applyMeters($("#splash-steps"));
+  // start reading first, so nothing in the last-opened tab can stop the dashboard from loading
+  loadSummary(false, true).then(() => { applyLive(); });
+  pollLive(); live.timer = setInterval(pollLive, 5000);
+  try { showTab(tab); } catch (e) { console.error(e); try { showTab("overview"); } catch (_) { /* renderAll redraws it */ } }
+  window.__rdStarted = true;   // theme.js stops watching for a failed start
+})();

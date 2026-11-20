@@ -1,0 +1,777 @@
+"""TP-Link (Archer, new "SG" web UI) client.
+
+Login and request encryption is handled by the `tplinkrouterc6u` library; this module only
+knows which forms to read/write. Endpoints were mapped from the router's own web UI
+(Archer BE400, firmware 1.4.x) and should hold for other Archer models on the same UI.
+
+Two request styles exist on this UI:
+  * classic forms  - urlencoded body, `self.call(path, operation, **fields)`
+  * "/v2/" forms   - JSON body (routing table, static routes), `self.v2(path, body)`
+Both are AES-encrypted + signed the same way; only the body encoding differs.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import threading
+import time
+import urllib.parse
+import uuid
+from contextlib import contextmanager
+from hashlib import sha256
+
+import requests
+from tplinkrouterc6u import TplinkRouterProvider, TplinkRouterSG
+
+_LOCK = threading.Lock()  # the router allows one admin session at a time
+# One logged-in client is kept and reused (login costs ~4 s, a request ~0.2-0.6 s). It is logged
+# out after IDLE_LOGOUT seconds without use, so the router's own web page is only blocked while
+# RouterDash is actively in use.
+IDLE_LOGOUT = 60
+_SHARED: dict = {"c": None, "key": None, "last": 0.0}
+
+
+class TplinkError(Exception):
+    pass
+
+
+def drop_shared() -> None:
+    """Log out the kept session (call with _LOCK held, or from reap_idle)."""
+    c = _SHARED["c"]
+    _SHARED.update(c=None, key=None, last=0.0)
+    if c is not None:
+        try:
+            c.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def reap_idle() -> None:
+    """Called periodically: log out once the kept session has been idle long enough."""
+    if _SHARED["c"] is None or time.time() - _SHARED["last"] < IDLE_LOGOUT:
+        return
+    if _LOCK.acquire(blocking=False):
+        try:
+            if _SHARED["c"] is not None and time.time() - _SHARED["last"] >= IDLE_LOGOUT:
+                drop_shared()
+        finally:
+            _LOCK.release()
+
+
+def forget_session() -> None:
+    """Drop the kept session (after a password change or settings change)."""
+    with _LOCK:
+        drop_shared()
+
+
+def _enc(fields: dict) -> str:
+    out = {}
+    for k, v in fields.items():
+        if isinstance(v, (dict, list)):
+            out[k] = json.dumps(v)
+        elif isinstance(v, bool):
+            out[k] = str(v).lower()
+        else:
+            out[k] = v
+    return urllib.parse.urlencode(out)
+
+
+class TpLink:
+    def __init__(self, host: str, password: str, username: str = "admin") -> None:
+        if not password:
+            raise TplinkError("No TP-Link password saved yet - add it under Settings.")
+        self.host, self.password, self.username = host, password, username
+        self._c = None
+
+    # ---- session ----------------------------------------------------------
+    def _client(self):
+        try:
+            c = TplinkRouterSG(self.host, self.password)
+            c.authorize()
+            return c
+        except Exception:
+            c = TplinkRouterProvider.get_client(self.host, self.password)
+            c.authorize()
+            return c
+
+    def _shared_client(self):
+        key = (self.host, self.password)
+        c = _SHARED["c"]
+        if c is not None and _SHARED["key"] == key and time.time() - _SHARED["last"] < IDLE_LOGOUT:
+            try:  # cheap check that the router still accepts this session
+                c.request("admin/network?form=status_ipv4", "operation=read")
+                return c
+            except Exception:  # noqa: BLE001 - expired / kicked by another login
+                pass
+        drop_shared()
+        try:
+            c = self._client()
+        except Exception as e:  # noqa: BLE001
+            raise TplinkError(f"Could not log in to TP-Link at {self.host}: {_short(e)}") from e
+        _SHARED.update(c=c, key=key, last=time.time())
+        return c
+
+    @contextmanager
+    def session(self):
+        with _LOCK:
+            self._c = self._shared_client()
+            try:
+                yield self
+            finally:
+                _SHARED["last"] = time.time()
+                self._c = None
+
+    # ---- live status (cheap, polled every few seconds) ------------------------
+    def live(self) -> dict:
+        st = self.safe("admin/status?form=all") or {}
+        speed = self.safe("admin/status?form=wan_speed") or {}
+        v4 = self.safe("admin/network?form=status_ipv4") or {}
+        rates = self.client_rates()
+        if not speed or rates is None:
+            # session was taken over mid-sample (e.g. the router's own web page logged in):
+            # drop it so the next tick logs in again, and record nothing rather than zeros
+            drop_shared()
+            raise TplinkError("TP-Link session lost during sampling - reconnecting")
+        return {
+            "t": time.time(),
+            "down_bps": _bps(speed.get("down_speed")), "up_bps": _bps(speed.get("up_speed")),
+            "cpu": _pct(st.get("cpu_usage")), "mem": _pct(st.get("mem_usage")),
+            "clients": len(rates),
+            "clients_5g": sum(1 for c in rates if c["band"].startswith("5")),
+            "clients_24g": sum(1 for c in rates if c["band"].startswith("2.4")),
+            "wan_uptime_s": v4.get("wan_ipv4_uptime"),
+            "wg_connected": self.vpn_connections("wireguard"),
+            "client_rates": rates,
+        }
+
+    def client_rates(self) -> list | None:
+        """Real-time per-client rates - the same call the TP-Link app's client list uses.
+        Speeds come as bytes/s (they sum to the WAN speed); trafficUsage is bytes;
+        txrate/rxrate are the Wi-Fi link rates in kbit/s; signal in dBm."""
+        raw = self.safe("admin/smart_network?form=game_accelerator", "loadSpeed")
+        if raw is None:
+            return None
+        rows = raw if isinstance(raw, list) else raw.get("list", []) if isinstance(raw, dict) else []
+        out = []
+        for r in rows:
+            if r.get("ip") in (None, "", "0.0.0.0") or str(r.get("deviceTag", "")).lower() == "offline":
+                continue
+            band = str(r.get("deviceTag", ""))
+            out.append({
+                "mac": r.get("mac", ""), "name": r.get("deviceName") or r.get("mac", ""), "ip": r.get("ip", ""),
+                "type": r.get("deviceType", ""), "band": {"wired": "Wired", "mlo": "MLO"}.get(band.lower(), band),
+                "guest": bool(r.get("isGuest")),
+                "down_bps": _bps(r.get("downloadSpeed")) or 0, "up_bps": _bps(r.get("uploadSpeed")) or 0,
+                "usage": int(r.get("trafficUsage") or 0), "online_s": int(float(r.get("onlineTime") or 0)),
+                "signal": r.get("signal") if isinstance(r.get("signal"), (int, float)) and r.get("signal") < 0 else None,
+                "link_tx_mbps": round((r.get("txrate") or 0) / 1000) or None, "link_rx_mbps": round((r.get("rxrate") or 0) / 1000) or None,
+            })
+        out.sort(key=lambda c: -(c["down_bps"] + c["up_bps"]))
+        return out
+
+    def call(self, path: str, operation: str = "read", **fields):
+        try:
+            return self._c.request(path, _enc({"operation": operation, **fields}))
+        except TplinkError:
+            raise
+        except Exception as e:  # noqa: BLE001 - turn the library's encrypted error into a readable one
+            raise TplinkError(self._router_error(e, path)) from e
+
+    # The router answers refusals with an encrypted {"errorcode": ...}; decrypt it and say it plainly.
+    FRIENDLY_ERRORS = {
+        "cant remove the last wireguard account when wireguard enable":
+            "This is the last WireGuard device. The TP-Link Router only lets you delete it after the WireGuard server is turned off.",
+        "exceeded max attempts": "Too many failed logins - the TP-Link Router has locked logins for a while.",
+    }
+
+    def _router_error(self, e: Exception, path: str) -> str:
+        m = re.search(r'"data":"([^"]*)"', str(e))
+        if not m or not m.group(1):
+            return "The TP-Link Router session was interrupted (another login took over) - please try again."
+        try:
+            code = json.loads(self._c._aes_decrypt(m.group(1))).get("errorcode", "")
+        except Exception:  # noqa: BLE001
+            return "The TP-Link Router session was interrupted (another login took over) - please try again."
+        return self.FRIENDLY_ERRORS.get(code) or f"The TP-Link Router refused the request ({path.split('?')[-1]}): {code or 'unknown error'}"
+
+    def safe(self, path: str, operation: str = "read", **fields):
+        try:
+            return self.call(path, operation, **fields)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def v2(self, path: str, body: dict):
+        """JSON-bodied request (the UI's "/v2/admin/..." endpoints; the /v2 prefix is dropped on the wire)."""
+        c = self._c
+        enc = c._aes_encrypt(json.dumps(body))
+        c._hash = sha256(enc.encode()).hexdigest()
+        sign = c._build_request_signature(len(enc))
+        url = f"{c.host}/cgi-bin/luci/;stok={c._stok}/{path.lstrip('/').removeprefix('v2/')}"
+        hdrs = c._headers_request.copy()
+        hdrs["Content-Type"] = "application/json"
+        r = requests.post(url, data=json.dumps({"sign": sign, "data": enc}), headers=hdrs,
+                          cookies={"sysauth": c._sysauth}, timeout=20)
+        text = r.text.strip()
+        try:
+            text = json.loads(text).get("data", text)
+        except (ValueError, AttributeError):
+            pass
+        out = json.loads(c._aes_decrypt(text))
+        if not out.get("success"):
+            raise TplinkError(f"Router refused {path}: {out.get('errorcode', 'error')}")
+        return out
+
+    def v2_safe(self, path: str, body: dict):
+        try:
+            return self.v2(path, body)
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ---- dashboard data -----------------------------------------------------
+    def summary(self) -> dict:
+        s = self.safe
+        fw = s("admin/firmware?form=upgrade") or {}
+        st = s("admin/status?form=all") or {}
+        v4 = s("admin/network?form=status_ipv4") or {}
+        v6 = s("admin/network?form=status_ipv6") or {}
+        v6dyn = s("admin/network?form=wan_ipv6_dynamic") or {}
+        lan6 = s("admin/network?form=lan_ipv6") or {}
+        clients_raw = s("admin/status?form=client_status") or {}
+        share_settings = s("admin/folder_sharing?form=settings") or []
+        share_folders = s("admin/folder_sharing?form=partial") or []
+        share_auth = s("admin/folder_sharing?form=auth") or {}
+        disks = s("admin/disk_setting?form=metadata") or {}
+        wg_cfg = s("admin/wireguard?form=config") or {}
+        wg_peers = s("admin/wireguard?form=account", "load") or []
+        vpn_client_on = (s("admin/vpn?form=enable") or {}).get("enable")
+        vpn_client = s("admin/vpn?form=wireguard") or {}
+        dns = s("admin/network?form=wan_dohdot") or {}
+        speed = s("admin/status?form=wan_speed") or {}
+
+        clients = []
+        for key, items in (clients_raw or {}).items():
+            if isinstance(items, list):
+                for c in items:
+                    clients.append({
+                        "name": c.get("hostname") or "",
+                        "ip": c.get("ipaddr") or "",
+                        "mac": c.get("macaddr") or "",
+                        "link": c.get("wire_type") or ("wired" if "wired" in key else ""),
+                    })
+        # client_status leaves out Wi-Fi 7 MLO (multi-link) devices; the TP-Link app's own list (loadSpeed) has them
+        known = {_mac(c["mac"]) for c in clients}
+        for r in self.client_rates() or []:
+            if _mac(r["mac"]) not in known:
+                clients.append({"name": r["name"], "ip": r["ip"], "mac": _mac(r["mac"]).replace(":", "-"), "link": r["band"] or ""})
+        clients.sort(key=lambda c: _ip_sort(c["ip"]))
+
+        wan6 = (v6.get("wan_ipv6_ip6addr") or "").split("/")[0]
+        lan6_prefix = lan6.get("slaac_prefix") or lan6.get("dhcp_prefix") or lan6.get("ndp_prefix") or ""
+
+        return {
+            "model": fw.get("model") or st.get("model") or "TP-Link",
+            "hardware": fw.get("hardware_version", ""),
+            "firmware": fw.get("firmware_version", ""),
+            "lan_ip": v4.get("lan_ipv4_ipaddr", ""),
+            "lan_mac": v4.get("lan_macaddr", ""),
+            "wan": {
+                "ipv4": v4.get("wan_ipv4_ipaddr", ""),
+                "gateway": v4.get("wan_ipv4_gateway", ""),
+                "dns": [d for d in (v4.get("wan_ipv4_pridns"), v4.get("wan_ipv4_snddns")) if d and d != "0.0.0.0"],
+                "type": v4.get("wan_ipv4_conntype", ""),
+                "mac": v4.get("wan_macaddr", ""),
+                "uptime_s": v4.get("wan_ipv4_uptime"),
+                "ipv6_enabled": v6.get("wan_ipv6_enable") == "on",
+                "ipv6": "" if wan6 in ("", "::") else wan6.lower(),
+                "ipv6_gateway": v6.get("wan_ipv6_gateway", ""),
+                "ipv6_type": v6.get("wan_ipv6_conntype", ""),
+                "prefix_delegation": v6dyn.get("ip_mode", ""),  # "prefix" = on, "non_temp" = off
+            },
+            "lan_ipv6": {"assign_type": lan6.get("assign_type", ""), "prefix": lan6_prefix},
+            "cpu": _pct(st.get("cpu_usage")),
+            "mem": _pct(st.get("mem_usage")),
+            # wan_speed is live WAN throughput in BYTES/s (the router UI shows 8*value as bit/s)
+            "speed": {"down_bps": _bps(speed.get("down_speed")), "up_bps": _bps(speed.get("up_speed"))},
+            "secure_dns": {
+                "mode": dns.get("dns_privacy", ""),       # dot / doh / none
+                "strict": dns.get("dns_mode") == "strict",  # strict = no fallback to plain DNS
+                "servers": [x for x in dns.get("server_list", []) if x],
+            },
+            "wifi": _wifi(st),
+            "clients": clients,
+            "storage": {
+                "disks": [d.get("name", "").strip() for d in disks.get("list", [])],
+                "available": st.get("storage_available"),
+                "available_unit": st.get("storage_available_unit", ""),
+                "auth": share_auth.get("authentication"),
+                "services": [
+                    {"protocol": x.get("protocol"), "enabled": x.get("enable") == "on", "link": x.get("link"), "port": x.get("port")}
+                    for x in share_settings if isinstance(x, dict)
+                ],
+                "folders": [
+                    {"volume": f.get("volumn"), "path": f.get("path"), "writable": f.get("writable") == "on",
+                     "guest_network": f.get("guest_network") == "on", "authentication": f.get("authentication")}
+                    for f in share_folders if isinstance(f, dict)
+                ],
+            },
+            "wireguard": {
+                "enabled": bool(wg_cfg.get("enable")),
+                # The router has no "is running" read-out ("wg_status" only tracks key
+                # generation), so enabled is the best signal available.
+                "running": bool(wg_cfg.get("enable")),
+                "port": wg_cfg.get("listen_port", ""),
+                "access": wg_cfg.get("access", ""),
+                "address": wg_cfg.get("address", ""),
+                "public_key": wg_cfg.get("public_key", ""),
+                "peers": [_peer(p, i) for i, p in enumerate(wg_peers if isinstance(wg_peers, list) else [])],
+                "connected": self.vpn_connections("wireguard"),
+            },
+            "vpn_client": {
+                "enabled": vpn_client_on == "on",
+                "endpoint": f'{vpn_client.get("endpoint_address", "")}:{vpn_client.get("endpoint_port", "")}'.strip(":"),
+                "address": vpn_client.get("address", ""),
+            },
+            "traffic": self._traffic_or_none("today"),
+            "routes": self.routes(),
+        }
+
+    # ---- traffic statistics ------------------------------------------------------
+    def traffic(self, period: str = "today") -> dict:
+        """Router-wide traffic history, returned in bytes (the router reports KiB).
+        today = 24 clock-hour buckets from midnight; week / month = the last 7 / 30 days
+        ending today (oldest first) - same as the router's own Traffic Statistics page."""
+        en = self.safe("admin/traffic?form=traffic_enable")
+        data = self.safe("admin/traffic?form=traffic_data", "get_device_traffic", mac="all", period_type=period)
+        if en is None or (en.get("enable") and data is None):
+            # a failed read (e.g. the session was taken over) must not look like "statistics off"
+            raise TplinkError("Could not read traffic statistics from the TP-Link Router - try again")
+        enabled, data = en.get("enable"), data or {}
+        n = {"today": 24, "week": 7, "month": 30}.get(period, 24)
+        kib = lambda v: int(v or 0) * 1024  # noqa: E731
+        buckets = []
+        for b in (data.get("traffic_list", []) or [])[:n]:
+            buckets.append({
+                "total": kib(b.get("total")),
+                "top": [{"name": b.get("first_device_name", ""), "bytes": kib(b.get("first_device_total"))},
+                        {"name": b.get("second_device_name", ""), "bytes": kib(b.get("second_device_total"))}],
+                "other": kib(b.get("other_device_total")),
+            })
+        # shown exactly as the router reports it (its own Traffic Statistics page is the source of truth)
+        total, average, notes = kib(data.get("total_traffic")), kib(data.get("average_traffic")), []
+        top: dict[str, int] = {}
+        for b in buckets:
+            for t in b["top"]:
+                if t["name"] and t["bytes"] and t["name"] != "unknow":
+                    top[t["name"]] = top.get(t["name"], 0) + t["bytes"]
+        return {
+            "enabled": bool(enabled), "period": period,
+            "total": total, "average": average,
+            "buckets": buckets, "notes": notes,
+            "top_devices": sorted(({"name": k, "bytes": v} for k, v in top.items()), key=lambda x: -x["bytes"])[:8],
+        }
+
+    def _traffic_or_none(self, period: str):
+        try:
+            return self.traffic(period)
+        except TplinkError:
+            return None
+
+    # ---- routing --------------------------------------------------------------------
+    def routes(self) -> dict:
+        sysr = self.v2_safe("v2/admin/network?form=routes_system", {"operation": "load"}) or {}
+        static = self.v2_safe("v2/admin/network?form=routes_static", {"operation": "load"}) or {}
+        static_list = (static.get("data") or {}).get("list") or []
+        if isinstance(static_list, dict):
+            static_list = list(static_list.values())
+        return {
+            "system": [{"dest": r.get("dest", ""), "gateway": r.get("gateway", ""), "interface": r.get("interface", "")}
+                       for r in ((sysr.get("data") or {}).get("list") or [])],
+            "static": [{"index": i, "name": r.get("name", ""), "target": r.get("target", ""), "gateway": r.get("gateway", ""),
+                        "interface": r.get("interface", ""), "enabled": r.get("enable") in ("on", True, "true")}
+                       for i, r in enumerate(static_list)],
+            "max": (static.get("others") or {}).get("max_rules"),
+        }
+
+    def add_static_route(self, name: str, target: str, gateway: str, interface: str) -> None:
+        net = ipaddress.ip_network(target, strict=False)  # raises ValueError on bad input
+        ipaddress.ip_address(gateway)
+        if interface.upper() not in ("LAN", "WAN"):
+            raise TplinkError("Interface must be LAN or WAN")
+        self.v2("v2/admin/network?form=routes_static", {
+            "operation": "insert", "index": 0,
+            "new": {"enable": "on", "name": name, "target": str(net), "gateway": gateway, "interface": interface.upper()},
+        })
+
+    def delete_static_route(self, index: int) -> None:
+        current = self.routes()["static"]
+        if not 0 <= index < len(current):
+            raise TplinkError("Route not found")
+        self.call("admin/network?form=routes_static", "remove", key=uuid.uuid4().hex, index=index)
+
+    # ---- VPN connections --------------------------------------------------------------
+    def vpn_connections(self, vpntype: str = "wireguard") -> list:
+        r = self.safe("admin/vpnconn?form=config", "list", vpntype=vpntype)
+        items = r if isinstance(r, list) else (list(r.values()) if isinstance(r, dict) and r and all(isinstance(v, dict) for v in r.values()) else [])
+        return [{"index": i, "key": x.get("key", ""), "user": x.get("username", ""),
+                 "tunnel_ip": x.get("ipaddr", ""), "endpoint": x.get("remote_ip", "")} for i, x in enumerate(items)]
+
+    def vpn_disconnect(self, vpntype: str, key: str, index: int) -> None:
+        self.call("admin/vpnconn?form=config", "disconnect", vpntype=vpntype, key=key, index=index)
+
+    # ---- client rename / block -----------------------------------------------------------
+    def rename_client(self, mac: str, name: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name or ""):
+            raise TplinkError("Device names may only use letters, digits, - and _ (max 32).")
+        self.call("admin/traffic?form=dev_name", "write", mac=mac, alias=name)
+
+    def access_state(self) -> dict:
+        en = self.call("admin/access_control?form=enable")
+        mode = (self.call("admin/access_control?form=mode") or {}).get("access_mode", "black")
+        lst = self.call("admin/access_control?form=black_list" if mode == "black" else "admin/access_control?form=white_list", "load")
+        rows = lst if isinstance(lst, list) else []
+        return {"enabled": en.get("enable") == "on", "host_mac": _mac(en.get("host_mac", "")), "mode": mode,
+                "list": [{"index": i, "name": r.get("name", ""), "mac": _mac(r.get("mac", "")), "type": r.get("deviceType", "")}
+                         for i, r in enumerate(rows)]}
+
+    def blocked_clients(self) -> list:
+        a = self.access_state()
+        return a["list"] if a["enabled"] and a["mode"] == "black" else []
+
+    def set_blocked(self, mac: str, name: str, ip: str = "", dev_type: str = "", blocked: bool = True) -> str:
+        """Block = put on the deny list (or take off the allow list, if the router runs an allow list).
+        Never blocks the PC RouterDash itself runs on (the router's 'host' device)."""
+        mac = _mac(mac)
+        a = self.access_state()
+        if blocked and mac == a["host_mac"]:
+            raise TplinkError("That is the computer running RouterDash - blocking it would cut this dashboard off.")
+        on_list = next((x for x in a["list"] if x["mac"] == mac), None)
+        entry = {"name": name or mac, "deviceType": dev_type or "Other", "mac": mac.replace(":", "-"), "ipaddr": ip,
+                 "host": "NOT HOST", "conn_type": "", "key": uuid.uuid4().hex}
+        if a["mode"] == "white" and a["enabled"]:
+            # allow-list mode: blocking = removing from the allow list, unblocking = adding back
+            if blocked and on_list:
+                self.call("admin/access_control?form=white_list", "remove", key=uuid.uuid4().hex, index=on_list["index"])
+            elif not blocked and not on_list:
+                self.call("admin/access_control?form=white_list", "insert", index=0, new=entry)
+            return "allow list"
+        if a["mode"] != "black":
+            self.call("admin/access_control?form=mode", "write", access_mode="black")
+        if blocked and not on_list:
+            self.call("admin/access_control?form=black_list", "insert", index=0, new=entry)
+        elif not blocked and on_list:
+            self.call("admin/access_control?form=black_list", "remove", key=uuid.uuid4().hex, index=on_list["index"])
+        if blocked and not a["enabled"]:  # deny list only takes effect with access control on
+            self.call("admin/access_control?form=enable", "write", enable="on")
+        return "deny list"
+
+    # ---- VPN Merge (multi VPN clients) --------------------------------------------------------
+    VPN_TYPES = {"openvpn": "OpenVPN", "pptpvpn": "PPTP", "l2tpvpn": "L2TP/IPsec", "wireguard": "WireGuard"}
+    _VPN_FIELDS = {  # what the router UI sends per profile type (from its own model code)
+        "openvpn": ["server", "username", "password", "manual", "proto"],
+        "pptpvpn": ["server", "username", "password", "encryption"],
+        "l2tpvpn": ["server", "username", "password", "psk"],
+        "wireguard": ["server", "nat", "nat_ipv6", "private_key", "address", "wg_dns", "wg_dns_bk", "mtu", "public_key",
+                      "preshared_key", "allowed_ips", "endpoint_address", "endpoint_port", "persistent_keepalive"],
+    }
+    _VPN_SECRETS = {"password", "psk", "private_key", "preshared_key"}
+
+    def _vpn_profiles_raw(self) -> list:
+        r = self.call("admin/vpn?form=server", "load")
+        return r if isinstance(r, list) else []
+
+    def _vpn_im(self, p: dict) -> dict:
+        t = p.get("type", "")
+        im = {"key": p.get("key"), "des": p.get("des", ""), "type": t, "enable": p.get("enable", "off")}
+        for f in self._VPN_FIELDS.get(t, []):
+            if f in p:
+                im[f] = p[f]
+        if "kill_switch" in p:
+            im["kill_switch"] = p["kill_switch"]
+        return im
+
+    def vpn_merge(self) -> dict:
+        en = self.call("admin/vpn?form=enable")
+        profiles = self._vpn_profiles_raw()
+        mode = self.call("admin/vpn?form=vpn_user_list", "get_mode") or {}
+        users = self.call("admin/vpn?form=vpn_user_list", "load")
+        cands = self.call("admin/vpn?form=vpn_user_devices", "load")
+        by_key = {p.get("key"): p.get("des", "") for p in profiles}
+        return {
+            "enabled": en.get("enable") == "on",
+            "mode": mode.get("mode", "custom"), "mode_server_key": mode.get("server_key", ""),
+            "mode_server_des": by_key.get(mode.get("server_key"), mode.get("server_des", "")),
+            "profiles": [{
+                "key": p.get("key"), "index": i, "name": p.get("des", ""), "type": p.get("type", ""),
+                "type_label": self.VPN_TYPES.get(p.get("type", ""), p.get("type", "")),
+                "enabled": p.get("enable") == "on", "status": p.get("status", "disconnected"),
+                "server": p.get("endpoint_address") or p.get("server", ""), "port": p.get("endpoint_port", ""),
+                "kill_switch": p.get("kill_switch") == "on" if "kill_switch" in p else None,
+                "vendor": p.get("vendor", "manual"),
+                # editable, non-secret fields (secrets are never sent to the browser)
+                "fields": {k: v for k, v in self._vpn_im(p).items() if k not in self._VPN_SECRETS},
+                "has": sorted(k for k in self._VPN_SECRETS if p.get(k)),
+            } for i, p in enumerate(profiles)],
+            "assigned": [{
+                "index": i, "mac": _mac(u.get("mac", "")), "raw_mac": u.get("mac", ""), "name": u.get("name", ""),
+                "type": u.get("client_type", ""), "enabled": u.get("access") == "on", "server_key": u.get("server_key", ""),
+                "server_name": by_key.get(u.get("server_key"), ""), "stale": u.get("server_key") not in by_key,
+            } for i, u in enumerate(users if isinstance(users, list) else [])],
+            "candidates": [{
+                "mac": _mac(c.get("mac", "")), "raw_mac": c.get("mac", ""), "name": c.get("name") or c.get("hostname", ""),
+                "type": c.get("client_type") or c.get("device_type", ""), "online": c.get("online") == 1, "ip": c.get("ip", ""),
+            } for c in (cands if isinstance(cands, list) else [])],
+        }
+
+    def vpn_merge_enable(self, on: bool) -> None:
+        self.call("admin/vpn?form=enable", "write", enable="on" if on else "off")
+
+    def vpn_profile_save(self, fields: dict, key: str | None = None) -> str:
+        """Create (key=None) or update a VPN client profile. Blank secret fields keep the stored value."""
+        t = fields.get("type")
+        if t not in self._VPN_FIELDS:
+            raise TplinkError("Unknown VPN type")
+        if not re.fullmatch(r"[A-Za-z0-9 _.-]{1,32}", fields.get("des", "") or ""):
+            raise TplinkError("Profile name: letters, digits, space, . - _ (max 32)")
+        old = None
+        if key:
+            old_raw = next((p for p in self._vpn_profiles_raw() if p.get("key") == key), None)
+            if not old_raw:
+                raise TplinkError("Profile not found")
+            old = self._vpn_im(old_raw)
+        new = {"key": key or uuid.uuid4().hex[:21], "des": fields["des"], "type": t,
+               "enable": "on" if fields.get("enable") in (True, "on", "true", "1") else "off"}
+        for f in self._VPN_FIELDS[t]:
+            v = fields.get(f)
+            if old is not None and (v is None or (f in self._VPN_SECRETS and v == "")):
+                v = old.get(f, "" if f in self._VPN_SECRETS else None)   # keep what the form didn't send / blank secrets
+            if f in ("nat", "nat_ipv6", "manual"):
+                v = v in (True, "true", "on", "1")
+            if v is not None:
+                new[f] = v
+        if t == "wireguard":
+            for req in ("private_key", "address", "public_key", "endpoint_address", "endpoint_port"):
+                if not new.get(req):
+                    raise TplinkError(f"WireGuard profile needs {req.replace('_', ' ')}")
+            new["server"] = new["endpoint_address"]
+            new.setdefault("mtu", "1420"); new.setdefault("persistent_keepalive", "25"); new.setdefault("allowed_ips", "0.0.0.0/0")
+        elif t == "openvpn":
+            new.setdefault("manual", False)   # server/port come from the uploaded .ovpn
+        elif not new.get("server"):
+            raise TplinkError("Server address is required")
+        if "kill_switch" in fields or (old and "kill_switch" in old):
+            new["kill_switch"] = "on" if fields.get("kill_switch", old.get("kill_switch") if old else "off") in (True, "on", "true", "1") else "off"
+        if key:
+            self.call("admin/vpn?form=server", "update", key=key, new=new, old=old)
+        else:
+            self.call("admin/vpn?form=server", "insert", index=0, new=new)
+        return new["key"]
+
+    def vpn_profile_set_enabled(self, key: str, on: bool) -> None:
+        raw = next((p for p in self._vpn_profiles_raw() if p.get("key") == key), None)
+        if not raw:
+            raise TplinkError("Profile not found")
+        old = self._vpn_im(raw)
+        self.call("admin/vpn?form=server", "update", key=key, new=old | {"enable": "on" if on else "off"}, old=old)
+
+    def vpn_profile_delete(self, key: str) -> None:
+        profiles = self._vpn_profiles_raw()
+        idx = next((i for i, p in enumerate(profiles) if p.get("key") == key), None)
+        if idx is None:
+            raise TplinkError("Profile not found")
+        self.call("admin/vpn?form=server", "remove", key=key, index=idx)
+
+    def vpn_profile_status(self, key: str) -> dict:
+        return self.call("admin/vpn?form=server", "connected_status", key=key) or {}
+
+    def vpn_upload_ovpn(self, filename: str, content: bytes) -> None:
+        """OpenVPN profiles need their .ovpn uploaded first (multipart, unencrypted - as the router UI does)."""
+        c = self._c
+        url = f"{c.host}/cgi-bin/luci/;stok={c._stok}/admin/vpn?form=ovpn"
+        r = requests.post(url, files={"file": (filename, content, "application/octet-stream")},
+                          data={"file_name": filename, "file_type": "ovpn"}, cookies={"sysauth": c._sysauth}, timeout=20)
+        if r.status_code != 200:
+            raise TplinkError(f"Router refused the .ovpn upload (HTTP {r.status_code})")
+
+    def vpn_set_mode(self, mode: str, server_key: str = "") -> None:
+        if mode == "all":
+            des = next((p.get("des", "") for p in self._vpn_profiles_raw() if p.get("key") == server_key), None)
+            if des is None:
+                raise TplinkError("Pick the VPN profile all devices should use")
+            self.call("admin/vpn?form=vpn_user_list", "set_mode", mode="all", server_key=server_key, server_des=des)
+        else:
+            self.call("admin/vpn?form=vpn_user_list", "set_mode", mode="custom")
+
+    def vpn_assign(self, devices: list, server_key: str, enabled: bool = True) -> None:
+        """Add devices to VPN Merge, routed through the given profile."""
+        des = next((p.get("des", "") for p in self._vpn_profiles_raw() if p.get("key") == server_key), None)
+        if des is None:
+            raise TplinkError("VPN profile not found")
+        items = [{"key": d["raw_mac"], "name": d.get("name", ""), "mac": d["raw_mac"], "client_type": d.get("type", ""),
+                  "online": 1 if d.get("online") else 0, "server_des": des, "server_key": server_key} for d in devices]
+        if items:
+            self.call("admin/vpn?form=vpn_user_list", "insert", list=items)
+            # the router decides the initial on/off itself (it turned new entries on in testing),
+            # so set the state that was asked for explicitly
+            for d in devices:
+                self.vpn_assignment_update(d["raw_mac"], server_key=server_key, enabled=enabled)
+
+    def vpn_assignment_update(self, raw_mac: str, server_key: str | None = None, enabled: bool | None = None) -> None:
+        users = self.call("admin/vpn?form=vpn_user_list", "load") or []
+        u = next((x for x in users if x.get("mac") == raw_mac or _mac(x.get("mac", "")) == _mac(raw_mac)), None)
+        if not u:
+            raise TplinkError("Device is not assigned")
+        key = server_key or u.get("server_key", "")
+        des = next((p.get("des", "") for p in self._vpn_profiles_raw() if p.get("key") == key), u.get("server_des", ""))
+        self.call("admin/vpn?form=vpn_user_list", "update", key=u.get("mac"), name=u.get("name", ""), mac=u.get("mac"),
+                  access=("on" if enabled else "off") if enabled is not None else u.get("access", "off"),
+                  client_type=u.get("client_type", ""), server_des=des, server_key=key)
+
+    def vpn_unassign(self, raw_mac: str) -> None:
+        users = self.call("admin/vpn?form=vpn_user_list", "load") or []
+        idx = next((i for i, x in enumerate(users) if x.get("mac") == raw_mac or _mac(x.get("mac", "")) == _mac(raw_mac)), None)
+        if idx is None:
+            raise TplinkError("Device is not assigned")
+        self.call("admin/vpn?form=vpn_user_list", "remove", key=users[idx].get("mac"), index=idx)
+
+    # ---- logs ---------------------------------------------------------------------------
+    def system_log(self) -> list:
+        r = self.safe("admin/syslog?form=log", "load") or []
+        return [{"time": x.get("time", ""), "type": x.get("type", ""), "level": x.get("level", ""),
+                 "message": (x.get("content") or "").strip()} for x in r if isinstance(x, dict)]
+
+    # ---- WireGuard ------------------------------------------------------------------------
+    def wg_peers(self) -> list:
+        peers = self.call("admin/wireguard?form=account", "load") or []
+        return [_peer(p, i) for i, p in enumerate(peers if isinstance(peers, list) else [])]
+
+    def wg_add_peer(self, name: str, allowed_client: str) -> dict:
+        defaults = self.call("admin/wireguard?form=account", "get_default")
+        new = {
+            "key": uuid.uuid4().hex,
+            "username": name,
+            "client_address": defaults["client_address"],
+            "allowed_client": allowed_client,
+            "allowed_server": defaults["allowed_server"],
+            "psk_enabled": True,
+        }
+        r = self.call("admin/wireguard?form=account", "insert", index=0, new=new)
+        return {"key": r.get("key", new["key"]), "name": name}
+
+    def wg_export(self, key: str) -> str:
+        peers = self.call("admin/wireguard?form=account", "load") or []
+        index = next((i for i, p in enumerate(peers) if p.get("key") == key), None)
+        if index is None:
+            raise TplinkError("Peer not found")
+        # The router only exports while the WireGuard server is on.
+        if not (self.safe("admin/wireguard?form=config") or {}).get("enable"):
+            raise TplinkError("The WireGuard server is off - turn it on (WireGuard Server page) to get this device's config.")
+        # Right after a peer is created the router is still applying it in the background
+        # and export fails for a second or two, so retry briefly.
+        deadline = time.time() + 20
+        while True:
+            try:
+                r = self.call("admin/wireguard?form=account", "export", key=key, index=index)
+                return (r.get("content") or "").replace("\\u000a", "\n")
+            except Exception as e:  # noqa: BLE001
+                if time.time() > deadline:
+                    raise TplinkError("The TP-Link Router did not return the config - try 'QR / config' again in a moment.") from e
+                time.sleep(1.5)
+
+    def wg_delete(self, key: str) -> None:
+        peers = self.call("admin/wireguard?form=account", "load") or []
+        index = next((i for i, p in enumerate(peers) if p.get("key") == key), None)
+        if index is None:
+            raise TplinkError("Peer not found")
+        self.call("admin/wireguard?form=account", "remove", key=key, index=index)
+
+    def wg_set_server(self, enable: bool | None = None, access: str | None = None) -> None:
+        cfg = self.call("admin/wireguard?form=config")
+        body = {k: cfg.get(k) for k in ("enable", "address", "listen_port", "persistent_keepalive",
+                                       "private_key", "public_key", "access", "dns", "nat_ipv6")}
+        if enable is not None:
+            body["enable"] = enable
+        if access in ("home", "internet"):
+            body["access"] = access
+        self.call("admin/wireguard?form=config", "write", **body)
+
+    # ---- admin password -------------------------------------------------------
+    def change_password(self, old: str, new: str) -> None:
+        keys = self.call("admin/administration?form=account")
+        rsa = TplinkRouterSG._rsa_v15_encrypt
+        body = {
+            "old_pwd": rsa(old, *keys["old_pwd"]),
+            "new_pwd": rsa(new, *keys["new_pwd"]),
+            "cfm_pwd": rsa(new, *keys["cfm_pwd"]),
+        }
+        self.call("admin/administration?form=account", "write", **body)
+
+
+def _wifi(st: dict) -> list:
+    """Main + guest SSIDs from status?form=all (no keys)."""
+    out = []
+    seen = set()
+    for prefix, label in (("mlo_host_2g", "MLO"), ("wireless_2g", "2.4 GHz"), ("wireless_5g", "5 GHz"),
+                          ("wireless_6g", "6 GHz"), ("guest_2g", "Guest 2.4 GHz"), ("guest_5g", "Guest 5 GHz"),
+                          ("iot_2g", "IoT 2.4 GHz"), ("iot_5g", "IoT 5 GHz")):
+        ssid = st.get(f"{prefix}_ssid")
+        if not ssid:
+            continue
+        disabled = st.get(f"{prefix}_disabled") == "on" or st.get(f"{prefix}_enable") == "off"
+        key = (ssid, label)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"band": label, "ssid": ssid, "enabled": not disabled,
+                    "security": st.get(f"{prefix}_encryption", ""), "channel": st.get(f"{prefix}_channel", "")})
+    return out
+
+
+def _peer(p: dict, index: int) -> dict:
+    return {
+        "key": p.get("key"), "index": index, "name": p.get("username", ""),
+        "address": p.get("client_address", ""), "allowed": p.get("allowed_client", ""),
+        "psk": bool(p.get("psk_enabled")),
+    }
+
+
+def _mac(m: str) -> str:
+    """Normalise MACs ('a8-77-e5-..' / 'A8:77:E5:..') to 'A8:77:E5:..' for comparisons."""
+    return (m or "").strip().upper().replace("-", ":")
+
+
+def _bps(v):
+    """wan_speed bytes/s -> bits/s."""
+    try:
+        return int(v) * 8
+    except (TypeError, ValueError):
+        return None
+
+
+def _pct(v):
+    """Router reports load as a 0-1 fraction."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return round(f * 100) if f <= 1 else round(f)
+
+
+def _ip_sort(ip: str):
+    try:
+        return tuple(int(x) for x in ip.split("."))
+    except ValueError:
+        return (999,)
+
+
+def _short(e: Exception) -> str:
+    msg = str(e)
+    msg = re.sub(r"Response \{.*", "", msg)
+    return msg[:200]
+
+
+def rewrite_endpoint(conf: str, endpoint: str) -> str:
+    """Replace the Endpoint line of an exported peer config."""
+    if re.search(r"(?m)^Endpoint\s*=", conf):
+        return re.sub(r"(?m)^Endpoint\s*=.*$", f"Endpoint = {endpoint}", conf)
+    return conf.rstrip() + f"\nEndpoint = {endpoint}\n"

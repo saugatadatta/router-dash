@@ -1,0 +1,1062 @@
+"""RouterDash - one page for the Jio Gateway + TP-Link router pair.
+
+Runs on 127.0.0.1 only. Every state-changing call needs the per-run token that is embedded
+in the page, and the Host header must be the local address, so other websites open in the
+same browser cannot drive the routers (CSRF / DNS-rebinding).
+"""
+from __future__ import annotations
+
+import io
+import re
+import secrets
+import threading
+import time
+from collections import deque
+from functools import wraps
+
+import qrcode
+import qrcode.image.svg
+from flask import Flask, abort, jsonify, render_template, request
+
+from .activity import ActivityLog
+from . import jio as jio_mod
+from .jio import Jio, JioError, jio_password_problem
+from .store import ROUTERS, Store
+from . import tplink as tplink_mod
+from .tplink import TpLink, TplinkError, rewrite_endpoint
+
+store = Store()
+activity = ActivityLog(store.path.parent / "activity.jsonl")
+TOKEN = secrets.token_urlsafe(32)
+_cache: dict = {"t": 0.0, "data": None}
+_cache_lock = threading.Lock()
+_collect_lock = threading.Lock()
+CACHE_SECONDS = 60  # the Jio Gateway is slow (~10 s just to log in); Refresh forces a new read
+NAMES = {"tplink": "TP-Link", "jio": "Jio"}
+# Live read progress for the loading screen: {router: {"state": idle|reading|done|error, "since": ts, "took": s}}
+_progress: dict = {r: {"state": "idle", "since": 0.0, "took": None} for r in ROUTERS}
+_last_timing: dict = {"tplink": 8.0, "jio": 28.0}  # seed estimates; replaced by real timings
+
+# Live TP-Link status: a background thread samples every LIVE_EVERY seconds, but only while a
+# browser has asked for /api/live in the last LIVE_WATCH seconds (i.e. the dashboard is open).
+LIVE_EVERY, LIVE_WATCH = 5, 30
+# While the app is open the Jio session is kept warm with one small page request a minute
+# (logging in again costs ~10 s). TP-Link stays warm through the 5 s live sampling.
+JIO_KEEPALIVE = 60
+_live: dict = {"samples": deque(maxlen=120), "last_req": 0.0, "error": None, "started": False,
+               "jio_alive": None, "jio_last": 0.0, "traffic": None,
+               # latest per-client rates + a short per-client history (last 2 min) for row trend lines
+               "clients": [], "clients_t": 0.0, "client_hist": {}}
+CLIENT_HIST = 24
+# A rename is held for 2 minutes so a live sample read just before the router applied it can't bring the old name back.
+RENAME_HOLD = 120
+_renamed: dict = {}   # normalised MAC -> (new name, time)
+
+
+def _apply_renames(clients) -> None:
+    now = time.time()
+    for k in [k for k, (_, t) in _renamed.items() if now - t > RENAME_HOLD]:
+        del _renamed[k]
+    for c in clients or []:
+        hit = _renamed.get(tplink_mod._mac(c.get("mac", "")))
+        if hit:
+            c["name"] = hit[0]
+TRAFFIC_EVERY = 6  # also read today's traffic statistics every 6th sample (30 s), in the same session
+
+
+def _jio_keepalive() -> None:
+    try:
+        with jio_client().session() as j:
+            j.page("wifiOnOff.html")  # smallest page that needs a login
+        _live["jio_alive"], _live["jio_last"] = True, time.time()
+    except Exception:  # noqa: BLE001
+        _live["jio_alive"], _live["jio_last"] = False, time.time()
+
+
+def _live_loop() -> None:
+    next_at = next_jio = 0.0
+    n = 0
+    while True:
+        time.sleep(1)
+        watching = time.time() - _live["last_req"] <= LIVE_WATCH
+        if not watching:  # app closed: let both sessions idle out and free the routers' admin slot
+            tplink_mod.reap_idle()
+            jio_mod.reap_idle()
+            continue
+        if time.time() >= next_jio:
+            next_jio = time.time() + JIO_KEEPALIVE
+            threading.Thread(target=_jio_keepalive, name="routerdash-jio-keepalive", daemon=True).start()
+        if time.time() - _remote["t"] >= REMOTE_EVERY and not _remote["running"]:
+            _remote["t"] = time.time()   # claim the slot so the check isn't started twice
+            threading.Thread(target=run_remote_check, kwargs={"auto_fix": True}, name="routerdash-remote-check", daemon=True).start()
+        if time.time() < next_at:
+            continue
+        next_at = time.time() + LIVE_EVERY
+        try:
+            with tplink_client().session() as t:
+                sample = t.live()
+                rates = sample.pop("client_rates", [])   # kept apart so the 10-min sample history stays small
+                _apply_renames(rates)
+                _live["samples"].append(sample)
+                _live["clients"], _live["clients_t"] = rates, sample["t"]
+                hist = _live["client_hist"]
+                for c in rates:
+                    hist.setdefault(c["mac"], deque(maxlen=CLIENT_HIST)).append((c["down_bps"], c["up_bps"]))
+                for mac in [m for m in hist if m not in {c["mac"] for c in rates}]:
+                    del hist[mac]
+                if n % TRAFFIC_EVERY == 0:
+                    try:   # keep the last good traffic data if this read fails
+                        _live["traffic"] = t.traffic("today") | {"t": time.time()}
+                    except TplinkError:
+                        pass
+            n += 1
+            _live["error"] = None
+        except Exception as e:  # noqa: BLE001
+            _live["error"] = str(e)[:200]
+
+
+def start_live() -> None:
+    if not _live["started"]:
+        _live["started"] = True
+        threading.Thread(target=_live_loop, name="routerdash-live", daemon=True).start()
+
+
+def logged(router: str, action: str):
+    """Record a state-changing call in the activity log (success or failure)."""
+    def deco(fn):
+        @wraps(fn)
+        def inner(*a, **kw):
+            try:
+                resp = fn(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                detail = getattr(e, "description", None) or str(e)
+                activity.error(router, action, str(detail)[:300])
+                raise
+            activity.ok(router, action, getattr(request, "_rd_detail", ""))
+            _invalidate()
+            return resp
+        return inner
+    return deco
+
+
+def note(detail: str) -> None:
+    request._rd_detail = detail  # picked up by @logged
+
+
+def create_app(port: int) -> Flask:
+    app = Flask(__name__)
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    @app.before_request
+    def guard():
+        if request.host not in allowed_hosts:
+            abort(403)
+        if request.method != "GET":
+            if request.headers.get("X-RouterDash-Token") != TOKEN or not request.is_json:
+                abort(403)
+
+    @app.after_request
+    def headers(resp):
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
+
+    @app.errorhandler(Exception)
+    def on_error(e):
+        code = getattr(e, "code", 500)
+        if isinstance(code, int) and code < 500:
+            return jsonify(error=getattr(e, "description", str(e))), code
+        if isinstance(e, (TplinkError, JioError, ValueError)):
+            return jsonify(error=str(e)[:300]), 400
+        app.logger.exception("request failed")
+        return jsonify(error=str(e)[:300]), 500
+
+    # ---- pages ----------------------------------------------------------------
+    @app.get("/")
+    def index():
+        return render_template("index.html", token=TOKEN)
+
+    # ---- summary ------------------------------------------------------------------
+    @app.get("/api/summary")
+    def summary():
+        fresh = request.args.get("fresh") == "1"
+        asked = time.time()
+        with _collect_lock:  # one read at a time; later callers reuse its result
+            with _cache_lock:
+                d, t = _cache["data"], _cache["t"]
+            if d and (t >= asked or (not fresh and time.time() - t < CACHE_SECONDS)):
+                return jsonify(d)
+            data = collect()
+            with _cache_lock:
+                _cache.update(t=time.time(), data=data)
+        return jsonify(data)
+
+    @app.get("/api/live")
+    def live():
+        _live["last_req"] = time.time()  # keeps the background sampler running
+        since = float(request.args.get("since", 0) or 0)
+        samples = [s for s in list(_live["samples"]) if s["t"] > since]
+        tr = _live["traffic"]
+        clients = None
+        if request.args.get("clients") == "1":  # only the Traffic tab asks for per-client rates
+            clients = [c | {"hist": list(_live["client_hist"].get(c["mac"], []))} for c in _live["clients"]]
+        return jsonify(samples=samples, error=_live["error"], every=LIVE_EVERY,
+                       clients=clients, clients_t=_live["clients_t"],
+                       traffic=tr if tr and tr["t"] > float(request.args.get("traffic_since", 0) or 0) else None,
+                       jio={"alive": _live["jio_alive"], "last": _live["jio_last"], "session": jio_mod._SHARED["s"] is not None},
+                       tplink={"session": tplink_mod._SHARED["c"] is not None},
+                       remote=({"status": _remote["result"]["status"], "problems": _remote["result"]["problems"], "t": _remote["result"]["t"]}
+                               if _remote["result"] else None))
+
+    @app.get("/api/progress")
+    def progress():
+        now = time.time()
+        return jsonify({r: {**p, "elapsed": round(now - p["since"], 1) if p["state"] == "reading" else None,
+                            "expected": _last_timing.get(r)} for r, p in _progress.items()})
+
+    @app.get("/api/traffic")
+    def traffic():
+        period = request.args.get("period", "today")
+        if period not in ("today", "week", "month"):
+            abort(400, "period must be today, week or month")
+        with tplink_client().session() as t:
+            return jsonify(t.traffic(period))
+
+    # ---- settings -------------------------------------------------------------------
+    @app.get("/api/settings")
+    def get_settings():
+        cfg = store.load()
+        return jsonify({
+            r: {"host": cfg[r]["host"], "username": cfg[r]["username"], "has_password": store.has_password(r)}
+            for r in ROUTERS
+        } | {"config_path": str(store.path), "activity_path": str(activity.path)})
+
+    @app.post("/api/settings")
+    def save_settings():
+        body = request.get_json()
+        router = _router(body)
+        store.update_router(router, host=body.get("host"), username=body.get("username"))
+        if body.get("password"):
+            store.set_password(router, body["password"])
+        (tplink_mod if router == "tplink" else jio_mod).forget_session()
+        result = test_login(router)
+        activity.add("ok" if result["ok"] else "error", router, "Saved settings",
+                     ("password updated; " if body.get("password") else "") + result["message"])
+        _invalidate()
+        return jsonify(ok=True, test=result)
+
+    @app.post("/api/test")
+    def test():
+        router = _router(request.get_json())
+        result = test_login(router)
+        activity.add("ok" if result["ok"] else "error", router, "Test login", result["message"])
+        return jsonify(result)
+
+    @app.post("/api/password")
+    def change_password():
+        body = request.get_json()
+        router = _router(body)
+        new, confirm = body.get("new") or "", body.get("confirm") or ""
+        if new != confirm:
+            abort(400, "New passwords do not match.")
+        current = store.get_password(router)
+        if not current:
+            abort(400, "Save the current password under Settings first.")
+        try:
+            if router == "jio":
+                problem = jio_password_problem(new)
+                if problem:
+                    abort(400, problem)
+                with jio_client().session() as j:
+                    j.change_password(new)
+            else:
+                if len(new) < 6 or len(new) > 32:
+                    abort(400, "TP-Link passwords must be 6-32 characters.")
+                with tplink_client().session() as t:
+                    t.change_password(current, new)
+        except Exception as e:
+            activity.error(router, "Change admin password", str(getattr(e, "description", e))[:300])
+            raise
+        store.set_password(router, new)
+        (tplink_mod if router == "tplink" else jio_mod).forget_session()  # old session = old password
+        result = test_login(router)
+        if not result["ok"]:
+            store.set_password(router + "_previous", current)  # keep the old one so the user can recover
+        activity.add("ok" if result["ok"] else "error", router, "Change admin password",
+                     "re-login works" if result["ok"] else "re-login failed: " + result["message"])
+        _invalidate()
+        return jsonify(ok=True, test=result)
+
+    # ---- WireGuard --------------------------------------------------------------------
+    @app.get("/api/wg")
+    def wg_info():
+        with tplink_client().session() as t:
+            wg = {
+                "peers": t.wg_peers(),
+                "connected": t.vpn_connections("wireguard"),
+            }
+            cfg = t.call("admin/wireguard?form=config")
+            v6 = t.safe("admin/network?form=status_ipv6") or {}
+        wan6 = (v6.get("wan_ipv6_ip6addr") or "").split("/")[0].lower()
+        wan6 = "" if wan6 in ("", "::") else wan6
+        server = {"enabled": bool(cfg.get("enable")), "running": bool(cfg.get("enable")), "port": cfg.get("listen_port", ""),
+                  "access": cfg.get("access", ""), "address": cfg.get("address", ""), "public_key": cfg.get("public_key", ""),
+                  **wg}
+        tp = {"wan": {"ipv6": wan6}, "wireguard": server}
+        return jsonify(server=server, suggested_endpoint=suggested_endpoint(tp), wan_ipv6=wan6,
+                       issued_endpoint=store.load().get("issued_endpoint", ""))
+
+    @app.post("/api/wg/peers")
+    @logged("tplink", "WireGuard: create device")
+    def wg_add():
+        body = request.get_json()
+        name = (body.get("name") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name):
+            abort(400, "Use a short name: letters, digits, - or _ (max 32).")
+        mode = body.get("mode", "lan")
+        with tplink_client().session() as t:
+            s = t.summary()
+            lan = _lan_subnet(s["lan_ip"])
+            server_ip = (s["wireguard"]["address"].split(",")[0] or "10.5.5.1/32").split("/")[0]
+            allowed = "0.0.0.0/0,::/0" if mode == "all" else f"{lan},{server_ip}/32"
+            if mode == "all" and s["wireguard"]["access"] != "internet":
+                t.wg_set_server(access="internet")
+            peer = t.wg_add_peer(name, allowed)
+            started = False
+            if not s["wireguard"]["enabled"]:
+                # the router only exports configs while the server is on - a new device means you want it on
+                t.wg_set_server(enable=True)
+                started = True
+            conf = t.wg_export(peer["key"])
+        endpoint = (body.get("endpoint") or "").strip() or suggested_endpoint(s)
+        note(f"{name} ({'all traffic' if mode == 'all' else 'home network'}), endpoint {endpoint}"
+             + ("; WireGuard server turned on" if started else ""))
+        return jsonify(peer=peer, **_conf_payload(conf, endpoint, name, peer["key"]))
+
+    @app.post("/api/wg/peers/<key>/config")
+    @logged("tplink", "WireGuard: show QR / config")
+    def wg_config(key):
+        body = request.get_json()
+        with tplink_client().session() as t:
+            peers = t.wg_peers()
+            conf = t.wg_export(key)
+            v6 = t.safe("admin/network?form=status_ipv6") or {}
+            port = (t.safe("admin/wireguard?form=config") or {}).get("listen_port", "51820")
+        name = next((p["name"] for p in peers if p["key"] == key), "peer")
+        wan6 = (v6.get("wan_ipv6_ip6addr") or "").split("/")[0].lower()
+        default = f"[{wan6}]:{port}" if wan6 and wan6 != "::" else ""
+        endpoint = (body.get("endpoint") or "").strip() or default
+        note(f"{name}, endpoint {endpoint}")
+        return jsonify(**_conf_payload(conf, endpoint, name, key))
+
+    @app.post("/api/wg/peers/<key>/delete")
+    @logged("tplink", "WireGuard: delete device")
+    def wg_delete(key):
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            peers = t.wg_peers()
+            name = next((p["name"] for p in peers if p["key"] == key), key)
+            turned_off = False
+            if len(peers) == 1 and b.get("disable_server"):
+                # the router refuses to delete its last WireGuard device while the server is on
+                t.wg_set_server(enable=False)
+                turned_off = True
+            t.wg_delete(key)
+        note(name + (" (WireGuard server turned off first - it was the last device)" if turned_off else ""))
+        return jsonify(ok=True, server_off=turned_off)
+
+    @app.post("/api/wg/server")
+    @logged("tplink", "WireGuard: server settings")
+    def wg_server():
+        body = request.get_json()
+        with tplink_client().session() as t:
+            t.wg_set_server(enable=body.get("enable"), access=body.get("access"))
+        note(", ".join(f"{k}={v}" for k, v in body.items() if k in ("enable", "access")))
+        return jsonify(ok=True)
+
+    @app.post("/api/wg/connections/disconnect")
+    @logged("tplink", "WireGuard: disconnect client")
+    def wg_disconnect():
+        body = request.get_json()
+        with tplink_client().session() as t:
+            t.vpn_disconnect("wireguard", body.get("key", ""), int(body.get("index", 0)))
+        note(f"{body.get('user', '')} {body.get('endpoint', '')}".strip())
+        return jsonify(ok=True)
+
+    # ---- Jio details (Jio tab; cached) -----------------------------------------------------------
+    @app.get("/api/jio/details")
+    def jio_details():
+        d = read_jio_details(fresh=request.args.get("fresh") == "1")
+        return jsonify(d["data"] | {"cached_at": d["t"]})
+
+    # ---- Jio firewall -------------------------------------------------------------------------
+    @app.get("/api/jio/firewall")
+    def jio_firewall():
+        with jio_client().session() as j:
+            rules = j.rules()
+            services = j.services()
+        return jsonify(rules=rules, services=services)
+
+    def _rule_args(b: dict) -> dict:
+        return {
+            "service": b.get("service", ""), "action": b.get("action", "ACCEPT"), "direction": b.get("direction", "Inbound"),
+            "source": (str(b.get("source_type", "0")), (b.get("source_start") or "").strip(), (b.get("source_end") or "").strip()),
+            "destination": (str(b.get("dest_type", "0")), (b.get("dest_start") or "").strip(), (b.get("dest_end") or "").strip()),
+            "schedule": b.get("schedule") or "No Schedule",
+        }
+
+    def _rule_note(family: str, a: dict) -> str:
+        return (f"{family} {a['direction'] if family == 'ipv6' else 'Outbound'} {a['service']} {a['action']} "
+                f"{_addr(a['source'])} -> {_addr(a['destination'])}")
+
+    @app.post("/api/jio/rules")
+    @logged("jio", "Firewall: add rule")
+    def jio_add_rule():
+        b = request.get_json()
+        family, a = b.get("family", "ipv6"), _rule_args(b)
+        with jio_client().session() as j:
+            j.add_rule(family, **a)
+            fresh = _fw(j)
+        note(_rule_note(family, a))
+        return jsonify(ok=True, **fresh)
+
+    @app.post("/api/jio/rules/<family>/<rule_id>/edit")
+    @logged("jio", "Firewall: edit rule")
+    def jio_edit_rule(family, rule_id):
+        a = _rule_args(request.get_json())
+        with jio_client().session() as j:
+            j.edit_rule(family, rule_id, **a)
+            fresh = _fw(j)
+        note(f"#{rule_id}: " + _rule_note(family, a))
+        return jsonify(ok=True, **fresh)
+
+    @app.post("/api/jio/rules/<family>/<rule_id>/<op>")
+    @logged("jio", "Firewall: change rule")
+    def jio_rule_op(family, rule_id, op):
+        b = request.get_json() or {}
+        with jio_client().session() as j:
+            if op == "delete":
+                j.delete_rule(family, rule_id)
+            elif op in ("enable", "disable"):
+                j.set_rule_enabled(family, rule_id, op == "enable")
+            else:
+                abort(400, "op must be delete, enable or disable")
+            fresh = _fw(j)
+        note(f"{op} {family} rule #{rule_id} {b.get('label', '')}".strip())
+        return jsonify(ok=True, **fresh)
+
+    @app.post("/api/jio/services")
+    @logged("jio", "Firewall: add custom service")
+    def jio_add_service():
+        b = request.get_json()
+        start = int(b.get("port_start") or 0)
+        end = int(b.get("port_end") or start)
+        with jio_client().session() as j:
+            j.add_service((b.get("name") or "").strip(), b.get("protocol", "TCP"), start, end)
+            fresh = _fw(j)
+        note(f"{b.get('name')} {b.get('protocol')} {start}-{end}")
+        return jsonify(ok=True, **fresh)
+
+    @app.post("/api/jio/services/<service_id>/delete")
+    @logged("jio", "Firewall: delete custom service")
+    def jio_delete_service(service_id):
+        b = request.get_json() or {}
+        with jio_client().session() as j:
+            j.delete_service(service_id)
+            fresh = _fw(j)
+        note(b.get("label", service_id))
+        return jsonify(ok=True, **fresh)
+
+    # ---- TP-Link routing ------------------------------------------------------------------------
+    @app.get("/api/tplink/routes")
+    def tp_routes():
+        with tplink_client().session() as t:
+            return jsonify(t.routes())
+
+    @app.post("/api/tplink/routes")
+    @logged("tplink", "Routing: add static route")
+    def tp_add_route():
+        b = request.get_json()
+        name = (b.get("name") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9 _-]{1,32}", name):
+            abort(400, "Route name: letters, digits, space, - or _ (max 32)")
+        with tplink_client().session() as t:
+            t.add_static_route(name, (b.get("target") or "").strip(), (b.get("gateway") or "").strip(), b.get("interface", "LAN"))
+        note(f"{name}: {b.get('target')} via {b.get('gateway')} ({b.get('interface')})")
+        return jsonify(ok=True)
+
+    @app.post("/api/tplink/routes/<int:index>/delete")
+    @logged("tplink", "Routing: delete static route")
+    def tp_delete_route(index):
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            t.delete_static_route(index)
+        note(b.get("label", f"#{index}"))
+        return jsonify(ok=True)
+
+    # ---- TP-Link Router clients: rename / block -----------------------------------------------------
+    @app.get("/api/tplink/blocked")
+    def tp_blocked():
+        with tplink_client().session() as t:
+            a = t.access_state()
+        return jsonify(a)
+
+    @app.post("/api/tplink/clients/rename")
+    @logged("tplink", "Clients: rename")
+    def tp_rename():
+        b = request.get_json()
+        name = (b.get("name") or "").strip()
+        with tplink_client().session() as t:
+            t.rename_client(b.get("mac", ""), name)
+        _renamed[tplink_mod._mac(b.get("mac", ""))] = (name, time.time())
+        _apply_renames(_live["clients"])
+        cached = (_cache["data"] or {}).get("tplink") or {}
+        _apply_renames(cached.get("clients"))
+        note(f"{b.get('old', '')} -> {name} ({b.get('mac', '')})")
+        return jsonify(ok=True)
+
+    @app.post("/api/tplink/clients/block")
+    @logged("tplink", "Clients: block / unblock")
+    def tp_block():
+        b = request.get_json()
+        blocked = bool(b.get("blocked", True))
+        with tplink_client().session() as t:
+            how = t.set_blocked(b.get("mac", ""), b.get("name", ""), b.get("ip", ""), b.get("type", ""), blocked)
+            a = t.access_state()
+        note(f"{'blocked' if blocked else 'unblocked'} {b.get('name', '')} ({b.get('mac', '')}) via {how}")
+        return jsonify(ok=True, access=a)
+
+    # ---- VPN Merge (multi-VPN clients) on the TP-Link Router ------------------------------------------
+    @app.get("/api/vpn")
+    def vpn_get():
+        with tplink_client().session() as t:
+            return jsonify(t.vpn_merge())
+
+    def _vpn_done(t):
+        return jsonify(ok=True, vpn=t.vpn_merge())
+
+    @app.post("/api/vpn/enable")
+    @logged("tplink", "VPN Merge: on / off")
+    def vpn_enable():
+        on = bool(request.get_json().get("on"))
+        with tplink_client().session() as t:
+            t.vpn_merge_enable(on)
+            out = _vpn_done(t)
+        note("on" if on else "off")
+        return out
+
+    @app.post("/api/vpn/profiles")
+    @logged("tplink", "VPN Merge: add profile")
+    def vpn_add_profile():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            if b.get("type") == "openvpn":
+                import base64
+                if not b.get("ovpn_b64"):
+                    abort(400, "Choose the .ovpn file from your VPN provider.")
+                data = base64.b64decode(b["ovpn_b64"])
+                if len(data) > 256 * 1024:
+                    abort(400, "That .ovpn file is too large (max 256 KB).")
+                t.vpn_upload_ovpn(b.get("ovpn_name") or "client.ovpn", data)
+            t.vpn_profile_save({k: v for k, v in b.items() if k not in ("ovpn_b64", "ovpn_name")})
+            out = _vpn_done(t)
+        note(f"{b.get('des')} ({b.get('type')}) {b.get('endpoint_address') or b.get('server') or ''}".strip())
+        return out
+
+    @app.post("/api/vpn/profiles/<key>")
+    @logged("tplink", "VPN Merge: edit profile")
+    def vpn_edit_profile(key):
+        b = request.get_json()
+        with tplink_client().session() as t:
+            t.vpn_profile_save(b, key=key)
+            out = _vpn_done(t)
+        note(f"{b.get('des')} ({b.get('type')})")
+        return out
+
+    @app.post("/api/vpn/profiles/<key>/<op>")
+    @logged("tplink", "VPN Merge: profile on / off / delete")
+    def vpn_profile_op(key, op):
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            if op == "enable":
+                t.vpn_profile_set_enabled(key, True)
+            elif op == "disable":
+                t.vpn_profile_set_enabled(key, False)
+            elif op == "delete":
+                t.vpn_profile_delete(key)
+            else:
+                abort(400, "op must be enable, disable or delete")
+            out = _vpn_done(t)
+        note(f"{op} {b.get('label', key)}")
+        return out
+
+    @app.post("/api/vpn/mode")
+    @logged("tplink", "VPN Merge: device mode")
+    def vpn_mode():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            t.vpn_set_mode(b.get("mode", "custom"), b.get("server_key", ""))
+            out = _vpn_done(t)
+        note(f"{b.get('mode')} {b.get('label', '')}".strip())
+        return out
+
+    @app.post("/api/vpn/assign")
+    @logged("tplink", "VPN Merge: assign devices")
+    def vpn_assign():
+        b = request.get_json()
+        devices = b.get("devices") or []
+        if not devices:
+            abort(400, "Pick at least one device.")
+        with tplink_client().session() as t:
+            t.vpn_assign(devices, b.get("server_key", ""), enabled=True)
+            out = _vpn_done(t)
+        note(f"{', '.join(d.get('name', d.get('raw_mac', '')) for d in devices)} -> {b.get('label', '')}")
+        return out
+
+    @app.post("/api/vpn/assign/<path:raw_mac>/<op>")
+    @logged("tplink", "VPN Merge: change device")
+    def vpn_assign_op(raw_mac, op):
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            if op == "update":
+                t.vpn_assignment_update(raw_mac, server_key=b.get("server_key") or None,
+                                        enabled=b.get("enabled") if "enabled" in b else None)
+            elif op == "delete":
+                t.vpn_unassign(raw_mac)
+            else:
+                abort(400, "op must be update or delete")
+            out = _vpn_done(t)
+        note(f"{op} {b.get('label', raw_mac)}")
+        return out
+
+    # ---- logs -------------------------------------------------------------------------------------
+    @app.get("/api/logs")
+    def logs():
+        source = request.args.get("source", "activity")
+        if source == "activity":
+            return jsonify(entries=activity.read(int(request.args.get("limit", 500))))
+        if source == "tplink":
+            with tplink_client().session() as t:
+                return jsonify(entries=t.system_log())
+        abort(400, "source must be activity or tplink")
+
+    @app.post("/api/logs/clear")
+    def logs_clear():
+        activity.clear()
+        activity.info("app", "Activity log cleared")
+        return jsonify(ok=True)
+
+    # ---- Remote Access check ----------------------------------------------------------------------
+    @app.get("/api/remote/check")
+    def remote_get():
+        fresh = request.args.get("fresh") == "1"
+        asked = time.time()
+        deadline = asked + 90
+        while _remote["running"] and time.time() < deadline:   # a background check is mid-way: wait for it
+            time.sleep(0.5)
+        res = _remote["result"]
+        recent = res and res["t"] >= asked - (0 if fresh else REMOTE_EVERY)
+        if not recent:
+            res = run_remote_check(auto_fix=False) or res
+        if not res:
+            abort(503, "Remote access check could not run - see Logs")
+        return jsonify(res | {"auto_repair": bool(store.load().get("auto_repair"))})
+
+    @app.post("/api/remote/fix/<fix>")
+    @logged("app", "Remote access: fix")
+    def remote_fix_ep(fix):
+        msg = remote_fix(fix)
+        note(msg)
+        res = run_remote_check(auto_fix=False)
+        return jsonify(ok=True, message=msg, check=res | {"auto_repair": bool(store.load().get("auto_repair"))})
+
+    @app.post("/api/remote/auto-repair")
+    def remote_auto_repair():
+        on = bool(request.get_json().get("on"))
+        store.set_value("auto_repair", on)
+        activity.info("app", "Remote access: auto-repair", "on" if on else "off")
+        return jsonify(ok=True, auto_repair=on)
+
+    # ---- one-click fixes -------------------------------------------------------------------
+    @app.post("/api/fix/jio-wireguard-rule")
+    @logged("jio", "Fix: allow WireGuard inbound")
+    def fix_jio_rule():
+        with tplink_client().session() as t:
+            port = int((t.safe("admin/wireguard?form=config") or {}).get("listen_port") or 51820)
+        with jio_client().session() as j:
+            j.ensure_service("WireGuard", "UDP", port)
+            j.add_inbound_ipv6_rule("WireGuard")
+        note(f"UDP {port} inbound, any destination")
+        return jsonify(ok=True)
+
+    activity.info("app", "RouterDash started", f"port {port}")
+    start_live()
+    return app
+
+
+# ---- helpers ------------------------------------------------------------------------------
+def tplink_client() -> TpLink:
+    r = store.router("tplink")
+    return TpLink(r["host"], r["password"], r["username"])
+
+
+def jio_client() -> Jio:
+    r = store.router("jio")
+    return Jio(r["host"], r["username"], r["password"])
+
+
+def test_login(router: str) -> dict:
+    try:
+        client = tplink_client() if router == "tplink" else jio_client()
+        with client.session():
+            pass
+        return {"ok": True, "message": "Login works"}
+    except (TplinkError, JioError) as e:
+        return {"ok": False, "message": str(e)}
+
+
+# Jio Gateway details (9 more pages, ~5-10 s). Read in the background right after each summary, in the same
+# kept session, so they are ready when the Jio Gateway tab opens; the tab waits for a read already under way.
+_details: dict = {"t": 0.0, "data": None}
+_details_lock = threading.Lock()
+DETAILS_TTL = 300
+
+
+def read_jio_details(fresh: bool = False) -> dict:
+    with _details_lock:
+        if not fresh and _details["data"] and time.time() - _details["t"] < DETAILS_TTL:
+            return _details
+        for _ in range(2):
+            with jio_client().session() as j:
+                data = j.details()
+            if data["system"]["model"] and data["time"]["now"]:
+                _details.update(t=time.time(), data=data)
+                return _details
+            jio_mod.forget_session()   # pages came back empty: the session was taken over mid-read - log in again, retry once
+        if _details["data"]:
+            return _details         # keep the last complete read rather than show blanks
+        raise JioError("The Jio Gateway returned incomplete details - another admin session may be signed in. Try Reload.")
+
+
+def _prefetch_details() -> None:
+    try:
+        read_jio_details(fresh=True)
+    except Exception as e:  # noqa: BLE001 - the tab shows the error if it is opened
+        activity.error("jio", "Read gateway details", str(e)[:200])
+
+
+def collect() -> dict:
+    out: dict = {"time": time.time()}
+
+    def read(name, fn):
+        t0 = time.time()
+        _progress[name] = {"state": "reading", "since": t0, "took": None}
+        try:
+            with fn().session() as c:
+                out[name] = c.summary()
+        except (TplinkError, JioError) as e:
+            out[name] = {"error": str(e)}
+        except Exception as e:  # noqa: BLE001
+            out[name] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+        took = round(time.time() - t0, 1)
+        out.setdefault("timing", {})[name] = took
+        failed = "error" in out[name]
+        _progress[name] = {"state": "error" if failed else "done", "since": t0, "took": took}
+        if failed:
+            activity.error(name, "Read router", out[name]["error"])
+        else:
+            _last_timing[name] = took
+
+    # The two routers are independent, so read them at the same time.
+    threads = [threading.Thread(target=read, args=a) for a in (("tplink", tplink_client), ("jio", jio_client))]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if "error" not in out.get("jio", {"error": 1}):
+        threading.Thread(target=_prefetch_details, name="routerdash-jio-details", daemon=True).start()
+    out["checks"] = health_checks(out.get("tplink", {}), out.get("jio", {}))
+    out["suggested_endpoint"] = suggested_endpoint(out.get("tplink", {}))
+    return out
+
+
+# ---- Remote Access check: every link a phone needs to reach the NAS over WireGuard ----------------
+_remote: dict = {"result": None, "t": 0.0, "running": False}
+REMOTE_EVERY = 300          # background re-check every 5 min while the app is open
+SAFE_AUTO_FIXES = ("wg-restart", "jio-wireguard-rule")   # never auto-turns on a server you switched off
+
+
+def remote_check() -> dict:
+    checks = []
+
+    def add(cid, level, title, detail="", fix=None, fix_label=None):
+        checks.append({"id": cid, "level": level, "title": title, "detail": detail, "fix": fix, "fix_label": fix_label})
+
+    with tplink_client().session() as t:
+        cfg = t.call("admin/wireguard?form=config")
+        peers = t.wg_peers()
+        sessions = t.vpn_connections("wireguard")
+        v6 = (t.safe("admin/network?form=status_ipv6") or {})
+        routes = t.routes()["system"]
+    wan6 = (v6.get("wan_ipv6_ip6addr") or "").split("/")[0].lower()
+    wan6 = "" if wan6 in ("", "::") else wan6
+    port = str(cfg.get("listen_port") or "51820")
+    on = bool(cfg.get("enable"))
+    with jio_client().session() as j:
+        wan_html = j.page("wanStatus.html")
+        rules, services = j.rules()["ipv6"], j.services()
+    jio_v6 = [a for a in jio_mod.label_values(wan_html).get("IPv6 IP Address", []) if not a.lower().startswith("fe80")]
+
+    # 1. the internet side
+    add("jio-ipv6", "ok" if jio_v6 else "bad", "Jio Gateway has IPv6" if jio_v6 else "Jio Gateway has no IPv6",
+        jio_v6[0] if jio_v6 else "Remote access needs IPv6 (IPv4 is CGNAT). Check the fibre / Jio service.")
+    add("tp-ipv6", "ok" if wan6 else "bad", "TP-Link Router has a public IPv6" if wan6 else "TP-Link Router has no public IPv6",
+        wan6 or "Advanced > Network > IPv6 on the TP-Link Router must be on (Dynamic IP).")
+    # 2. the gateway firewall
+    svc = {s["name"] for s in services if s["protocol"].upper() == "UDP" and _port_in(port, s["ports"])}
+    rule = [r for r in rules if r["service"] in svc and r["direction"] == "Inbound" and r["action"].startswith("Allow")
+            and r["status"] == "Enabled" and (r["destination"] == "ANY" or r["destination"].lower() == wan6)]
+    add("jio-rule", "ok" if rule else "bad", "Jio Gateway lets WireGuard in" if rule else "Jio Gateway blocks WireGuard",
+        f"Inbound IPv6 UDP {port} → {rule[0]['destination']}" if rule else f"No enabled inbound IPv6 rule for UDP {port}.",
+        None if rule else "jio-wireguard-rule", "Add the rule")
+    # 3. the WireGuard server
+    if not on:
+        add("wg-on", "bad", "WireGuard server is off", "Nobody can connect until it is on.",
+            "wg-start" if peers else None, "Turn it on" if peers else None)
+    else:
+        iface = any(r["interface"].startswith("wg") for r in routes)
+        add("wg-on", "ok" if iface else "bad", "WireGuard server is running" if iface else "WireGuard server is on but not running",
+            f"UDP {port}, {len(peers)} device(s)" if iface else "Enabled, but its interface is missing - a restart usually fixes this.",
+            None if iface else "wg-restart", "Restart it")
+    if not peers:
+        add("wg-devices", "bad", "No WireGuard devices", "Create a device on this page and scan its QR code.")
+    # 4. each device's config on the phone
+    issued = store.load().get("issued_configs", {})
+    want_ep = f"[{wan6}]:{port}" if wan6 else ""
+    for p in peers:
+        i = issued.get(p["key"])
+        if not i:
+            add(f"dev-{p['key']}", "warn", f"{p['name']}: config never shown here",
+                "RouterDash has not issued this device's QR. A config exported by the TP-Link app/web page points at "
+                "all.ddnskey.com, which cannot work - scan the QR from here.", f"qr:{p['key']}", "Show QR")
+        elif want_ep and i.get("endpoint") and want_ep.lower() not in i["endpoint"].lower():
+            add(f"dev-{p['key']}", "bad", f"{p['name']}: router address changed",
+                f"Its phone was given {i['endpoint']}, but the TP-Link Router is now {want_ep}. Re-scan the QR.", f"qr:{p['key']}", "Show new QR")
+        elif i.get("server_pub") and cfg.get("public_key") and i["server_pub"] != cfg.get("public_key"):
+            add(f"dev-{p['key']}", "bad", f"{p['name']}: server key changed",
+                "The WireGuard server has a new key since this QR was issued. Re-scan the QR.", f"qr:{p['key']}", "Show new QR")
+        else:
+            add(f"dev-{p['key']}", "ok", f"{p['name']}: config up to date",
+                f"Issued {time.strftime('%d %b %H:%M', time.localtime(i['t']))} with endpoint {i.get('endpoint', '?')}")
+    # 5. who is actually connected
+    add("wg-sessions", "ok" if sessions else "info", f"{len(sessions)} device(s) connected now" if sessions else "No device connected right now",
+        ", ".join(f"{s['user']} from {s['endpoint']}" for s in sessions) if sessions else
+        "If a phone can't connect while every check above is OK: make sure it uses mobile data with IPv6 and the tunnel from the latest QR.")
+    worst = "bad" if any(c["level"] == "bad" for c in checks) else "warn" if any(c["level"] == "warn" for c in checks) else "ok"
+    return {"t": time.time(), "status": worst, "checks": checks,
+            "problems": sum(c["level"] in ("bad", "warn") for c in checks), "endpoint": want_ep}
+
+
+def remote_fix(fix: str) -> str:
+    if fix == "wg-start":
+        with tplink_client().session() as t:
+            t.wg_set_server(enable=True)
+        return "WireGuard server turned on"
+    if fix == "wg-restart":
+        with tplink_client().session() as t:
+            t.wg_set_server(enable=False)
+            time.sleep(3)
+            t.wg_set_server(enable=True)
+        return "WireGuard server restarted"
+    if fix == "jio-wireguard-rule":
+        with tplink_client().session() as t:
+            port = int((t.safe("admin/wireguard?form=config") or {}).get("listen_port") or 51820)
+        with jio_client().session() as j:
+            j.ensure_service("WireGuard", "UDP", port)
+            j.add_inbound_ipv6_rule("WireGuard")
+        return f"Jio Gateway now allows UDP {port} in"
+    raise ValueError("Unknown fix")
+
+
+_remote_lock = threading.Lock()
+
+
+def run_remote_check(auto_fix: bool = False) -> dict | None:
+    if not _remote_lock.acquire(blocking=False):   # one check at a time; a second caller waits for it
+        with _remote_lock:
+            return _remote["result"]
+    _remote["running"] = True
+    try:
+        res = remote_check()
+        if auto_fix and store.load().get("auto_repair"):
+            fixes = [c["fix"] for c in res["checks"] if c["fix"] in SAFE_AUTO_FIXES and c["level"] == "bad"]
+            for f in fixes:
+                try:
+                    msg = remote_fix(f)
+                    activity.ok("app", "Remote access: auto-repair", msg)
+                except Exception as e:  # noqa: BLE001
+                    activity.error("app", "Remote access: auto-repair", f"{f}: {e}")
+            if fixes:
+                res = remote_check()
+        prev = (_remote["result"] or {}).get("status")
+        _remote.update(result=res, t=time.time())
+        if prev and prev != res["status"]:
+            activity.add("ok" if res["status"] == "ok" else "error", "app", "Remote access check",
+                         "all links OK" if res["status"] == "ok" else
+                         "; ".join(c["title"] for c in res["checks"] if c["level"] in ("bad", "warn")))
+        return res
+    except Exception as e:  # noqa: BLE001
+        activity.error("app", "Remote access check", str(e)[:200])
+        return _remote["result"]
+    finally:
+        _remote["running"] = False
+        _remote_lock.release()
+
+
+def suggested_endpoint(tp: dict) -> str:
+    v6 = (tp.get("wan") or {}).get("ipv6")
+    port = (tp.get("wireguard") or {}).get("port") or "51820"
+    return f"[{v6}]:{port}" if v6 else ""
+
+
+def health_checks(tp: dict, jio: dict) -> list:
+    checks = []
+
+    def add(level, title, detail="", fix=None):
+        checks.append({"level": level, "title": title, "detail": detail, "fix": fix})
+
+    tp_ok, jio_ok = "error" not in tp and tp, "error" not in jio and jio
+    if not tp_ok:
+        add("bad", "TP-Link Router not readable", tp.get("error", ""))
+    if not jio_ok:
+        add("bad", "Jio Gateway not readable", jio.get("error", ""))
+
+    if jio_ok:
+        w = jio["wan"]
+        if w["cgnat"]:
+            add("info", "IPv4 is behind CGNAT", f"Jio gives a shared private IPv4 ({w['ipv4']}); nothing can reach you over IPv4. Remote access uses IPv6.")
+        if w["ipv6"] and w["ipv6_state"].upper() == "CONNECTED":
+            add("ok", "Jio Gateway IPv6 connected", w["ipv6"][0])
+        else:
+            add("bad", "Jio Gateway IPv6 not connected", w["ipv6_state"])
+
+    if tp_ok:
+        w = tp["wan"]
+        if w["ipv6"]:
+            add("ok", "TP-Link Router has a public IPv6", w["ipv6"])
+        else:
+            add("bad", "TP-Link Router has no public IPv6", "Advanced > Network > IPv6 must be on (Dynamic IP).")
+        if w["prefix_delegation"] == "non_temp" and not tp["lan_ipv6"]["prefix"]:
+            add("ok", "Home devices stay IPv4-only", "Prefix delegation is off, so nothing on the LAN gets public IPv6.")
+        elif w["ipv6_enabled"]:
+            add("warn", "LAN devices may get IPv6", f"Prefix delegation: {w['prefix_delegation'] or 'unknown'}")
+
+        wg = tp["wireguard"]
+        if wg["enabled"]:
+            n = len(wg.get("connected") or [])
+            add("ok", "WireGuard server running",
+                f"UDP {wg['port']}, {len(wg['peers'])} device(s), {n} connected now, access: {wg['access']}")
+        else:
+            add("bad", "WireGuard server is off")
+
+        issued = store.load().get("issued_endpoint", "")
+        if issued and w["ipv6"] and w["ipv6"] not in issued.lower():
+            add("warn", "Router IPv6 changed since configs were issued",
+                f"Phones use {issued}; router is now [{w['ipv6']}]. Re-issue configs on the WireGuard tab.")
+
+        sd = tp.get("secure_dns") or {}
+        if sd.get("mode") in ("dot", "doh"):
+            add("ok", f"Secure DNS ({sd['mode'].upper()}{', strict' if sd.get('strict') else ''})",
+                ", ".join(sd.get("servers") or []))
+        else:
+            add("info", "Secure DNS is off", "DNS queries leave the router unencrypted.")
+
+        st = tp["storage"]
+        ftpex = next((x for x in st["services"] if x["protocol"] == "ftpex"), None)
+        if ftpex and ftpex["enabled"]:
+            add("warn", "FTP via Internet is on", "Plain FTP reachable from outside. Turn it off in USB > Sharing.")
+        for f in st["folders"]:
+            if f["guest_network"]:
+                add("warn", f"Share {f['volume']} visible to guest Wi-Fi", "Turn off guest network access for this folder.")
+            if f["authentication"] == "off" and st["auth"] != "on":
+                add("warn", f"Share {f['volume']} has no password")
+
+        vc = tp["vpn_client"]
+        if vc["enabled"]:
+            add("info", "VPN client is on", f"Selected devices go out through WireGuard to {vc['endpoint']}.")
+        tr = tp.get("traffic")
+        if tr is not None and not tr.get("enabled"):  # None = read failed, not "off"
+            add("info", "Traffic statistics are off", "Turn on Advanced > Traffic Statistics on the TP-Link Router to see usage.")
+
+    if tp_ok and jio_ok:
+        port = str(tp["wireguard"]["port"] or "51820")
+        svc_names = {s["name"] for s in jio["services"]
+                     if s["protocol"].upper() == "UDP" and _port_in(port, s["ports"])}
+        ok_rule = [r for r in jio["ipv6_rules"]
+                   if r["service"] in svc_names and r["direction"] == "Inbound" and r["action"].startswith("Allow")
+                   and r["status"] == "Enabled"
+                   and (r["destination"] == "ANY" or r["destination"].lower() == tp["wan"]["ipv6"])]
+        if ok_rule:
+            add("ok", "Jio Gateway lets WireGuard in", f"IPv6 inbound rule for UDP {port} ({ok_rule[0]['service']} -> {ok_rule[0]['destination']})")
+        else:
+            add("bad", "Jio Gateway blocks WireGuard", f"No enabled inbound IPv6 rule for UDP {port}.", fix="jio-wireguard-rule")
+    return checks
+
+
+def _fw(j: Jio) -> dict:
+    """Current rules + services, read in the same Jio session as a change (saves a ~10 s login)."""
+    return {"rules": j.rules(), "services": j.services()}
+
+
+def _addr(t: tuple) -> str:
+    kind, start, end = t
+    return {"0": "any", "1": start, "2": f"{start}-{end}"}.get(kind, "?")
+
+
+def _port_in(port: str, ports: str) -> bool:
+    for part in ports.replace(" ", "").split(","):
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if a.isdigit() and b.isdigit() and int(a) <= int(port) <= int(b):
+                return True
+        elif part == port:
+            return True
+    return False
+
+
+def _lan_subnet(lan_ip: str) -> str:
+    parts = (lan_ip or "192.168.0.1").split(".")
+    return ".".join(parts[:3] + ["0"]) + "/24"
+
+
+def _conf_payload(conf: str, endpoint: str, name: str, key: str = "") -> dict:
+    if endpoint:
+        conf = rewrite_endpoint(conf, endpoint)
+        store.set_value("issued_endpoint", endpoint)
+    if key:
+        # remember what each device was given, so the Remote Access check can tell when a phone's
+        # config is missing or out of date (router IPv6 changed, server key changed, wrong endpoint)
+        server_pub = (re.search(r"(?m)^PublicKey\s*=\s*(\S+)", conf) or [None, ""])[1]
+        issued = store.load().get("issued_configs", {})
+        issued[key] = {"name": name, "endpoint": endpoint, "server_pub": server_pub, "t": time.time()}
+        store.set_value("issued_configs", issued)
+    img = qrcode.make(conf, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    svg = re.sub(r"^<\?xml[^>]*\?>\s*", "", buf.getvalue().decode())
+    return {"conf": conf, "qr_svg": svg, "filename": f"{name}.conf", "endpoint": endpoint}
+
+
+def _router(body: dict) -> str:
+    router = (body or {}).get("router")
+    if router not in ROUTERS:
+        abort(400, "router must be tplink or jio")
+    return router
+
+
+def _invalidate() -> None:
+    with _cache_lock:
+        _cache.update(t=0.0, data=None)
