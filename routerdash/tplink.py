@@ -402,6 +402,8 @@ class TpLink:
                     "6rd": "6rd", "passthrough": "Pass-Through (Bridge)"}   # the router lists internal codes
         protos6 = {p["value"]: v6_names.get(p["value"], p["name"]) for p in (s("admin/network?form=wan_ipv6_protos") or [])}
         dot = s("admin/network?form=wan_dohdot") or {}
+        presets = {p: [x for x in ((s("admin/network?form=wan_dohdot", "get_list", dns_privacy=p) or {}).get("server_list") or [])
+                       if isinstance(x, str) and x] for p in ("dot", "doh")}
         mac = s("admin/network?form=mac_clone_advanced") or {}
         lan6 = s("admin/network?form=lan_ipv6") or {}
         v6addr = (dyn6.get("ip6addr") or "").split("/")
@@ -425,7 +427,7 @@ class TpLink:
                 "lan_assign": lan6.get("assign_type", ""),
             },
             "secure_dns": {"privacy": dot.get("dns_privacy", "none"), "mode": dot.get("dns_mode", "default"),
-                           "servers": [x for x in dot.get("server_list", []) if x]},
+                           "servers": [x for x in dot.get("server_list", []) if x], "presets": presets},
             "mac": {"type": mac.get("mac_clone_type", "default"), "default": mac.get("mac_default", ""),
                     "custom": mac.get("mac_custom", ""), "computer": mac.get("mac_computer", "")},
         }
@@ -496,24 +498,49 @@ class TpLink:
             time.sleep(1)
         return [r.get("status") if s else None for r, s in zip(res, servers)] if res else [None] * len(servers)
 
-    def set_secure_dns(self, privacy: str, mode: str, servers: list) -> None:
-        if not self.SECURE_DNS_SAVE:
-            raise TplinkError("Saving Secure DNS from RouterDash is turned off for now - change it on the TP-Link Router's own page.")
+    @staticmethod
+    def secure_dns_slots(privacy: str, mode: str, servers: list) -> tuple[list, list]:
+        """Check the input like the router's page: DoT = host name or IP; DoH = https:// URL (max 128 chars).
+        Returns (entered names, the 3 slots the router expects)."""
         if privacy not in ("dot", "doh", "none"):
             raise TplinkError("Secure DNS must be DoT, DoH or off")
         if mode not in ("default", "strict"):
             raise TplinkError("Mode must be default or strict")
         names = [x.strip() for x in servers if x and x.strip()][:3]
-        if privacy != "none" and not names:
+        if privacy == "none":
+            return names, names + [""] * (3 - len(names))
+        if not names:
             raise TplinkError("Enter at least one secure DNS server")
+        if len(set(n.lower() for n in names)) != len(names):
+            raise TplinkError("The same server is entered twice")
         for x in names:
-            if not re.fullmatch(r"[A-Za-z0-9.:/\[\]_-]{3,253}", x):
-                raise TplinkError(f"Not a server name or address: {x}")
+            if privacy == "doh":
+                if len(x) > 128 or not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?", x):
+                    raise TplinkError(f"DoH servers are https:// addresses, e.g. https://dns.example.com/dns-query - not: {x}")
+            else:
+                try:
+                    ipaddress.ip_address(x)
+                except ValueError:
+                    if not re.fullmatch(r"(?=.{3,253}$)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", x):
+                        raise TplinkError(f"DoT servers are a host name or IP address, e.g. dns.example.com - not: {x}") from None
+        return names, names + [""] * (3 - len(names))
+
+    def check_secure_dns(self, privacy: str, mode: str, servers: list) -> dict:
+        """Run the router's detect test for the entered servers (saves nothing)."""
+        names, slots = self.secure_dns_slots(privacy, mode, servers)
+        if privacy == "none":
+            return {"servers": slots, "status": [None, None, None], "ok": True}
+        status = self.detect_secure_dns(privacy, mode, slots)
+        return {"servers": slots, "status": status, "ok": all(ok is True for s, ok in zip(slots, status) if s)}
+
+    def set_secure_dns(self, privacy: str, mode: str, servers: list) -> None:
+        if not self.SECURE_DNS_SAVE:
+            raise TplinkError("Saving Secure DNS from RouterDash is turned off for now - change it on the TP-Link Router's own page.")
+        names, slots = self.secure_dns_slots(privacy, mode, servers)
         if privacy == "none":
             self.call("admin/network?form=wan_dohdot", "write", dns_privacy="none")
             return
-        slots = names + [""] * (3 - len(names))
-        status = self.detect_secure_dns(privacy, mode, slots)
+        status = self.detect_secure_dns(privacy, mode, slots)   # again, server-side: never save untested servers
         failed = [s for s, ok in zip(slots, status) if s and ok is not True]
         if failed:
             raise TplinkError("The TP-Link Router couldn't reach " + ", ".join(failed) + " - nothing was saved.")

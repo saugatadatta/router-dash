@@ -92,6 +92,7 @@ function formDialog({ title, body, ok = "Save", danger = false, onSubmit }) {
   const d = $("#formdlg"), f = $("#formdlg-form"), okBtn = $("#formdlg-ok"), err = $("#formdlg-err");
   $("#formdlg-title").textContent = title; $("#formdlg-body").innerHTML = body; err.hidden = true;
   okBtn.textContent = ok; okBtn.className = "btn " + (danger ? "danger solid" : "primary");
+  okBtn.disabled = false; f.oninput = null; f.onchange = null;   // reset what a previous dialog may have set
   fillIcons(d); d.showModal();
   $("input:not([type=hidden]), select", $("#formdlg-body"))?.focus();
   f.onsubmit = async (e) => {
@@ -478,6 +479,47 @@ function renderInternet(loading = false) {
       ...(mac.type === "custom" ? [["Custom", `<span class="mono">${esc(mac.custom)}</span>`]] : [])]), edit("internet-mac"));
   el.innerHTML = `<div class="toolbar"><span class="muted">Changes apply to the TP-Link Router's internet connection - it may reconnect for a few seconds.</span>${reload}</div>
     <div class="g2 mt${loading ? " stale" : ""}">${v4Card}${v6Card}${sdCard}${macCard}</div>`;
+}
+/* Secure DNS dialog: DoH needs https://host/dns-query (added for you), Save unlocks only after Detect passes. */
+const dohUrl = (x) => { x = x.trim(); if (!x) return x; if (/^https:\/\//i.test(x)) return x; x = x.replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, ""); return `https://${x}${x.includes("/") ? "" : "/dns-query"}`; };
+const dotHost = (x) => x.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+function secureDnsDialog(presets) {
+  const f = $("#formdlg-form"), ok = $("#formdlg-ok"), btn = $("#dot-detect"), msg = $("#dot-msg");
+  const inputs = [f.s0, f.s1, f.s2], marks = $$(".dot-st", f);
+  const setMsg = (text, tone = "") => { msg.textContent = text; msg.className = `small ${tone}`; };
+  const lock = () => {
+    const off = f.privacy.value === "none";
+    ok.disabled = !off; btn.disabled = off; marks.forEach((m) => (m.innerHTML = ""));
+    setMsg(off ? "Turning Secure DNS off needs no test." : "Run Detect - Save turns on when every server answers.", "muted");
+  };
+  const fillPresets = () => { $("#dot-presets").innerHTML = (presets[f.privacy.value] || []).map((p) => `<option value="${esc(p)}">`).join(""); };
+  let last = f.privacy.value;
+  f.onchange = (e) => {
+    if (e.target === f.privacy && f.privacy.value !== last) {   // convert the entries to the new protocol's form
+      const to = f.privacy.value; last = to;
+      inputs.forEach((i) => { if (i.value.trim()) i.value = to === "doh" ? dohUrl(i.value) : to === "dot" ? dotHost(i.value) : i.value; });
+      fillPresets();
+    }
+    if (e.target.name?.startsWith("s") && f.privacy.value === "doh" && e.target.value.trim()) e.target.value = dohUrl(e.target.value);
+    lock();
+  };
+  f.oninput = lock;
+  btn.onclick = async () => {
+    if (f.privacy.value === "doh") inputs.forEach((i) => { if (i.value.trim()) i.value = dohUrl(i.value); });
+    btn.disabled = true; ok.disabled = true; setMsg("Testing each server from the TP-Link Router…", "muted");
+    marks.forEach((m, i) => (m.innerHTML = inputs[i].value.trim() ? chip("neutral fixed-state", "…") : ""));
+    try {
+      const r = await api("/api/tplink/internet/secure-dns/detect", { privacy: f.privacy.value, mode: f.mode.value, servers: inputs.map((i) => i.value.trim()) });
+      const entered = inputs.map((i) => i.value.trim()).filter(Boolean);
+      r.status.forEach((s, i) => { if (marks[i]) marks[i].innerHTML = r.servers[i] ? chip(s === true ? "ok fixed-state" : "bad fixed-state", s === true ? "OK" : "fail") : ""; });
+      // the router packs the entered servers into its 3 slots in order; keep the boxes in the same order
+      inputs.forEach((inp, i) => { inp.value = r.servers[i] || ""; });
+      if (r.ok) { ok.disabled = false; setMsg(`All ${entered.length} server${entered.length === 1 ? "" : "s"} answered - you can save.`, "ok-text"); }
+      else setMsg("A server didn't answer - fix or remove it, then Detect again.", "bad-text");
+    } catch (e) { setMsg(e.message, "bad-text"); marks.forEach((m) => (m.innerHTML = "")); }
+    finally { btn.disabled = f.privacy.value === "none"; }
+  };
+  fillPresets(); lock();
 }
 const opts = (map, cur) => Object.entries(map).map(([v, l]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(l)}</option>`).join("");
 async function internetSave(path, payload) {
@@ -1151,12 +1193,15 @@ $("#content").addEventListener("click", async (e) => {
           <div class="two"><label>Primary IPv6 DNS <input name="dns1" value="${esc(m[0] || "")}" placeholder="2405:…"></label><label>Secondary IPv6 DNS <input name="dns2" value="${esc(m[1] || "")}" placeholder="optional"></label></div>
           <p class="hint">Keep <b>Non-temporary address</b> to leave home devices IPv4-only (prefix delegation gives them public IPv6). Remote access uses this IPv6 - the router reconnects IPv6 when you save.</p>`,
         onSubmit: (d) => internetSave("/api/tplink/internet/ipv6", { ip_mode: d.ip_mode, ip_config: d.ip_config, dns_mode: d.dns_mode, dns: [d.dns1.trim(), d.dns2.trim()] }) }); break; }
-    case "internet-dot": { const v = state.internet.secure_dns, sv = v.servers;
+    case "internet-dot": { const v = state.internet.secure_dns, sv = v.servers, pre = v.presets || {};
       formDialog({ title: "Secure DNS", ok: "Save",
         body: `<div class="two"><label>Protocol <select name="privacy">${opts(DOT_NAME, v.privacy)}</select></label><label>Mode <select name="mode">${opts({ strict: "Strict - never fall back", default: "Default - fall back to plain DNS" }, v.mode)}</select></label></div>
-          ${[0, 1, 2].map((i) => `<label>Server ${i + 1} <input name="s${i}" value="${esc(sv[i] || "")}" placeholder="${i ? "optional" : "e.g. dns.example.com"}"></label>`).join("")}
-          <p class="hint">Strict means DNS stops working if no secure server answers - check the names before saving.</p>`,
-        onSubmit: (d) => internetSave("/api/tplink/internet/secure-dns", { privacy: d.privacy, mode: d.mode, servers: [d.s0, d.s1, d.s2].map((x) => x.trim()) }) }); break; }
+          ${[0, 1, 2].map((i) => `<label>Server ${i + 1}<div class="dot-row"><input name="s${i}" value="${esc(sv[i] || "")}" list="dot-presets" autocomplete="off"><span class="dot-st" data-i="${i}"></span></div></label>`).join("")}
+          <datalist id="dot-presets"></datalist>
+          <div class="dot-detect"><button type="button" class="btn small" id="dot-detect">${ico("activity")}Detect</button><span class="small" id="dot-msg"></span></div>
+          <p class="hint">Strict means DNS stops working if no secure server answers - that is why Save only turns on after every server passes Detect.</p>`,
+        onSubmit: (d) => internetSave("/api/tplink/internet/secure-dns", { privacy: d.privacy, mode: d.mode, servers: [d.s0, d.s1, d.s2].map((x) => x.trim()) }) });
+      secureDnsDialog(pre); break; }
     case "internet-mac": { const v = state.internet.mac;
       formDialog({ title: "WAN MAC Address", ok: "Save",
         body: `<label>Use <select name="type">${opts(MAC_NAME, v.type)}</select></label>

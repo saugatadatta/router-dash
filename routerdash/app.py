@@ -420,6 +420,12 @@ def create_app(port: int) -> Flask:
             note(f"DNS {b.get('dns_mode')} {', '.join(x for x in (b.get('dns') or []) if x)} · {b.get('ip_mode')} · {b.get('ip_config')}")
             return _internet_after(t)
 
+    @app.post("/api/tplink/internet/secure-dns/detect")
+    def tp_internet_dot_detect():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            return jsonify(t.check_secure_dns(b.get("privacy", ""), b.get("mode", ""), b.get("servers") or []))
+
     @app.post("/api/tplink/internet/secure-dns")
     @logged("tplink", "Internet: Secure DNS")
     def tp_internet_dot():

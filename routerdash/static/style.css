@@ -326,6 +326,11 @@ strong { font-weight: 600; }
 #tooltip .tiprow span { display: inline-flex; align-items: center; gap: 6px; }
 #tooltip .tiprow.head { font-weight: 600; margin-bottom: 4px; }
 #tooltip .tipfoot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); }
+/* Secure DNS dialog: per-server detect status */
+.dot-row { display: grid; grid-template-columns: minmax(0, 1fr) 54px; gap: 8px; align-items: center; }
+.dot-st { display: flex; justify-content: flex-start; }
+.dot-detect { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+.ok-text { color: var(--ok); } .bad-text { color: var(--bad); }
 /* Jio Gateway clients */
 .jio-clients td { padding-top: 8px; padding-bottom: 8px; vertical-align: middle; }
 .jio-clients .devname { display: flex; align-items: center; gap: 6px; }
