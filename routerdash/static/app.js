@@ -758,6 +758,11 @@ function renderWg() {
       `<span class="rchip done live"><span class="dot"></span>live · every 5 s</span>`)}</div>
     <div class="g2 mt">
       ${card("gear", "Server", `${kv([["Tunnel address", sv.address, 1], ["Public key", sv.public_key, 1], ["Router IPv6", w.wan_ipv6 || "none", 1], ["Last issued endpoint", w.issued_endpoint || "—", 1]])}
+        <form class="form" data-form="wg-hostname"><label>Endpoint name (DDNS)
+          <div class="row nowrap"><input name="hostname" value="${esc(w.hostname || "")}" placeholder="empty = router's IPv6 literal" spellcheck="false">
+          <button class="btn" type="submit">${ico("check")}Save</button></div></label>
+          ${w.hostname_check ? `<p class="hint"><span class="chip ${w.hostname_check.level === "ok" ? "ok" : w.hostname_check.level === "bad" ? "bad" : "warn"}">${esc(w.hostname_check.title)}</span> ${esc(w.hostname_check.detail)}</p>`
+            : `<p class="hint">An AAAA-only name kept current by Home DDNS survives a Jio prefix change; phones then never need a new QR.</p>`}</form>
         <form class="form" data-form="wg-access"><label>Access for connected devices<select name="access">
           <option value="home"${sv.access === "home" ? " selected" : ""}>Home network only</option>
           <option value="internet"${sv.access === "internet" ? " selected" : ""}>Home network + internet</option></select></label>
@@ -766,7 +771,9 @@ function renderWg() {
           <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tab-s9"></label>
           <label>Route through tunnel<select name="mode"><option value="lan">Home network only (recommended)</option><option value="all">All traffic</option></select></label>
           <label>Endpoint <input name="endpoint" id="wg-endpoint" value="${esc(endpoint)}"></label>
-          <p class="hint">Keep the IPv6 literal: the WireGuard Android app prefers IPv4 when a hostname has both records, and your IPv4 is CGNAT.</p>
+          <p class="hint">${w.hostname
+            ? `Uses ${esc(w.hostname)}: AAAA only, so the WireGuard app connects over IPv6, and it follows the router when Jio changes the prefix.`
+            : "With no endpoint name set, keep the IPv6 literal: the WireGuard Android app prefers IPv4 when a hostname has both records, and your IPv4 is CGNAT."}</p>
           <div class="row"><button class="btn primary" type="submit">${ico("qr")}Create &amp; show QR</button></div></form>`)}
     </div>
     <div class="mt">${card("key", "Devices", table(["Name", "Tunnel address", "Routes", ""], sv.peers.map((p) => `<tr>${td(p.name)}${td(p.address, "mono")}${td(p.allowed, "mono")}
@@ -788,7 +795,12 @@ const drawRemote = () => { const el = $("#remote-check"); if (el) { el.innerHTML
 const REMOTE_STEPS = [
   { ids: ["jio-ipv6"], icon: "globe", label: "Internet", cap: (c) => c ? shortV6((c.detail || "").split("/")[0]) || "IPv6" : "" },
   { ids: ["jio-rule"], icon: "shield", label: "Gateway rule", cap: (c) => c?.level === "ok" ? "UDP open" : "blocked" },
-  { ids: ["tp-ipv6"], icon: "router", label: "Router IPv6", cap: (c) => { const p = (c?.detail || "").split(":"); return c?.level === "ok" && p.length > 3 ? "…:" + p.slice(-2).join(":") : "none"; } },
+  // the DDNS name (when set) belongs to this link: phones find the router's IPv6 through it
+  { ids: ["tp-ipv6", "ddns-name"], icon: "router", label: "Router IPv6", cap: (c, all) => {
+    const t = all.find((x) => x.id === "tp-ipv6"), n = all.find((x) => x.id === "ddns-name");
+    if (n && n.level !== "ok" && t?.level === "ok") return "name out of date";
+    const p = (t?.detail || "").split(":");
+    return t?.level === "ok" && p.length > 3 ? (n ? "name → " : "…:") + p.slice(-2).join(":") : "none"; } },
   { ids: ["wg-on", "wg-devices"], icon: "key", label: "WireGuard", cap: (c, all) => c?.level === "ok" ? (c.detail.match(/UDP \d+/) || ["running"])[0] : (all.find((x) => x.id === "wg-devices") ? "no devices" : "off") },
   { prefix: "dev-", icon: "qr", label: "Phone configs", cap: (c, all) => { const d = all.filter((x) => x.id.startsWith("dev-")); const ok = d.filter((x) => x.level === "ok").length; return d.length ? `${ok}/${d.length} up to date` : "none"; } },
   { ids: ["wg-sessions"], icon: "activity", label: "Connected", cap: (c) => c ? (c.title.match(/^\d+/) || ["0"])[0] + " now" : "" },
@@ -1266,6 +1278,12 @@ $("#content").addEventListener("submit", async (e) => {
       if (d.mode === "all" && !(await confirmBox("All-traffic device", "This switches the WireGuard server to 'Home network + internet' access. Continue?"))) return;
       busy(btn, async () => { showConf(await api("/api/wg/peers", d)); toast("Device created"); const keep = state.lastConf; await loadWg(); showConf(keep); }); break;
     case "wg-access": busy(btn, async () => { await api("/api/wg/server", { access: d.access }); toast("Saved"); await loadWg(); }); break;
+    case "wg-hostname": busy(btn, async () => {
+      const r = await api("/api/wg/hostname", { hostname: d.hostname });
+      toast(r.hostname ? `New QR codes use ${r.hostname}` : "New QR codes use the router's IPv6 literal");
+      const ep = $("#wg-endpoint"); if (ep) ep.value = "";        // let the new default fill the endpoint field
+      await loadWg(); loadRemote(true);
+    }); break;
     case "save": busy(btn, async () => { const r = await api("/api/settings", { router: f.dataset.router, ...d }); toast(r.test.ok ? "Saved - login works" : "Saved, but login failed: " + r.test.message, !r.test.ok); loadSettings(); loadSummary(true); }); break;
     case "password":
       if (d.new !== d.confirm) { toast("Passwords do not match", true); return; }

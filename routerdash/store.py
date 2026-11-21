@@ -22,6 +22,9 @@ DEFAULTS = {
     # Endpoint written into the last WireGuard peer configs this app issued. Used to warn
     # when the router's public IPv6 changes and phones need a new config.
     "issued_endpoint": "",
+    # DNS name used as the WireGuard endpoint instead of the IPv6 literal (AAAA only, kept current
+    # by the self-hosted DDNS). Empty = use the router's IPv6 literal.
+    "wg_hostname": "",
 }
 
 

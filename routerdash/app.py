@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import re
 import secrets
+import socket
 import threading
 import time
 from collections import deque
@@ -306,8 +307,23 @@ def create_app(port: int) -> Flask:
                   "access": cfg.get("access", ""), "address": cfg.get("address", ""), "public_key": cfg.get("public_key", ""),
                   **wg}
         tp = {"wan": {"ipv6": wan6}, "wireguard": server}
+        host = wg_hostname()
+        name = None
+        if host:
+            level, title, detail = name_check(host, wan6)
+            name = {"level": level, "title": title, "detail": detail}
         return jsonify(server=server, suggested_endpoint=suggested_endpoint(tp), wan_ipv6=wan6,
-                       issued_endpoint=store.load().get("issued_endpoint", ""))
+                       issued_endpoint=store.load().get("issued_endpoint", ""), hostname=host, hostname_check=name)
+
+    @app.post("/api/wg/hostname")
+    def wg_set_hostname():
+        host = ((request.get_json() or {}).get("hostname") or "").strip().lower().rstrip(".")
+        if host and not re.fullmatch(r"(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+            abort(400, "Enter a DNS name like gateway.example.com, or leave it empty for the IPv6 literal.")
+        store.set_value("wg_hostname", host)
+        activity.add("ok", "app", "WireGuard endpoint name", host or "cleared - using the router's IPv6 literal")
+        _remote["result"] = None      # the remote-access check depends on the endpoint: run it again
+        return jsonify(ok=True, hostname=host)
 
     @app.post("/api/wg/peers")
     @logged("tplink", "WireGuard: create device")
@@ -347,7 +363,7 @@ def create_app(port: int) -> Flask:
             port = (t.safe("admin/wireguard?form=config") or {}).get("listen_port", "51820")
         name = next((p["name"] for p in peers if p["key"] == key), "peer")
         wan6 = (v6.get("wan_ipv6_ip6addr") or "").split("/")[0].lower()
-        default = f"[{wan6}]:{port}" if wan6 and wan6 != "::" else ""
+        default = suggested_endpoint({"wan": {"ipv6": wan6 if wan6 != "::" else ""}, "wireguard": {"port": port}})
         endpoint = (body.get("endpoint") or "").strip() or default
         note(f"{name}, endpoint {endpoint}")
         return jsonify(**_conf_payload(conf, endpoint, name, key))
@@ -921,16 +937,27 @@ def remote_check() -> dict:
         add("wg-devices", "bad", "No WireGuard devices", "Create a device on this page and scan its QR code.")
     # 4. each device's config on the phone
     issued = store.load().get("issued_configs", {})
-    want_ep = f"[{wan6}]:{port}" if wan6 else ""
+    literal_ep = f"[{wan6}]:{port}" if wan6 else ""
+    host = wg_hostname()
+    name_ep = f"{host}:{port}" if host else ""
+    want_ep = name_ep or literal_ep
+    if host:                      # the DDNS name must point at the router, AAAA only
+        level, title, detail = name_check(host, wan6)
+        add("ddns-name", level, title, detail)
     for p in peers:
         i = issued.get(p["key"])
+        ep = (i or {}).get("endpoint", "").lower()
         if not i:
             add(f"dev-{p['key']}", "warn", f"{p['name']}: config never shown here",
                 "RouterDash has not issued this device's QR. A config exported by the TP-Link app/web page points at "
                 "all.ddnskey.com, which cannot work - scan the QR from here.", f"qr:{p['key']}", "Show QR")
-        elif want_ep and i.get("endpoint") and want_ep.lower() not in i["endpoint"].lower():
+        elif host and ep.startswith("[") and (not literal_ep or literal_ep.lower() in ep):
+            add(f"dev-{p['key']}", "warn", f"{p['name']}: uses the IPv6 literal",
+                f"Works today, but stops when Jio changes the prefix. Re-scan the QR to switch it to {host}.",
+                f"qr:{p['key']}", "Show new QR")
+        elif ep.startswith("[") and literal_ep and literal_ep.lower() not in ep:
             add(f"dev-{p['key']}", "bad", f"{p['name']}: router address changed",
-                f"Its phone was given {i['endpoint']}, but the TP-Link Router is now {want_ep}. Re-scan the QR.", f"qr:{p['key']}", "Show new QR")
+                f"Its phone was given {i['endpoint']}, but the TP-Link Router is now {literal_ep}. Re-scan the QR.", f"qr:{p['key']}", "Show new QR")
         elif i.get("server_pub") and cfg.get("public_key") and i["server_pub"] != cfg.get("public_key"):
             add(f"dev-{p['key']}", "bad", f"{p['name']}: server key changed",
                 "The WireGuard server has a new key since this QR was issued. Re-scan the QR.", f"qr:{p['key']}", "Show new QR")
@@ -1002,10 +1029,88 @@ def run_remote_check(auto_fix: bool = False) -> dict | None:
         _remote_lock.release()
 
 
+def wg_hostname() -> str:
+    return (store.load().get("wg_hostname") or "").strip().lower()
+
+
 def suggested_endpoint(tp: dict) -> str:
+    """The DDNS name when one is set (survives a Jio prefix change), else the router's IPv6 literal."""
     v6 = (tp.get("wan") or {}).get("ipv6")
     port = (tp.get("wireguard") or {}).get("port") or "51820"
+    host = wg_hostname()
+    if host:
+        return f"{host}:{port}"
     return f"[{v6}]:{port}" if v6 else ""
+
+
+def _dns_query(server: str, host: str, qtype: int, timeout: float = 3.0) -> list:
+    """Addresses of one record type from a plain DNS query (follows CNAMEs in the answer)."""
+    qid = secrets.randbelow(65536)
+    q = qid.to_bytes(2, "big") + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    for label in host.split("."):
+        q += bytes([len(label)]) + label.encode("ascii")
+    q += b"\x00" + qtype.to_bytes(2, "big") + b"\x00\x01"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(timeout)
+        s.sendto(q, (server, 53))
+        resp = s.recv(4096)
+    if resp[:2] != q[:2]:
+        raise OSError("DNS reply did not match the query")
+
+    def skip_name(i):
+        while True:
+            n = resp[i]
+            if n == 0:
+                return i + 1
+            if n & 0xC0 == 0xC0:
+                return i + 2
+            i += n + 1
+
+    qd, an = int.from_bytes(resp[4:6], "big"), int.from_bytes(resp[6:8], "big")
+    i = 12
+    for _ in range(qd):
+        i = skip_name(i) + 4
+    out = []
+    for _ in range(an):
+        i = skip_name(i)
+        rtype, rdlen = int.from_bytes(resp[i:i + 2], "big"), int.from_bytes(resp[i + 8:i + 10], "big")
+        rdata = resp[i + 10:i + 10 + rdlen]
+        i += 10 + rdlen
+        if rtype == qtype == 1 and rdlen == 4:
+            out.append(socket.inet_ntop(socket.AF_INET, rdata))
+        elif rtype == qtype == 28 and rdlen == 16:
+            out.append(socket.inet_ntop(socket.AF_INET6, rdata).lower())
+    return sorted(set(out))
+
+
+def resolve_name(host: str) -> dict:
+    """A and AAAA records of `host`, asked from the TP-Link Router's DNS (what the home devices use).
+    A direct query, because Windows hides AAAA answers when the PC itself has no IPv6."""
+    server = re.sub(r"^https?://", "", store.load()["tplink"]["host"]).split("/")[0].split(":")[0]
+    out = {"aaaa": [], "a": [], "error": ""}
+    for qtype, key in ((28, "aaaa"), (1, "a")):
+        try:
+            out[key] = _dns_query(server, host, qtype)
+        except (OSError, IndexError, UnicodeError) as e:
+            out["error"] = f"DNS query to {server} failed: {e}"
+    return out
+
+
+def name_check(host: str, wan6: str) -> tuple:
+    """(level, title, detail) for the WireGuard endpoint name."""
+    r = resolve_name(host)
+    if not r["aaaa"] and not r["a"]:
+        if r["error"]:
+            return "warn", "DDNS name could not be checked", r["error"]
+        return "bad", "DDNS name does not resolve", f"{host} has no address. Check the Home DDNS service and the Cloudflare record."
+    if wan6 and wan6 not in r["aaaa"]:
+        return ("bad", "DDNS name is out of date",
+                f"{host} → {', '.join(r['aaaa']) or 'no AAAA'}, but the router is {wan6}. The router's No-IP client "
+                "updates it hourly; Login and Save on its DDNS page forces an update.")
+    if r["a"]:
+        return ("warn", "DDNS name also has an IPv4 address",
+                f"{host} → A {', '.join(r['a'])}. The WireGuard Android app prefers IPv4, which is CGNAT here - keep the name AAAA-only.")
+    return "ok", "DDNS name points at the router", f"{host} → {wan6 or ', '.join(r['aaaa'])} (AAAA only)"
 
 
 # At a Glance groups each check under a topic, with a topic icon (first matching title prefix wins).
@@ -1013,7 +1118,7 @@ CHECK_TOPICS = [
     ("TP-Link Router not readable", "routers", "router"), ("Jio Gateway not readable", "routers", "fiber"),
     ("IPv4 is behind", "internet", "globe"), ("Jio Gateway IPv6", "internet", "fiber"),
     ("TP-Link Router has", "internet", "router"), ("Home devices", "internet", "home"), ("LAN devices", "internet", "home"),
-    ("WireGuard server", "remote", "key"), ("Router IPv6 changed", "remote", "qr"),
+    ("WireGuard server", "remote", "key"), ("Router IPv6 changed", "remote", "qr"), ("DDNS name", "remote", "globe"),
     ("Jio Gateway lets", "remote", "shield"), ("Jio Gateway blocks", "remote", "shield"),
     ("Secure DNS", "privacy", "lock"), ("VPN client", "privacy", "route"), ("Traffic statistics", "privacy", "chart"),
     ("FTP", "storage", "disk"), ("Share ", "storage", "disk"),
@@ -1062,7 +1167,11 @@ def health_checks(tp: dict, jio: dict) -> list:
             add("bad", "WireGuard server is off")
 
         issued = store.load().get("issued_endpoint", "")
-        if issued and w["ipv6"] and w["ipv6"] not in issued.lower():
+        host = wg_hostname()
+        if host:                  # phones use the DDNS name: it must follow the router's IPv6
+            level, title, detail = name_check(host, w["ipv6"])
+            add(level, title, detail)
+        if issued.startswith("[") and w["ipv6"] and w["ipv6"] not in issued.lower():
             add("warn", "Router IPv6 changed since configs were issued",
                 f"Phones use {issued}; router is now [{w['ipv6']}]. Re-issue configs on the WireGuard tab.")
 
