@@ -12,3 +12,4 @@ __pycache__/
 config.json
 activity.jsonl
 *.log
+tools/ddns-endpoint/portainer-stack.yml
