@@ -48,6 +48,7 @@ const TABS = [
   { id: "jio", label: "Jio Gateway", icon: "fiber", sub: "Main gateway · ISP fibre connection", group: "Monitor" },
   { id: "tplink", label: "TP-Link Router", icon: "router", sub: "Home router behind the Jio Gateway", group: "Monitor" },
   { id: "traffic", label: "Traffic", icon: "chart", sub: "Usage history from both routers", group: "Monitor" },
+  { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
   { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
   { id: "routing", label: "LAN Routing", icon: "route", sub: "TP-Link Router routing table and static routes", group: "Manage" },
   { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
@@ -167,7 +168,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => loadJioDetails(), vpn: () => loadVpn(), tplink: () => loadBlocked(),
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); }, vpn: () => loadVpn(), tplink: () => loadBlocked(),
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -428,11 +429,92 @@ function renderJio(j) {
   </div>
   <h2>Gateway details <span class="muted" id="jio-details-age"></span></h2>
   <div id="jio-details"></div>
-  <div class="mt">${card("users", `LAN clients (${j.lan_clients.length})`, table(["IPv4", "IPv6", "MAC"], j.lan_clients.map((c) => `<tr>${td(c.ipv4, "mono")}${td(c.ipv6 || "—", "mono")}${td(c.mac, "mono")}</tr>`)))}</div>`;
-  renderJioDetails();
+  <div class="mt" id="jio-clients"></div>`;
+  renderJioClients(); renderJioDetails();
 }
 
 /* Extra Jio pages (system, time, LAN/DHCP, security, Wi-Fi clients): loaded when the tab is opened, cached 5 min. */
+/* Internet Config: the TP-Link Router's WAN settings, edited the way its own Internet / IPv6 pages save them. */
+async function loadInternet() {
+  state.internetError = null; renderInternet(true);
+  try { state.internet = await api("/api/tplink/internet"); } catch (e) { state.internetError = e.message; }
+  renderInternet();
+}
+const DNS_MODE = { dynamic: "Automatic (from the Jio Gateway)", static: "Manual" };
+const V6_MODE = { prefix: "Prefix delegation - LAN devices get public IPv6", non_temp: "Non-temporary address - only the router gets IPv6" };
+const V6_CONFIG = { auto: "Auto", slaac: "SLAAC", dhcpv6: "DHCPv6", non_address: "None (prefix only)" };
+const DOT_NAME = { dot: "DNS over TLS (DoT)", doh: "DNS over HTTPS (DoH)", none: "Off" };
+const MAC_NAME = { default: "Router's own (default)", computer: "This computer's MAC", custom: "Custom" };
+// rows here are already escaped markup (values pass through esc() where they are built)
+const kvh = (rows) => `<dl class="kv">${rows.filter((r) => r && r[1]).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
+function renderInternet(loading = false) {
+  const el = $("#tab-internet"); if (!el) return;
+  const n = state.internet;
+  const reload = `<button class="btn small" data-act="internet-reload"${loading ? " disabled" : ""}>${ico("refresh")}${loading ? "Reading…" : "Reload"}</button>`;
+  if (!n) { el.innerHTML = state.internetError ? errCard(state.internetError) : `<div class="g2 stale">${["IPv4", "IPv6"].map((t) => card("globe", t, `<p class="muted">Reading from the TP-Link Router…</p>`)).join("")}</div>`; return; }
+  const v4 = n.ipv4, v6 = n.ipv6, sd = n.secure_dns, mac = n.mac;
+  const up = (s) => chip(s === "connected" ? "ok" : "warn", s || "unknown");
+  const dnsList = (a) => a.filter((x) => x && x !== "0.0.0.0" && x !== "::").map((x) => `<span class="mono">${esc(x)}</span>`).join("<br>") || "—";
+  const edit = (act, ok = true) => ok ? `<button class="btn small" data-act="${act}">${ico("edit")}Edit</button>` : "";
+  const v4Card = card("globe", "IPv4 · Internet", kvh([
+      ["Connection", `${esc(v4.type_name || v4.type)} ${up(v4.status)}`], ["Address", `<span class="mono">${esc(v4.ip)}</span> / ${esc(v4.netmask)}`],
+      ["Gateway", `<span class="mono">${esc(v4.gateway)}</span>`], ["DNS", `${esc(DNS_MODE[v4.dns_mode] || v4.dns_mode)}<br>${dnsList(v4.dns_mode === "static" ? v4.manual_dns : v4.dns)}`],
+      ["MTU", esc(v4.mtu)], ["Host name", esc(v4.hostname)]]) +
+      (v4.type !== "dhcp" ? `<p class="hint">Only Dynamic IP can be edited here - change the connection type on the router itself.</p>` : ""),
+    edit("internet-ipv4", v4.type === "dhcp"));
+  const v6Card = card("globe", "IPv6", kvh([
+      ["IPv6", v6.enabled ? `${esc(v6.type_name || v6.type)} ${up(v6.status)}` : chip("warn", "off")],
+      ["Address", v6.address ? `<span class="mono">${esc(v6.address)}</span>${v6.prefix_len ? ` /${esc(v6.prefix_len)}` : ""}` : "—"],
+      ["Address mode", esc(V6_MODE[v6.ip_mode] || v6.ip_mode)], ["Assignment", esc(V6_CONFIG[v6.ip_config] || v6.ip_config)],
+      ["DNS", `${esc(DNS_MODE[v6.dns_mode] || v6.dns_mode)}<br>${dnsList(v6.dns_mode === "static" ? v6.manual_dns : v6.dns)}`],
+      ["LAN", esc({ slaac: "SLAAC", dhcpv6: "DHCPv6", rdnss: "RDNSS", ndp: "NDP proxy" }[v6.lan_assign] || v6.lan_assign || "—")]]) +
+      `<p class="hint">Remote access (WireGuard) depends on this IPv6. Turning IPv6 off or changing its type is left to the router's own IPv6 page.</p>`,
+    edit("internet-ipv6", v6.enabled && v6.type === "dhcp6c"));
+  const sdCard = card("lock", "Secure DNS", kvh([["Mode", `${esc(DOT_NAME[sd.privacy] || sd.privacy)}${sd.privacy !== "none" ? ` ${chip(sd.mode === "strict" ? "ok" : "info", sd.mode)}` : ""}`],
+      ["Servers", sd.servers.map((x) => `<span class="mono">${esc(x)}</span>`).join("<br>") || "—"]]) +
+      `<p class="hint">Covers your devices' DNS. The router's own lookups (DDNS, NTP, firmware checks) use the IPv4 / IPv6 DNS above. Saving tests every server first (like the router's own page) and saves nothing unless all of them answer.</p>`, edit("internet-dot"));
+  const macCard = card("link", "WAN MAC Address", kvh([["In use", esc(MAC_NAME[mac.type] || mac.type)],
+      ["Router's own", `<span class="mono">${esc(mac.default)}</span>`], ["This computer", `<span class="mono">${esc(mac.computer || "—")}</span>`],
+      ...(mac.type === "custom" ? [["Custom", `<span class="mono">${esc(mac.custom)}</span>`]] : [])]), edit("internet-mac"));
+  el.innerHTML = `<div class="toolbar"><span class="muted">Changes apply to the TP-Link Router's internet connection - it may reconnect for a few seconds.</span>${reload}</div>
+    <div class="g2 mt${loading ? " stale" : ""}">${v4Card}${v6Card}${sdCard}${macCard}</div>`;
+}
+const opts = (map, cur) => Object.entries(map).map(([v, l]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(l)}</option>`).join("");
+async function internetSave(path, payload) {
+  const r = await api(path, payload); state.internet = r.internet; renderInternet(); return "Saved - the TP-Link Router applied it";
+}
+
+/* Jio Gateway clients: its DHCP and Wi-Fi tables matched by MAC, read fresh with their own Refresh. */
+async function loadJioClients() {
+  if (state.jioClientsLoading) return;
+  state.jioClientsLoading = true; renderJioClients();
+  try { state.jioClients = await api("/api/jio/clients"); state.jioClientsError = null; }
+  catch (e) { state.jioClientsError = e.message; }
+  finally { state.jioClientsLoading = false; renderJioClients(); }
+}
+function renderJioClients() {
+  const el = $("#jio-clients"); if (!el) return;
+  const r = state.jioClients, busy = state.jioClientsLoading;
+  const btn = `<div class="row">${r ? `<span class="muted small">read ${esc(timeAgo(r.t))}</span>` : ""}<button class="btn small" data-act="jio-clients-reload"${busy ? " disabled" : ""}>${ico("refresh")}${busy ? "Reading…" : "Refresh"}</button></div>`;
+  if (!r) { el.innerHTML = card("users", "Clients", state.jioClientsError ? `<p class="err">${esc(state.jioClientsError)}</p>` : `<div class="empty">Reading the Jio Gateway's client tables…</div>`, btn); return; }
+  const list = r.clients, wifi = list.filter((c) => c.link === "wifi").length;
+  const rows = list.map((c) => {
+    const who = c.name ? `<strong>${esc(c.name)}</strong>` : `<strong class="muted">Unnamed device</strong>`;
+    const hint = [c.private_mac ? "private MAC (phone / laptop)" : "", c.auto_name ? "this is the TP-Link Router" : ""].filter(Boolean).join(" · ");
+    const link = c.link === "wifi"
+      ? `<div class="dev"><span>${ico("wifi")} ${esc(c.ssid)}</span><span class="muted small">${esc([c.band, c.security].filter(Boolean).join(" · "))}</span></div>`
+      : `<div class="dev"><span>${ico("link")} Wired / DHCP lease</span><span class="muted small">no Wi-Fi association (wired, or left)</span></div>`;
+    return `<tr${c.connected_s != null && c.connected_s < 900 ? ' class="fresh"' : ""}>
+      <td><div class="devname"><div class="dev">${who}<span class="muted small"><span class="mono">${esc(c.mac)}</span>${hint ? ` · ${esc(hint)}` : ""}</span></div>
+        <button class="btn small ghost icon" data-act="jio-client-name" data-mac="${esc(c.mac)}" data-name="${esc(c.auto_name ? "" : c.name)}" title="Name this device" aria-label="Name ${esc(c.name || c.mac)}">${ico("edit")}</button></div></td>
+      <td>${link}</td><td class="mono nowrap">${esc(c.ipv4 || "—")}</td><td class="mono small">${esc(c.ipv6 ? shortV6(c.ipv6) : "—")}</td>
+      <td class="nowrap">${esc(c.connected || "—")}</td></tr>`;
+  }).join("");
+  el.innerHTML = card("users", `Clients (${list.length}) · ${wifi} on Jio Wi-Fi`, list.length
+    ? `<div class="tablewrap"><table class="jio-clients"><thead><tr><th>Device</th><th>Connection</th><th>IPv4</th><th>IPv6</th><th>Connected for</th></tr></thead><tbody>${rows}</tbody></table></div>
+       <p class="hint">The Jio Gateway doesn't publish device names - name a device here (kept by RouterDash, matched by MAC). Joined in the last 15 min is highlighted.</p>`
+    : `<div class="empty">No devices on the Jio Gateway</div>`, btn);
+}
 async function loadJioDetails(fresh = false) {
   if (state.jioDetailsLoading) return;
   if (!fresh && state.jioDetails && Date.now() / 1000 - state.jioDetails.cached_at < 300) { renderJioDetails(); return; }
@@ -484,8 +566,7 @@ function renderJioDetails() {
       ["Lease", d.lan.lease_hours ? `${d.lan.lease_hours} h` : ""], ["DHCP relay", d.lan.dhcp_relay], ["DHCP (IPv6)", d.lan.dhcp6], ["IPv6", d.lan.ipv6.filter((a) => !a.startsWith("fe80")).join(", "), 1]]))}
   </div>
   <div class="mt${state.jioDetailsLoading ? " stale" : ""}">${jioSecurityCard(sec)}</div>
-  <div class="mt">${card("wifi", `Jio Wi-Fi clients (${d.wifi_clients.length})`, table(["Access point", "MAC", "Security", "Connected for"],
-    d.wifi_clients.map((c) => `<tr>${td(c.ap)}${td(c.mac, "mono")}${td(c.security)}${td(c.connected)}</tr>`), "No devices on the Jio Wi-Fi"))}</div>`;
+`;
 }
 
 // ---- Traffic -----------------------------------------------------------------------------
@@ -1053,6 +1134,41 @@ $("#content").addEventListener("click", async (e) => {
         run(async () => { await api("/api/wg/server", { enable: !on }); toast(`WireGuard server ${on ? "off" : "on"}`); await loadWg(); });
       break; }
     case "jio-details-reload": run(() => loadJioDetails(true)); break;
+    case "jio-clients-reload": loadJioClients(); break;
+    case "internet-reload": loadInternet(); break;
+    case "internet-ipv4": { const v = state.internet.ipv4, m = v.manual_dns;
+      formDialog({ title: "IPv4 Internet Settings", ok: "Save",
+        body: `<label>DNS <select name="dns_mode">${opts(DNS_MODE, v.dns_mode)}</select></label>
+          <div class="two"><label>Primary DNS <input name="dns1" value="${esc(m[0] || "")}" placeholder="e.g. 192.168.29.1"></label><label>Secondary DNS <input name="dns2" value="${esc(m[1] || "")}" placeholder="optional"></label></div>
+          <div class="two"><label>MTU <input name="mtu" value="${esc(v.mtu)}" inputmode="numeric"></label><label>Host name <input name="hostname" value="${esc(v.hostname)}"></label></div>
+          <p class="hint">Automatic uses the DNS the Jio Gateway hands out${v.auto_dns.length ? ` (${esc(v.auto_dns.join(", "))})` : ""}. These are the servers the router itself uses; your devices use Secure DNS. Saving makes the router reconnect its internet for a few seconds.</p>`,
+        onSubmit: (d) => internetSave("/api/tplink/internet/ipv4", { dns_mode: d.dns_mode, dns: [d.dns1.trim(), d.dns2.trim()], mtu: d.mtu.trim(), hostname: d.hostname.trim() }) }); break; }
+    case "internet-ipv6": { const v = state.internet.ipv6, m = v.manual_dns;
+      formDialog({ title: "IPv6 Settings", ok: "Save",
+        body: `<label>Address mode <select name="ip_mode">${opts(V6_MODE, v.ip_mode)}</select></label>
+          <label>Assignment <select name="ip_config">${opts(V6_CONFIG, v.ip_config)}</select></label>
+          <label>DNS <select name="dns_mode">${opts(DNS_MODE, v.dns_mode)}</select></label>
+          <div class="two"><label>Primary IPv6 DNS <input name="dns1" value="${esc(m[0] || "")}" placeholder="2405:…"></label><label>Secondary IPv6 DNS <input name="dns2" value="${esc(m[1] || "")}" placeholder="optional"></label></div>
+          <p class="hint">Keep <b>Non-temporary address</b> to leave home devices IPv4-only (prefix delegation gives them public IPv6). Remote access uses this IPv6 - the router reconnects IPv6 when you save.</p>`,
+        onSubmit: (d) => internetSave("/api/tplink/internet/ipv6", { ip_mode: d.ip_mode, ip_config: d.ip_config, dns_mode: d.dns_mode, dns: [d.dns1.trim(), d.dns2.trim()] }) }); break; }
+    case "internet-dot": { const v = state.internet.secure_dns, sv = v.servers;
+      formDialog({ title: "Secure DNS", ok: "Save",
+        body: `<div class="two"><label>Protocol <select name="privacy">${opts(DOT_NAME, v.privacy)}</select></label><label>Mode <select name="mode">${opts({ strict: "Strict - never fall back", default: "Default - fall back to plain DNS" }, v.mode)}</select></label></div>
+          ${[0, 1, 2].map((i) => `<label>Server ${i + 1} <input name="s${i}" value="${esc(sv[i] || "")}" placeholder="${i ? "optional" : "e.g. dns.example.com"}"></label>`).join("")}
+          <p class="hint">Strict means DNS stops working if no secure server answers - check the names before saving.</p>`,
+        onSubmit: (d) => internetSave("/api/tplink/internet/secure-dns", { privacy: d.privacy, mode: d.mode, servers: [d.s0, d.s1, d.s2].map((x) => x.trim()) }) }); break; }
+    case "internet-mac": { const v = state.internet.mac;
+      formDialog({ title: "WAN MAC Address", ok: "Save",
+        body: `<label>Use <select name="type">${opts(MAC_NAME, v.type)}</select></label>
+          <label>Custom MAC <input name="custom" value="${esc(v.custom || "")}" placeholder="AA-BB-CC-11-22-33"></label>
+          <p class="hint">The Jio Gateway gives out the router's address by this MAC, so changing it can change the router's IPv4 / IPv6 and break remote access until configs are re-issued.</p>`,
+        onSubmit: (d) => internetSave("/api/tplink/internet/mac", { type: d.type, custom: d.custom.trim() }) }); break; }
+    case "jio-client-name": formDialog({ title: "Name Device", ok: "Save",
+      body: `<label>Name <input name="name" maxlength="40" value="${esc(b.dataset.name)}" placeholder="e.g. Living room TV"></label>
+        <p class="hint">${esc(b.dataset.mac)} · kept by RouterDash (the Jio Gateway has no device names). Leave empty to clear.</p>`,
+      onSubmit: async (d) => { await api("/api/jio/clients/name", { mac: b.dataset.mac, name: d.name });
+        const c = state.jioClients?.clients.find((x) => x.mac === b.dataset.mac); if (c) { c.name = d.name.trim(); c.auto_name = false; }
+        renderJioClients(); return d.name.trim() ? `Named ${d.name.trim()}` : "Name cleared"; } }); break;
     case "wg-kick": if (await confirmBox("Disconnect device", `Disconnect ${b.dataset.user} (${b.dataset.endpoint})? It can reconnect straight away; delete the device to block it.`, "Disconnect", true)) run(async () => { await api("/api/wg/connections/disconnect", { key: b.dataset.key, index: Number(b.dataset.index), user: b.dataset.user, endpoint: b.dataset.endpoint }); toast("Disconnected"); await loadWg(); }); break;
     case "wg-qr": run(async () => showConf(await api(`/api/wg/peers/${encodeURIComponent(b.dataset.key)}/config`, { endpoint: $("#wg-endpoint")?.value || "" }))); break;
     case "wg-del": {

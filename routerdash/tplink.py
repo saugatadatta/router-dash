@@ -65,15 +65,22 @@ def forget_session() -> None:
         drop_shared()
 
 
+class Repeat(list):
+    """A list sent the way the router's own web UI sends arrays: one key=value pair per item
+    (server_list=a&server_list=b&server_list=). A plain list is sent as one JSON value instead."""
+
+
 def _enc(fields: dict) -> str:
-    out = {}
+    out: list[tuple[str, str]] = []
     for k, v in fields.items():
-        if isinstance(v, (dict, list)):
-            out[k] = json.dumps(v)
+        if isinstance(v, Repeat):
+            out += [(k, x if isinstance(x, str) else json.dumps(x, separators=(",", ":"))) for x in v]
+        elif isinstance(v, (dict, list)):
+            out.append((k, json.dumps(v)))
         elif isinstance(v, bool):
-            out[k] = str(v).lower()
+            out.append((k, str(v).lower()))
         else:
-            out[k] = v
+            out.append((k, v))
     return urllib.parse.urlencode(out)
 
 
@@ -376,6 +383,156 @@ class TpLink:
             return self.traffic(period)
         except TplinkError:
             return None
+
+    # ---- Internet Config: WAN IPv4 / IPv6, Secure DNS, MAC address -------------------------------
+    # Saves follow the router's own web UI exactly (its Internet / Quick Setup pages): the dynamic-IP write
+    # sends back every field it read plus the manual DNS pair only when DNS is manual; Secure DNS writes
+    # dns_privacy / dns_mode / server_list (lists are JSON-encoded, as the UI does); MAC clone writes
+    # mac_clone_type (+ mac_custom).
+    def internet(self) -> dict:
+        s = self.safe
+        st4 = s("admin/network?form=wan_ipv4_status") or {}
+        st6 = s("admin/network?form=wan_ipv6_status") or {}
+        dyn4 = s("admin/network?form=wan_ipv4_dynamic") or {}
+        dyn6 = s("admin/network?form=wan_ipv6_dynamic") or {}
+        if not dyn4:
+            raise TplinkError("Could not read the TP-Link Router's internet settings - try again")
+        protos4 = {p["value"]: p["name"] for p in (s("admin/network?form=wan_ipv4_protos") or [])}
+        v6_names = {"dhcp6c": "Dynamic IP (DHCPv6)", "staticv6": "Static IP", "pppoev6": "PPPoE", "6to4": "6to4 Tunnel",
+                    "6rd": "6rd", "passthrough": "Pass-Through (Bridge)"}   # the router lists internal codes
+        protos6 = {p["value"]: v6_names.get(p["value"], p["name"]) for p in (s("admin/network?form=wan_ipv6_protos") or [])}
+        dot = s("admin/network?form=wan_dohdot") or {}
+        mac = s("admin/network?form=mac_clone_advanced") or {}
+        lan6 = s("admin/network?form=lan_ipv6") or {}
+        v6addr = (dyn6.get("ip6addr") or "").split("/")
+        return {
+            "ipv4": {
+                "type": st4.get("conntype") or dyn4.get("conntype", ""), "type_name": protos4.get(st4.get("conntype") or dyn4.get("conntype", ""), ""),
+                "types": protos4, "status": dyn4.get("conn_status", ""), "link": dyn4.get("link_status", ""),
+                "ip": dyn4.get("ipaddr", ""), "netmask": dyn4.get("netmask", ""), "gateway": dyn4.get("gateway", ""),
+                "dns_mode": dyn4.get("dns_mode", ""), "dns": [dyn4.get("pri_dns", ""), dyn4.get("snd_dns", "")],
+                "manual_dns": [dyn4.get("manual_pridns", ""), dyn4.get("manual_snddns", "")],
+                "auto_dns": [d for d in (dyn4.get("dyn_pridns"), dyn4.get("dyn_snddns")) if d and d != "0.0.0.0"],
+                "mtu": dyn4.get("mtu", ""), "hostname": dyn4.get("hostname", ""), "unicast": dyn4.get("unicast") == "on",
+            },
+            "ipv6": {
+                "enabled": st6.get("enable") == "on", "type": st6.get("conntype") or dyn6.get("conntype", ""),
+                "type_name": protos6.get(st6.get("conntype") or dyn6.get("conntype", ""), ""), "types": protos6,
+                "status": dyn6.get("conn_status", ""), "address": v6addr[0], "prefix_len": v6addr[1] if len(v6addr) > 1 else "",
+                "ip_config": dyn6.get("ip_config", ""), "ip_mode": dyn6.get("ip_mode", ""), "prefix": dyn6.get("prefix", ""),
+                "dns_mode": dyn6.get("dns_mode", ""), "dns": [dyn6.get("pri_dns", ""), dyn6.get("snd_dns", "")],
+                "manual_dns": [dyn6.get("static_pridns", ""), dyn6.get("static_snddns", "")],
+                "lan_assign": lan6.get("assign_type", ""),
+            },
+            "secure_dns": {"privacy": dot.get("dns_privacy", "none"), "mode": dot.get("dns_mode", "default"),
+                           "servers": [x for x in dot.get("server_list", []) if x]},
+            "mac": {"type": mac.get("mac_clone_type", "default"), "default": mac.get("mac_default", ""),
+                    "custom": mac.get("mac_custom", ""), "computer": mac.get("mac_computer", "")},
+        }
+
+    def set_ipv4_dynamic(self, dns_mode: str, dns: list, mtu: str, hostname: str) -> None:
+        cur = self.call("admin/network?form=wan_ipv4_dynamic")
+        if (cur.get("conntype") or "") != "dhcp":
+            raise TplinkError("The TP-Link Router isn't on Dynamic IP - change the connection type on the router itself.")
+        if dns_mode not in ("dynamic", "static"):
+            raise TplinkError("DNS must be automatic or manual")
+        if dns_mode == "static":
+            if not dns or not dns[0]:
+                raise TplinkError("Enter at least a primary DNS server")
+            for a in dns:
+                if a:
+                    _check_ipv4(a)
+        if not re.fullmatch(r"\d{3,4}", str(mtu)) or not 576 <= int(mtu) <= 1500:
+            raise TplinkError("MTU must be a number from 576 to 1500")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", hostname or ""):
+            raise TplinkError("Host name: letters, digits and - only (up to 63)")
+        body = {k: cur.get(k, "") for k in ("conn_status", "link_status", "ipaddr", "netmask", "gateway", "pri_dns",
+                                             "snd_dns", "dyn_pridns", "dyn_snddns", "unicast")}
+        body.update(conntype="dhcp", dns_mode=dns_mode, mtu=str(mtu), hostname=hostname)
+        if dns_mode != "dynamic":
+            body.update(manual_pridns=dns[0], manual_snddns=(dns[1] if len(dns) > 1 and dns[1] else dns[0]))
+        self.call("admin/network?form=wan_ipv4_dynamic", "write", **body)
+
+    def set_ipv6_dynamic(self, dns_mode: str, dns: list, ip_mode: str, ip_config: str) -> None:
+        cur = self.call("admin/network?form=wan_ipv6_dynamic")
+        if (cur.get("conntype") or "") != "dhcp6c":
+            raise TplinkError("The TP-Link Router's IPv6 isn't on Dynamic IP - change the IPv6 type on the router itself.")
+        if dns_mode not in ("dynamic", "static"):
+            raise TplinkError("IPv6 DNS must be automatic or manual")
+        if ip_mode not in ("prefix", "non_temp"):
+            raise TplinkError("Address mode must be prefix delegation or non-temporary address")
+        if ip_config not in ("auto", "slaac", "dhcpv6", "non_address"):
+            raise TplinkError("Address assignment must be auto, SLAAC, DHCPv6 or none")
+        if dns_mode == "static":
+            if not dns or not dns[0]:
+                raise TplinkError("Enter at least a primary IPv6 DNS server")
+            for a in dns:
+                if a:
+                    try:
+                        if ipaddress.ip_address(a).version != 6:
+                            raise ValueError
+                    except ValueError:
+                        raise TplinkError(f"Not an IPv6 address: {a}") from None
+        body = {"conntype": "dhcp6c", "ip6addr": cur.get("ip6addr", ""), "prefix": cur.get("prefix", ""),
+                "pri_dns": cur.get("pri_dns", ""), "snd_dns": cur.get("snd_dns", ""), "ip_config": ip_config,
+                "ip_mode": ip_mode, "dns_mode": dns_mode, "conn_status": cur.get("conn_status", "")}
+        if dns_mode == "static":
+            body.update(static_pridns=dns[0], static_snddns=dns[1] if len(dns) > 1 else "")
+        self.call("admin/network?form=wan_ipv6_dynamic", "write", **body)
+
+    # Secure DNS lessons (live, 21 Nov 2026): server_list must go as repeated keys (server_list=a&server_list=b&
+    # server_list=) - sent as one JSON list the router read it as empty and, in strict mode, cut DNS for the whole
+    # LAN. Its own page also runs "detect" (polled 1/s, up to 5x) and only saves when every server answers.
+    SECURE_DNS_SAVE = True    # supervised live save test passed 21 Nov 2026 (unchanged values, read back identical)
+
+    def detect_secure_dns(self, privacy: str, mode: str, servers: list) -> list:
+        """The router's reachability test for each server (saves nothing). Returns True / False / None per slot."""
+        res: list = []
+        for _ in range(5):
+            res = self.call("admin/network?form=wan_dohdot", "detect", dns_privacy=privacy, dns_mode=mode,
+                            server_list=Repeat(servers)) or []
+            if all("status" in r for r, s in zip(res, servers) if s):
+                break
+            time.sleep(1)
+        return [r.get("status") if s else None for r, s in zip(res, servers)] if res else [None] * len(servers)
+
+    def set_secure_dns(self, privacy: str, mode: str, servers: list) -> None:
+        if not self.SECURE_DNS_SAVE:
+            raise TplinkError("Saving Secure DNS from RouterDash is turned off for now - change it on the TP-Link Router's own page.")
+        if privacy not in ("dot", "doh", "none"):
+            raise TplinkError("Secure DNS must be DoT, DoH or off")
+        if mode not in ("default", "strict"):
+            raise TplinkError("Mode must be default or strict")
+        names = [x.strip() for x in servers if x and x.strip()][:3]
+        if privacy != "none" and not names:
+            raise TplinkError("Enter at least one secure DNS server")
+        for x in names:
+            if not re.fullmatch(r"[A-Za-z0-9.:/\[\]_-]{3,253}", x):
+                raise TplinkError(f"Not a server name or address: {x}")
+        if privacy == "none":
+            self.call("admin/network?form=wan_dohdot", "write", dns_privacy="none")
+            return
+        slots = names + [""] * (3 - len(names))
+        status = self.detect_secure_dns(privacy, mode, slots)
+        failed = [s for s, ok in zip(slots, status) if s and ok is not True]
+        if failed:
+            raise TplinkError("The TP-Link Router couldn't reach " + ", ".join(failed) + " - nothing was saved.")
+        self.call("admin/network?form=wan_dohdot", "write", dns_privacy=privacy, dns_mode=mode, server_list=Repeat(slots))
+        saved = self.call("admin/network?form=wan_dohdot")
+        if [x for x in saved.get("server_list", []) if x] != names or saved.get("dns_privacy") != privacy:
+            raise TplinkError("The TP-Link Router did not keep the servers you entered - check Secure DNS on its own page now"
+                              + (" (strict mode without servers blocks all DNS)." if mode == "strict" else "."))
+
+    def set_mac_clone(self, kind: str, custom: str = "") -> None:
+        if kind not in ("default", "computer", "custom"):
+            raise TplinkError("MAC address must be default, this computer's or custom")
+        body = {"mac_clone_type": kind}
+        if kind == "custom":
+            m = (custom or "").strip().upper().replace(":", "-")
+            if not re.fullmatch(r"[0-9A-F]{2}(-[0-9A-F]{2}){5}", m) or int(m[:2], 16) & 1:
+                raise TplinkError("Enter a unicast MAC address like AA-BB-CC-11-22-33")
+            body["mac_custom"] = m
+        self.call("admin/network?form=mac_clone_advanced", "write", **body)
 
     # ---- routing --------------------------------------------------------------------
     def routes(self) -> dict:
@@ -733,6 +890,14 @@ def _peer(p: dict, index: int) -> dict:
         "address": p.get("client_address", ""), "allowed": p.get("allowed_client", ""),
         "psk": bool(p.get("psk_enabled")),
     }
+
+
+def _check_ipv4(a: str) -> None:
+    try:
+        if ipaddress.ip_address(a).version != 4:
+            raise ValueError
+    except ValueError:
+        raise TplinkError(f"Not an IPv4 address: {a}") from None
 
 
 def _mac(m: str) -> str:

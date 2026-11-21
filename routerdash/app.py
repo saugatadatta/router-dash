@@ -392,6 +392,86 @@ def create_app(port: int) -> Flask:
         d = read_jio_details(fresh=request.args.get("fresh") == "1")
         return jsonify(d["data"] | {"cached_at": d["t"]})
 
+    # ---- TP-Link Router Internet Config ---------------------------------------------------------------
+    @app.get("/api/tplink/internet")
+    def tp_internet():
+        with tplink_client().session() as t:
+            return jsonify(t.internet())
+
+    def _internet_after(t):
+        _cache.update(t=0.0, data=None)    # the summary shows WAN / DNS too - read it fresh next time
+        return jsonify(ok=True, internet=t.internet())
+
+    @app.post("/api/tplink/internet/ipv4")
+    @logged("tplink", "Internet: IPv4 settings")
+    def tp_internet_ipv4():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            t.set_ipv4_dynamic(b.get("dns_mode", ""), b.get("dns") or [], str(b.get("mtu", "")), b.get("hostname", ""))
+            note(f"DNS {b.get('dns_mode')} {', '.join(x for x in (b.get('dns') or []) if x)} · MTU {b.get('mtu')} · {b.get('hostname')}")
+            return _internet_after(t)
+
+    @app.post("/api/tplink/internet/ipv6")
+    @logged("tplink", "Internet: IPv6 settings")
+    def tp_internet_ipv6():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            t.set_ipv6_dynamic(b.get("dns_mode", ""), b.get("dns") or [], b.get("ip_mode", ""), b.get("ip_config", ""))
+            note(f"DNS {b.get('dns_mode')} {', '.join(x for x in (b.get('dns') or []) if x)} · {b.get('ip_mode')} · {b.get('ip_config')}")
+            return _internet_after(t)
+
+    @app.post("/api/tplink/internet/secure-dns")
+    @logged("tplink", "Internet: Secure DNS")
+    def tp_internet_dot():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            t.set_secure_dns(b.get("privacy", ""), b.get("mode", ""), b.get("servers") or [])
+            note(f"{b.get('privacy')} {b.get('mode')} {', '.join(b.get('servers') or [])}")
+            return _internet_after(t)
+
+    @app.post("/api/tplink/internet/mac")
+    @logged("tplink", "Internet: WAN MAC address")
+    def tp_internet_mac():
+        b = request.get_json()
+        with tplink_client().session() as t:
+            t.set_mac_clone(b.get("type", ""), b.get("custom", ""))
+            note(f"{b.get('type')} {b.get('custom', '')}".strip())
+            return _internet_after(t)
+
+    # ---- Jio Gateway clients: read fresh on demand (2 pages, ~3-6 s warm), names kept by RouterDash ----
+    @app.get("/api/jio/clients")
+    def jio_clients():
+        cached = (_cache["data"] or {}).get("jio") or {}
+        ssids = [w["ssid"] for w in cached.get("wifi", [])] or None
+        with jio_client().session() as j:
+            rows = j.clients(ssids)
+        names = store.load().get("jio_names", {})
+        tp_mac = (((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("mac", "")
+        tp_mac = tp_mac.upper().replace("-", ":")
+        for c in rows:
+            c["name"] = names.get(c["mac"]) or ("TP-Link Router" if c["mac"] == tp_mac else "")
+            c["auto_name"] = c["mac"] == tp_mac and not names.get(c["mac"])
+        return jsonify(clients=rows, t=time.time())
+
+    @app.post("/api/jio/clients/name")
+    @logged("jio", "Clients: name a device")
+    def jio_client_name():
+        b = request.get_json()
+        mac = (b.get("mac") or "").strip().upper().replace("-", ":")
+        name = " ".join((b.get("name") or "").split())
+        if not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", mac):
+            raise ValueError("Not a MAC address")
+        if len(name) > 40:
+            raise ValueError("Names can be up to 40 characters")
+        names = store.load().get("jio_names", {})
+        if name:
+            names[mac] = name
+        else:
+            names.pop(mac, None)
+        store.set_value("jio_names", names)
+        note(f"{mac} -> {name or '(name cleared)'}")
+        return jsonify(ok=True)
+
     # ---- Jio firewall -------------------------------------------------------------------------
     @app.get("/api/jio/firewall")
     def jio_firewall():

@@ -185,6 +185,35 @@ class Jio:
             "stats": stats,
         }
 
+    # ---- clients: DHCP leases + Wi-Fi associations, matched by MAC -----------------------
+    def clients(self, ssids: list | None = None) -> list:
+        """The gateway publishes no device names. Its Wi-Fi table has MAC, AP and time connected (no IP); its DHCP
+        table has IPv4 / IPv6 / MAC. AP names ap1..ap6 are the SSIDs of wirelessStatus.html in order
+        (ap1-3 = 2.4 GHz, ap4-6 = 5 GHz on this model, confirmed by per-AP traffic)."""
+        leases = table_rows(self.page("lanDhcpLeasedClients.html"))
+        assoc = table_rows(self.page("wirelessClients.html"))
+        if ssids is None:
+            ssids = [r[0] for r in table_rows(self.page("wirelessStatus.html")) if r]
+        na = lambda v: "" if (v or "").strip() in ("", "Not Available") else v.strip()  # noqa: E731
+        out: dict[str, dict] = {}
+        for r in leases:
+            if len(r) >= 3:
+                mac = _norm_mac(r[2])
+                out[mac] = {"mac": mac, "ipv4": na(r[0]), "ipv6": na(r[1]), "link": "lease"}
+        for r in assoc:
+            if len(r) < 2:
+                continue
+            mac = _norm_mac(r[1])
+            n = int(r[0][2:]) if re.fullmatch(r"ap\d+", r[0] or "") else 0
+            c = out.setdefault(mac, {"mac": mac, "ipv4": "", "ipv6": ""})
+            c.update(link="wifi", ap=r[0], ssid=ssids[n - 1] if 0 < n <= len(ssids) else r[0],
+                     band=("2.4 GHz" if n <= 3 else "5 GHz") if len(ssids) == 6 and n else "",
+                     security=" ".join(x for x in (r[2] if len(r) > 2 else "", r[4] if len(r) > 4 else "") if x),
+                     connected=_short_duration(r[5]) if len(r) > 5 else "", connected_s=_seconds(r[5] if len(r) > 5 else ""))
+        for c in out.values():
+            c["private_mac"] = bool(int(c["mac"][1], 16) & 2)   # locally administered = randomised (phones, laptops)
+        return sorted(out.values(), key=lambda c: (c["link"] != "wifi", c.get("connected_s") or 0))
+
     # ---- statistics -------------------------------------------------------------
     def statistics(self) -> dict:
         """Port + Wi-Fi counters. Byte counters are 32-bit on this firmware and wrap at 4 GiB."""
@@ -494,6 +523,16 @@ def _check_ip(value: str, family: str) -> None:
         raise JioError(f"'{value}' is not a valid IP address") from e
     if (family == "ipv4") != (ip.version == 4):
         raise JioError(f"{value} is not an {family.upper()} address")
+
+
+def _norm_mac(m: str) -> str:
+    return (m or "").strip().upper().replace("-", ":")
+
+
+def _seconds(text: str) -> int:
+    """'0 days, 0 hours, 7 minutes, 56 seconds' -> 476."""
+    mult = {"day": 86400, "hour": 3600, "minute": 60, "second": 1}
+    return sum(int(n) * mult[u] for n, u in re.findall(r"(\d+)\s*(day|hour|minute|second)", text or ""))
 
 
 def _short_duration(text: str) -> str:

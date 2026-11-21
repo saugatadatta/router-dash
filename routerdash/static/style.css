@@ -326,6 +326,14 @@ strong { font-weight: 600; }
 #tooltip .tiprow span { display: inline-flex; align-items: center; gap: 6px; }
 #tooltip .tiprow.head { font-weight: 600; margin-bottom: 4px; }
 #tooltip .tipfoot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); }
+/* Jio Gateway clients */
+.jio-clients td { padding-top: 8px; padding-bottom: 8px; vertical-align: middle; }
+.jio-clients .devname { display: flex; align-items: center; gap: 6px; }
+.jio-clients .devname .btn { opacity: 0; color: var(--muted); }
+.jio-clients tr:hover .devname .btn, .jio-clients .devname .btn:focus-visible { opacity: 1; }
+@media (hover: none) { .jio-clients .devname .btn { opacity: 1; } }
+.jio-clients .dev .ico { width: 13px; height: 13px; color: var(--muted); }
+.jio-clients tr.fresh td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 /* Overview: At a Glance board */
 .glance { padding: 20px 22px; }
 .glance-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
