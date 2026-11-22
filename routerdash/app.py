@@ -408,6 +408,42 @@ def create_app(port: int) -> Flask:
         d = read_jio_details(fresh=request.args.get("fresh") == "1")
         return jsonify(d["data"] | {"cached_at": d["t"]})
 
+    # ---- Jio Gateway CPU / memory: always answers at once from the last reading; a reading takes ~9 s on
+    # the gateway, so it is refreshed in the background - only while a page keeps asking (the Jio tab is open).
+    @app.get("/api/jio/load")
+    def jio_load():
+        now = time.time()
+        if (not _jio_load["running"] and now - _jio_load["t"] >= JIO_LOAD_EVERY
+                and now - _jio_load["t_err"] >= JIO_LOAD_EVERY * 2):
+            _jio_load["running"] = True
+            threading.Thread(target=_refresh_jio_load, name="routerdash-jio-load", daemon=True).start()
+        return jsonify(data=_jio_load["data"], t=_jio_load["t"], history=list(_jio_load["history"]),
+                       running=_jio_load["running"], error=_jio_load["error"])
+
+    # ---- TP-Link Router Wi-Fi networks (access points) ------------------------------------------------
+    @app.get("/api/tplink/wifi")
+    def tp_wifi():
+        with tplink_client().session() as t:
+            nets = t.wifi_networks()
+        return jsonify(networks=nets, pc=pc_on_tplink())
+
+    @app.post("/api/tplink/wifi/<form>")
+    @logged("tplink", "Wi-Fi: switch a network")
+    def tp_wifi_set(form):
+        b = request.get_json() or {}
+        on = bool(b.get("enable"))
+        with tplink_client().session() as t:
+            cur = next((n for n in t.wifi_networks() if n["id"] == form), None)
+            if not cur:
+                abort(404, "That Wi-Fi network is not set up on the TP-Link Router.")
+            # a main network carries most devices (maybe this PC): switching it off must be confirmed on the page
+            if not on and cur["group"] == "main" and not b.get("confirm"):
+                abort(409, f"Switching off {cur['ssid']} disconnects every device on it - confirm first.")
+            n = t.set_wifi_enabled(form, on)
+            note(f"{n['ssid']} ({n['label']}) {'on' if on else 'off'}")
+        _cache.update(t=0.0, data=None)       # the summary lists the networks too
+        return jsonify(ok=True, network=n)
+
     # ---- TP-Link Router Internet Config ---------------------------------------------------------------
     @app.get("/api/tplink/internet")
     def tp_internet():
@@ -826,6 +862,34 @@ _details: dict = {"t": 0.0, "data": None}
 _details_lock = threading.Lock()
 DETAILS_TTL = 300
 
+# Jio Gateway CPU / memory (see /api/jio/load): last reading, a short history for the trend line, and errors.
+JIO_LOAD_EVERY = 15
+_jio_load: dict = {"t": 0.0, "data": None, "history": deque(maxlen=40), "running": False, "error": None, "t_err": 0.0}
+
+
+def _refresh_jio_load() -> None:
+    """One reading. The kept login is borrowed only for a moment; the ~9 s request runs without the lock,
+    so other Jio Gateway reads go on meanwhile. If the login has expired, check it once and retry."""
+    try:
+        for attempt in (1, 2):
+            with jio_client().session() as j:
+                if attempt == 2:
+                    j.page("lanStatus.html")          # logs in again if the kept session was dropped
+                cgi, cookies, headers = j.session_copy()
+            try:
+                data = jio_mod.read_utilization(cgi, cookies, headers)
+                break
+            except JioError:
+                if attempt == 2:
+                    raise
+        now = time.time()
+        _jio_load.update(t=now, data=data, error=None)
+        _jio_load["history"].append({"t": now, "cpu": data["cpu"], "mem": data["mem_used"]})
+    except Exception as e:   # never surfaces as a page error - the card just keeps the last reading
+        _jio_load.update(error=str(e)[:200], t_err=time.time())
+    finally:
+        _jio_load["running"] = False
+
 
 def read_jio_details(fresh: bool = False) -> dict:
     with _details_lock:
@@ -1027,6 +1091,21 @@ def run_remote_check(auto_fix: bool = False) -> dict | None:
     finally:
         _remote["running"] = False
         _remote_lock.release()
+
+
+def pc_on_tplink() -> dict:
+    """This PC's address towards the TP-Link Router and, from the last client list, how it is connected
+    (so the page can warn before switching off the network RouterDash itself uses)."""
+    host = re.sub(r"^https?://", "", store.load()["tplink"]["host"]).split("/")[0].split(":")[0]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((host, 80))          # UDP: no packet is sent, this only picks the local address
+            ip = s.getsockname()[0]
+    except OSError:
+        return {}
+    clients = (((_cache["data"] or {}).get("tplink") or {}).get("clients") or [])
+    c = next((c for c in clients if c.get("ip") == ip), {})
+    return {"ip": ip, "link": c.get("link", ""), "name": c.get("name", "")}
 
 
 def wg_hostname() -> str:

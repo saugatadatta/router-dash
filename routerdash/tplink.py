@@ -890,6 +890,62 @@ class TpLink:
         }
         self.call("admin/administration?form=account", "write", **body)
 
+    # ---- Wi-Fi networks (access points) ------------------------------------------------
+    def wifi_networks(self) -> list:
+        out = []
+        for form, label, group in WIFI_NETWORKS:
+            n = _wifi_network(form, label, group, self.safe(f"admin/wireless?form={form}"))
+            if n:
+                out.append(n)
+        return out
+
+    def set_wifi_enabled(self, form: str, on: bool) -> dict:
+        """Switch one network on or off. Writes only `enable` (what tplinkrouterc6u's set_wifi does for an
+        on/off switch), then reads the form back: the change counts only if the router reports it."""
+        if form not in WIFI_IDS:
+            raise TplinkError(f"Unknown Wi-Fi network: {form}")
+        before = self.call(f"admin/wireless?form={form}")
+        if not before or not before.get("ssid"):
+            raise TplinkError(f"{form} is not set up on this router")
+        self.call(f"admin/wireless?form={form}", "write", enable="on" if on else "off")
+        after = self.call(f"admin/wireless?form={form}")
+        if (after.get("enable") == "on") != on:
+            raise TplinkError(f"The router did not switch {before['ssid']} {'on' if on else 'off'}")
+        changed = [k for k in ("ssid", "encryption", "hidden", "psk_key", "hwmode", "htmode", "channel")
+                   if k in before and before.get(k) != after.get(k)]
+        if changed:   # an enable-only write must leave everything else as it was
+            raise TplinkError(f"Switching {before['ssid']} also changed: {', '.join(changed)} - check it on the router")
+        label, group = next((lb, g) for f, lb, g in WIFI_NETWORKS if f == form)
+        return _wifi_network(form, label, group, after)
+
+
+# Wi-Fi networks (access points) the router can switch on and off: admin/wireless?form=<id>, field "enable".
+# Read-only probe 22 Nov 2026 (BE400 1.5.4): mlo_host, wireless_2g/5g, guest_2g/5g and iot_2g/5g exist;
+# wireless_6g is empty on this dual-band model and is skipped.
+WIFI_NETWORKS = [
+    ("mlo_host", "MLO", "main"), ("wireless_2g", "2.4 GHz", "main"), ("wireless_5g", "5 GHz", "main"),
+    ("wireless_6g", "6 GHz", "main"), ("guest_2g", "Guest 2.4 GHz", "guest"), ("guest_5g", "Guest 5 GHz", "guest"),
+    ("iot_2g", "IoT 2.4 GHz", "iot"), ("iot_5g", "IoT 5 GHz", "iot"),
+]
+WIFI_IDS = {w[0] for w in WIFI_NETWORKS}
+
+
+def _wifi_network(form: str, label: str, group: str, d: dict) -> dict | None:
+    if not d or not d.get("ssid"):
+        return None
+    if form == "wireless_6g" and (d.get("macaddr") or "").startswith("00-00"):
+        return None
+    bands = d.get("selected_bands") or []
+    return {
+        "id": form, "label": label if form != "mlo_host" else
+        f"MLO ({' + '.join({'2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz'}.get(b, b) for b in bands) or 'multi-link'})",
+        "group": group, "ssid": d["ssid"], "enabled": d.get("enable") == "on", "hidden": d.get("hidden") == "on",
+        "security": d.get("encryption", ""), "channel": d.get("current_channel") or "", "width": d.get("htmode", ""),
+        "mode": d.get("hwmode", ""), "mac": d.get("macaddr", ""),
+        # disabled_by: set when something else (schedule, LED/Wi-Fi button) holds it off
+        "held_off": str(d.get("disabled_by") or "0") not in ("0", ""), "radio_off": d.get("disabled_all") == "on",
+    }
+
 
 def _wifi(st: dict) -> list:
     """Main + guest SSIDs from status?form=all (no keys)."""

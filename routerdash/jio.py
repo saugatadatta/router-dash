@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import json
 import re
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from html.parser import HTMLParser
 
@@ -84,11 +86,12 @@ class Jio:
                 self.s.headers.update({"User-Agent": UA})
                 self._login()
                 _SHARED.update(s=self.s, key=key, last=time.time())
+            self._cache = {}
             try:
                 yield self
             finally:
                 _SHARED["last"] = time.time()
-                self.s = None
+                self.s, self._cache = None, {}
 
     def _relogin(self) -> None:
         self.s.cookies.clear()
@@ -120,7 +123,39 @@ class Jio:
             msg = _first(re.findall(r'class="loginError"[^>]*>([^<]+)', r.text)) or "check username/password"
             raise JioError(f"Jio login failed: {msg.strip()}")
 
-    def page(self, name: str) -> str:
+    # The gateway answers several requests at once: reading 4 pages in parallel took 13 s instead of 33 s for
+    # the 19 pages RouterDash uses (8 at a time was slower again). Each worker gets its own copy of the session
+    # cookies; a page that fails there is simply read again by page(), which knows how to log in again.
+    PARALLEL = 4
+
+    def prefetch(self, names) -> None:
+        """Read these pages in parallel; page() then returns them without another request."""
+        cache = self.__dict__.setdefault("_cache", {})
+        todo = [n for n in dict.fromkeys(names) if n not in cache]
+        if len(todo) < 2:
+            return
+        cookies, headers = self.s.cookies.copy(), dict(self.s.headers)
+
+        def get(name):
+            with requests.Session() as s:
+                s.headers.update(headers)
+                s.cookies.update(cookies)
+                try:
+                    r = s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
+                except requests.RequestException:
+                    return name, None
+                return name, (None if "401 Unauthorized" in r.text else r.text)
+
+        with ThreadPoolExecutor(self.PARALLEL) as ex:
+            for name, text in ex.map(get, todo):
+                if text is not None:
+                    cache[name] = text
+
+    def page(self, name: str, fresh: bool = False) -> str:
+        """fresh=True for reads that come right before a change: their form token must be the newest one."""
+        cached = self.__dict__.get("_cache", {}).pop(name, None)
+        if cached is not None and not fresh:
+            return cached
         r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
         if "401 Unauthorized" in r.text and getattr(self, "_reused", False):
             self._relogin()  # kept session expired / was taken over - log in again once and retry
@@ -130,6 +165,7 @@ class Jio:
         return r.text
 
     def post(self, data: dict, referer_page: str, ajax: bool = False) -> str:
+        self.__dict__.get("_cache", {}).clear()       # a change makes prefetched pages stale
         headers = {"Referer": f"{self.cgi}?page={referer_page}"}
         if ajax:
             headers["X-Requested-With"] = "XMLHttpRequest"
@@ -140,6 +176,9 @@ class Jio:
 
     # ---- dashboard data -------------------------------------------------------
     def summary(self) -> dict:
+        self.prefetch(["wanStatus.html", "lanDhcpLeasedClients.html", "wirelessStatus.html",
+                       self.RULE_PAGES["ipv4"]["page"], self.RULE_PAGES["ipv6"]["page"], "customServices.html",
+                       "lanIPv6Config.html", "maptConfiguration.html", "deviceStatistics.html"])
         wan_html = self.page("wanStatus.html")
         wan = label_values(wan_html)
         # Firmware / serial are in every page header; the dashboard page itself takes ~8 s to render.
@@ -190,6 +229,7 @@ class Jio:
         """The gateway publishes no device names. Its Wi-Fi table has MAC, AP and time connected (no IP); its DHCP
         table has IPv4 / IPv6 / MAC. AP names ap1..ap6 are the SSIDs of wirelessStatus.html in order
         (ap1-3 = 2.4 GHz, ap4-6 = 5 GHz on this model, confirmed by per-AP traffic)."""
+        self.prefetch(["lanDhcpLeasedClients.html", "wirelessClients.html"] + ([] if ssids is not None else ["wirelessStatus.html"]))
         leases = table_rows(self.page("lanDhcpLeasedClients.html"))
         assoc = table_rows(self.page("wirelessClients.html"))
         if ssids is None:
@@ -239,6 +279,8 @@ class Jio:
 
     # ---- extra details (Jio tab only; ~10 s once logged in) -----------------------------
     def details(self) -> dict:
+        self.prefetch(["deviceStatus.html", "wirelessClients.html", "dmzHost.html", "dmzV6Host.html", "upnpConfig.html",
+                       "dateAndTime.html", "lanStatus.html", "lanIPv4Config.html", "specificAttacks.html", "wifiOnOff.html"])
         dev = label_values(self.page("deviceStatus.html"))
         wifi_clients = table_rows(self.page("wirelessClients.html"))
         dmz4 = form_values(self.page("dmzHost.html"))
@@ -287,6 +329,7 @@ class Jio:
     }
 
     def rules(self) -> dict:
+        self.prefetch([cfg["page"] for cfg in self.RULE_PAGES.values()] + ["customServices.html"])
         out = {}
         for fam, cfg in self.RULE_PAGES.items():
             rows = table_rows(self.page(cfg["page"]), with_ids=True)
@@ -324,11 +367,11 @@ class Jio:
             raise JioError("Action must be ACCEPT or DROP")
         if rule_id is None:
             n = "-1"
-            self.page(cfg["page"])
+            self.page(cfg["page"], fresh=True)
             dialog = self.post({cfg["add"] + ".-1": "add", "thispage": cfg["page"], "id": "-1"}, cfg["page"], ajax=True)
         else:
             n = _row_num(rule_id, cfg["prefix"])
-            self.page(cfg["page"])
+            self.page(cfg["page"], fresh=True)
             dialog = self.post({f"{cfg['edit']}.{n}": "edit", "thispage": cfg["page"], "configRowId": n}, cfg["page"], ajax=True)
         allowed = _select_options(dialog, "ServiceName")
         if service not in allowed:
@@ -373,7 +416,7 @@ class Jio:
 
     def _row_action(self, page_name: str, fields: dict) -> None:
         """Mimics the UI's deleteRows()/changeRowStauts(): row id + button name + the page's form token."""
-        page = self.page(page_name)
+        page = self.page(page_name, fresh=True)
         m = re.search(r'id="tf1_form_hid_token"\s+value="([a-z]+)"', page)
         if not m:
             raise JioError(f"Could not find the form token on {page_name}")
@@ -421,7 +464,7 @@ class Jio:
         problem = jio_password_problem(new)
         if problem:
             raise JioError(problem)
-        page = self.page("changePassword.html")
+        page = self.page("changePassword.html", fresh=True)
         m = re.search(r'name="token"\s+value="([a-z]+)"\s+id="tf1_token_changePassword"', page)
         if not m:
             raise JioError("Could not find the change-password form token")
@@ -431,6 +474,36 @@ class Jio:
             "adminNewPassword": "", "adminCnfPassword": "", "guestNewPassword": "", "guestCnfPassword": "",
             "pwdExp": new, "pwdExpCnfm": new, "token": m.group(1),
         }, "changePassword.html", ajax=True)
+
+    # ---- CPU / memory -----------------------------------------------------------------
+    def session_copy(self) -> tuple:
+        """What a side request needs to use this login without holding the session lock."""
+        return self.cgi, self.s.cookies.copy(), dict(self.s.headers)
+
+
+def read_utilization(cgi: str, cookies, headers: dict) -> dict:
+    """CPU and memory use, from the request the gateway's own dashboard sends for its Refresh button
+    (POST dashboard.html&getmemory=getmemory -> {"User":2,"Kernel":9,"IdleTime":89,"IOs":0,"Free":36.1,"Occupied":63.9}).
+    Read-only. The gateway measures before it answers, so this takes ~8-10 s; other pages load meanwhile."""
+    with requests.Session() as s:
+        s.headers.update(headers)
+        s.cookies.update(cookies)
+        try:
+            r = s.post(cgi, params={"page": "dashboard.html", "getmemory": "getmemory"}, data={"temp": "temp"},
+                       headers={"Referer": cgi + "?page=dashboard.html", "X-Requested-With": "XMLHttpRequest"}, timeout=30)
+        except requests.RequestException as e:
+            raise JioError(f"Jio Gateway not reachable: {e}") from e
+    m = re.search(r"\{[^{}]*\}", r.text)
+    if not m or "users.username" in r.text:
+        raise JioError("Jio session expired while reading CPU / memory")
+    try:
+        d = json.loads(m.group(0))
+        user, kernel, idle, io = (float(d[k]) for k in ("User", "Kernel", "IdleTime", "IOs"))
+        free, used = float(d["Free"]), float(d["Occupied"])
+    except (ValueError, KeyError, TypeError) as e:
+        raise JioError(f"Unexpected CPU / memory reply: {m.group(0)[:80]}") from e
+    return {"cpu": round(100 - idle, 1), "user": user, "kernel": kernel, "io": io, "idle": idle,
+            "mem_used": used, "mem_free": free}
 
 
 def jio_password_problem(pw: str) -> str:

@@ -169,7 +169,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); }, vpn: () => loadVpn(), tplink: () => loadBlocked(),
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); },
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -232,6 +232,40 @@ function storageNumbers(st) {
   const free = Number(st.available || 0);
   return { cap, free, used: cap && free ? cap - free : null };
 }
+/* CPU / Memory on the Overview: both routers in one tile, each with its own bar; the trend line carries both
+   (TP-Link series 1, Jio series 2 - the swatches next to the names are the legend). TP-Link updates every 5 s,
+   the Jio Gateway every 15 s (its own reading takes ~9 s; see pollJioLoad). */
+const loadTone = (v) => (v > 90 ? " bad" : v > 75 ? " warn" : "");
+function dualLoadTile(k, tp) {
+  const L = state.jioLoad?.data, jv = L ? (k === "cpu" ? L.cpu : L.mem_used) : null;
+  const half = (cls, name, v, id) => `<div class="lpair ${cls}" id="${id}"><span class="lname"><i class="sw ${cls}"></i>${name}</span>
+    <span class="lval">${tileValue(v == null ? "—" : Math.round(v), "%")}</span><div class="meter${loadTone(v)}"><i style="width:${v || 0}%"></i></div></div>`;
+  return tile({ icon: k === "cpu" ? "cpu" : "disk", label: k === "cpu" ? "CPU" : "Memory", id: `live-${k}-tile`, cls: "dual",
+    valueHtml: `<div class="lduo">${half("s1", "TP-Link", tp[k], `live-${k}-tp`)}${half("s2", "Jio Gateway", jv, `live-${k}-jio`)}</div>`,
+    meta: "TP-Link every 5 s · Jio Gateway every 15 s", extra: `<div class="spark nolegend" id="spark-${k}"></div>` });
+}
+function setLoadHalf(id, v) {
+  const el = document.getElementById(id); if (!el) return;
+  $(".lval", el).innerHTML = tileValue(v == null ? "—" : Math.round(v), "%");
+  const m = $(".meter > i", el); if (m) { m.style.width = `${v || 0}%`; m.parentElement.className = "meter" + loadTone(v); }
+}
+// TP-Link samples (every 5 s) with the Jio reading that was current at each moment
+function mergedLoad(k) {
+  const h = state.jioLoad?.history || [], key = k === "cpu" ? "cpu" : "mem";
+  if (!h.length) return null;
+  let j = 0;
+  return live.samples.map((s) => {
+    while (j + 1 < h.length && h[j + 1].t <= s.t) j++;
+    return { ...s, ["j" + key]: h[j][key] };
+  });
+}
+function drawLoadSparks() {
+  for (const k of ["cpu", "mem"]) {
+    const el = $(`#spark-${k}`); if (!el) continue;
+    const m = mergedLoad(k);
+    sparkline(el, m || live.samples, m ? k + "2" : k);
+  }
+}
 function renderOverview(s) {
   const tp = s.tplink || {}, jio = s.jio || {}; const tpOk = !tp.error, jioOk = !jio.error;
   const wg = tp.wireguard || {}, tr = tp.traffic || {}, sd = tp.secure_dns || {};
@@ -248,16 +282,13 @@ function renderOverview(s) {
       meta: tpOk ? `TP-Link Router · WAN up ${esc(fmtUptime(tp.wan.uptime_s))} · LAN stays IPv4` : "" }),
     tile({ icon: "users", label: "Clients", value: tpOk ? tp.clients.length : "—", unit: "on Home Network", id: "live-clients",
       extra: tpOk ? bandBar(tp.clients.filter((c) => /5G/i.test(c.link)).length, tp.clients.filter((c) => /2\.4/i.test(c.link)).length, tp.clients.length) : "",
-      meta: tpOk ? `${jioOk ? jio.lan_clients.length : "?"} more on the Jio Gateway LAN` : "" }),
+      meta: tpOk ? `${jioOk ? jio.lan_clients.length : "?"} more on the Jio Gateway (Wi-Fi + wired)` : "" }),
     tile({ icon: "key", label: "WireGuard", value: wg.enabled ? `${(wg.connected || []).length} online` : "Off", tone: wg.enabled ? "ok" : "bad", id: "live-wg",
       extra: wg.enabled ? `<div class="peer-list">${(wg.peers || []).map((p) => { const on = (wg.connected || []).some((c) => c.user === p.name);
         return `<span class="peer ${on ? "on" : ""}"><i></i>${esc(p.name)}</span>`; }).join("") || `<span class="muted small">No devices yet</span>`}</div>` : "",
       meta: wg.enabled ? `UDP ${esc(wg.port)} · ${wg.access === "home" ? "home network only" : "home + internet"}` : "" }),
     // row 2 - live: TP-Link Router health and throughput, today's traffic
-    tile({ icon: "cpu", label: "CPU · TP-Link Router", value: tp.cpu ?? "—", unit: "%", id: "live-cpu-tile", meter: tp.cpu ?? 0,
-      meta: "Updates every 5 s", extra: `<div class="spark" id="spark-cpu"></div>` }),
-    tile({ icon: "disk", label: "Memory · TP-Link Router", value: tp.mem ?? "—", unit: "%", id: "live-mem-tile", meter: tp.mem ?? 0,
-      meta: "Updates every 5 s", extra: `<div class="spark" id="spark-mem"></div>` }),
+    dualLoadTile("cpu", tp), dualLoadTile("mem", tp),
     tile({ icon: "activity", label: "Live Throughput", value: tpOk ? fmtMbps(tp.speed.down_bps) : "—", unit: "Mbps ↓", id: "live-tput",
       meta: tpOk ? `${fmtMbps(tp.speed.up_bps)} Mbps ↑ upload right now` : "", extra: `<div class="spark" id="spark"></div>` }),
     tile({ icon: "chart", label: "Traffic Today", value: today.v, unit: today.u, tone: "violet", id: "live-traffic",
@@ -354,7 +385,7 @@ function networkFlow(tp, jio) {
       ${link("Fibre", jioOk ? `GPON ${jio.wan.gpon}` : "", jioOk ? jio.wan.gpon === "O5" : undefined)}
       ${node({ icon: "fiber", title: "Jio Gateway", sub: `${jioOk ? jio.model : "JCO4032"} · main gateway`, ok: jioOk ? true : false, rows: jioOk ? [
         row("WAN IPv6", `<span class="mono" title="${esc(jio.wan.ipv6[0] || "")}">${esc(shortV6((jio.wan.ipv6[0] || "").split("/")[0]))}</span>`),
-        row("LAN", `<span class="mono">192.168.29.1</span> · ${jio.lan_clients.length} device(s)`),
+        row("Clients", `<span class="mono">192.168.29.1</span> · ${jio.lan_clients.length} device(s), Wi-Fi + wired`),
         row("Firewall", `${jio.ipv6_rules.length} IPv6 · ${jio.ipv4_rules.length} IPv4 rules`),
       ] : [row("Status", esc(jio?.error || "not read"))] })}
       ${link("Ethernet", "192.168.29.0/24", tpOk && jioOk ? true : undefined)}
@@ -374,6 +405,72 @@ function networkFlow(tp, jio) {
 }
 
 // ---- TP-Link ----------------------------------------------------------------------------
+/* Wi-Fi networks (access points). Drawn at once from the summary (names and on/off only); the full list with
+   switches comes from /api/tplink/wifi when the tab opens. Switching off a main network asks first, and warns
+   harder when this PC is connected through that band. */
+const WIFI_SEC = { psk_sae: "WPA2/WPA3", sae: "WPA3", psk: "WPA2", none: "open" };
+function pcOnNetwork(n, pc) {
+  const link = (pc?.link || "").toLowerCase();
+  if (!link || link === "wired" || n.group !== "main") return false;
+  if (n.id === "mlo_host") return link.includes("mlo");
+  return n.id.endsWith("_2g") ? link.includes("2.4") : link.includes("5") && !link.includes("2.4") && !link.includes("mlo");
+}
+// full-width card, one column per kind of network (main / guest / IoT), so it stays about three rows tall
+const WIFI_GROUPS = [["main", "Main", "switching off asks first"], ["guest", "Guest", "visitors, no LAN access"], ["iot", "IoT", "smart-home devices"]];
+const wifiGroupOf = (band) => (/^guest/i.test(band) ? "guest" : /^iot/i.test(band) ? "iot" : "main");
+function tpWifiCard(tp) {
+  const w = state.tpWifi, busy = state.tpWifiBusy;
+  const reload = `<button class="btn small ghost icon" data-act="tp-wifi-reload" title="Read again"${busy ? " disabled" : ""}>${ico("refresh")}</button>`;
+  // before the full list arrives: names and on/off from the summary, no switches yet
+  const nets = w ? w.networks : (tp?.wifi || []).map((x) => ({ id: "", group: wifiGroupOf(x.band), ssid: x.ssid, label: x.band, enabled: x.enabled }));
+  const row = (n) => {
+    const mine = w && pcOnNetwork(n, w.pc);
+    const detail = [n.label, WIFI_SEC[n.security] || n.security, n.enabled && n.channel && n.channel !== "N/A" ? `ch ${n.channel}` : "", n.hidden ? "hidden" : "",
+      n.held_off ? "held off by schedule / button" : "", mine ? "this PC" : ""].filter(Boolean).join(" · ");
+    const ctl = w
+      ? `<button class="switch${n.enabled ? " on" : ""}" role="switch" aria-checked="${n.enabled}" data-act="tp-wifi-toggle" data-id="${esc(n.id)}"${busy ? " disabled" : ""}
+          title="Switch ${esc(n.ssid)} ${n.enabled ? "off" : "on"}" aria-label="${esc(n.ssid)} (${esc(n.label)})"><i></i></button>`
+      : chip(`${n.enabled ? "ok" : "neutral"} fixed-state`, n.enabled ? "on" : "off");
+    return `<li class="${n.enabled ? "" : "off"}"><span class="sicon">${ico(n.group === "guest" ? "users" : n.group === "iot" ? "cpu" : "wifi")}</span>
+      <div><strong>${esc(n.ssid)}</strong><p>${esc(detail)}</p></div>${ctl}</li>`;
+  };
+  const cols = WIFI_GROUPS.map(([g, name, note]) => {
+    const list = nets.filter((n) => n.group === g);
+    return list.length ? `<section><h4 class="sechead">${name} <span>${note}</span></h4><ul class="seclist wifilist">${list.map(row).join("")}</ul></section>` : "";
+  }).join("");
+  const on = nets.filter((n) => n.enabled).length;
+  return card("wifi", "Wi-Fi Networks", nets.length
+      ? `<div class="wifigroups">${cols}</div>${state.tpWifiError ? `<p class="err small">${esc(state.tpWifiError)}</p>` : ""}`
+      : `<div class="empty">No Wi-Fi data</div>`,
+    `<span class="row"><span class="muted small">${on} of ${nets.length} on</span>${reload}</span>`);
+}
+async function loadTpWifi() {
+  state.tpWifiBusy = true; drawTpWifi();
+  try { state.tpWifi = await api("/api/tplink/wifi"); state.tpWifiError = null; }
+  catch (e) { state.tpWifiError = e.message; }
+  finally { state.tpWifiBusy = false; drawTpWifi(); }
+}
+function drawTpWifi() {
+  const el = $("#tp-wifi"); if (!el) return;
+  el.innerHTML = tpWifiCard(state.summary?.tplink); fillIcons?.(el);
+}
+async function toggleTpWifi(id, btn) {
+  const n = state.tpWifi?.networks.find((x) => x.id === id); if (!n) return;
+  const on = !n.enabled; let confirm = false;
+  if (!on && n.group === "main") {
+    const mine = pcOnNetwork(n, state.tpWifi.pc);
+    const msg = `Switch off ${n.ssid} (${n.label})? Every device on it disconnects.` +
+      (mine ? " This PC is connected through it: RouterDash loses the router until the PC reconnects another way (cable or another network)." : "");
+    if (!(await confirmBox("Switch off Wi-Fi network", msg, "Switch off", true))) return;
+    confirm = true;
+  }
+  busy(btn, async () => {
+    const r = await api(`/api/tplink/wifi/${encodeURIComponent(id)}`, { enable: on, confirm });
+    Object.assign(n, r.network);
+    toast(`${n.ssid} is ${on ? "on" : "off"}`);
+    drawTpWifi();
+  });
+}
 function renderTplink(tp) {
   const el = $("#tab-tplink");
   if (!tp || tp.error) { el.innerHTML = errCard(tp?.error || "No data"); return; }
@@ -394,14 +491,14 @@ function renderTplink(tp) {
         ["Mode", sd.strict ? "Strict - no fallback to plain DNS" : "Opportunistic - falls back to plain DNS"]])}
         ${sd.servers.length ? `<div class="stack">${sd.servers.map((x, i) => `<div class="row"><span class="chip ${i ? "neutral" : "ok"}">${i ? "Secondary" : "Primary"}</span><span class="mono">${esc(x)}</span></div>`).join("")}</div>` : `<p class="muted">No servers configured.</p>`}`,
         chip(sd.mode && sd.mode !== "none" ? "ok" : "warn", sd.mode && sd.mode !== "none" ? "encrypted" : "plain", sd.mode && sd.mode !== "none" ? "lock" : "alert"))}
-    ${card("wifi", "Wi-Fi networks", table(["Band", "SSID", "State"], tp.wifi.map((w) => `<tr>${td(w.band)}${td(w.ssid)}${tdh(w.enabled ? chip("ok", "on") : chip("neutral", "off"))}</tr>`), "No Wi-Fi data"))}
+    ${card("key", "VPN client", kv([["State", tp.vpn_client.enabled ? "on" : "off"], ["Server", tp.vpn_client.endpoint, 1], ["Tunnel address", tp.vpn_client.address, 1]]),
+        chip(tp.vpn_client.enabled ? "info" : "neutral", tp.vpn_client.enabled ? "connected" : "off"))}
     ${card("disk", "USB storage", `${kv([["Disk", st.disks.join(", ")], ["Free", sn.free ? `${sn.free} of ${sn.cap} GB` : ""], ["Sharing login", st.auth]])}
       ${sn.cap ? `<div class="meter ${sn.used / sn.cap > .9 ? "bad" : ""}"><i style="width:${(sn.used / sn.cap) * 100}%"></i></div>` : ""}
       ${table(["Service", "State", "Address"], st.services.map((x) => `<tr>${td(SERVICE_NAMES[x.protocol] || x.protocol)}${tdh(x.enabled ? chip(x.protocol.endsWith("ex") ? "warn" : "ok", "on") : chip("neutral", "off"))}${td(x.link || "", "mono")}</tr>`))}`)}
-    ${card("shield", "Shared folders", table(["Folder", "Write", "Guest Wi-Fi", "Auth"], st.folders.map((f) => `<tr>${td(`${f.volume} (${f.path})`)}${td(f.writable ? "yes" : "no")}${tdh(f.guest_network ? chip("warn", "yes") : chip("ok", "no"))}${td(f.authentication)}</tr>`)))}
-    ${card("key", "VPN client", kv([["State", tp.vpn_client.enabled ? "on" : "off"], ["Server", tp.vpn_client.endpoint, 1], ["Tunnel address", tp.vpn_client.address, 1]]),
-        chip(tp.vpn_client.enabled ? "info" : "neutral", tp.vpn_client.enabled ? "connected" : "off"))}
+    ${card("shield", "Shared folders", table(["Folder", "Write", "Guest Wi-Fi", "Auth"], st.folders.map((f) => `<tr>${td(`${f.volume} (${f.path})`)}${td(f.writable ? "yes" : "no")}${tdh(f.guest_network ? chip("warn", "yes") : chip("ok", "no"))}${td(f.authentication)}</tr>`)), "", "span2")}
   </div>
+  <div class="mt" id="tp-wifi">${tpWifiCard(tp)}</div>
   <div class="g3 mt">
     <div class="span2">${card("users", `Clients (${tp.clients.length})`, table(["Name", "IP", "MAC", "Link", ""], tp.clients.map((c) => `<tr>${tdh(`<strong>${esc(c.name || "—")}</strong>`)}${td(c.ip, "mono nowrap")}${td(c.mac, "mono nowrap")}${tdh(chip(`${/5G/i.test(c.link) ? "info" : "neutral"} fixed-band`, c.link || "?"))}
       <td class="actions"><button class="btn small" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}">${ico("edit")}Rename</button>
@@ -416,22 +513,77 @@ function renderJio(j) {
   const el = $("#tab-jio");
   if (!j || j.error) { el.innerHTML = errCard(j?.error || "No data"); return; }
   const wanPort = j.stats?.ports?.find((p) => p.port === "WAN") || {};
-  el.innerHTML = `<div class="g3">
-    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]))}
+  const L = state.jioLoad?.data;
+  el.innerHTML = `<div class="g4">
+    ${tile({ icon: "cpu", label: "CPU · Jio Gateway", value: L ? Math.round(L.cpu) : "—", unit: "%", id: "jio-cpu-tile", meter: L ? L.cpu : 0,
+      meta: "", extra: `<div class="spark" id="spark-jio-cpu"></div>` })}
+    ${tile({ icon: "disk", label: "Memory · Jio Gateway", value: L ? Math.round(L.mem_used) : "—", unit: "%", id: "jio-mem-tile", meter: L ? L.mem_used : 0,
+      meta: "", extra: `<div class="spark" id="spark-jio-mem"></div>` })}
+    ${tile({ icon: "fiber", label: "WAN Link", value: wanPort.uptime || "—", small: true, tone: j.wan.gpon === "O5" ? "ok" : "warn",
+      meta: `GPON ${esc(j.wan.gpon || "?")}${j.wan.gpon === "O5" ? " (in service)" : ""} · MAP-T ${j.mapt_enabled ? "on" : "off"}` })}
+    ${tile({ icon: "users", label: "Clients · Jio Gateway", value: j.lan_clients.length, unit: "devices", id: "jio-clients-tile",
+      meta: "Wi-Fi + wired, with a gateway address" })}
+  </div>
+  <h2>Internet</h2>
+  <div class="g3">
     ${card("globe", "WAN IPv4", kv([["Address", `${j.wan.ipv4} / ${j.wan.ipv4_mask}`, 1], ["State", j.wan.ipv4_state], ["DNS", j.wan.dns4, 1]]) +
         `<p class="hint">${j.wan.cgnat ? "This is a CGNAT (shared private) address. Nothing on the internet can reach you over IPv4." : "Public IPv4."}</p>`,
         chip(j.wan.cgnat ? "warn" : "ok", j.wan.cgnat ? "CGNAT" : "public"))}
     ${card("link", "WAN IPv6", kv([["Address", j.wan.ipv6.join(", "), 1], ["State", j.wan.ipv6_state], ["Type", j.wan.ipv6_type], ["DNS", j.wan.dns6, 1]]),
         chip(j.wan.ipv6.length ? "ok" : "bad", j.wan.ipv6.length ? "online" : "down"))}
     ${card("home", "LAN IPv6", kv([["Gateway address", j.lan_ipv6.address, 1], ["Prefix length", `/${j.lan_ipv6.prefix_len}`], ["Prefix delegation", j.lan_ipv6.prefix_delegation ? "on" : "off"]]))}
+  </div>
+  <h2>Gateway <span class="muted" id="jio-details-age"></span></h2>
+  <div class="g3">
+    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]))}
+    <div class="slot" id="jio-sys"></div>
+    <div class="slot" id="jio-lan"></div>
+  </div>
+  <h2>Wi-Fi &amp; Ports</h2>
+  <div class="g2">
     ${card("wifi", "Wi-Fi networks", table(["SSID", "Security"], j.wifi.map((w) => `<tr>${td(w.ssid)}${td(w.security)}</tr>`)))}
     ${card("activity", "Port Health", table(["Port", "Packets in", "Packets out", "Dropped", "Errors", "Up"], (j.stats?.ports || []).map((p) => `<tr>${td(p.port)}${td(Number(p.rx_pkts).toLocaleString())}${td(Number(p.tx_pkts).toLocaleString())}${tdh(chip(p.drop_rx + p.drop_tx ? "warn" : "ok", String(p.drop_rx + p.drop_tx)))}${tdh(chip(p.err_rx + p.err_tx ? "bad" : "ok", String(p.err_rx + p.err_tx)))}${td(p.uptime)}</tr>`)) +
         `<p class="hint">Byte totals are left out on purpose: on this firmware they wrap at 4 GB and, measured against the live WAN speed, miss about 90% of the traffic (most of it takes a hardware fast path). Usage figures come from the TP-Link Router.</p>`)}
   </div>
-  <h2>Gateway details <span class="muted" id="jio-details-age"></span></h2>
-  <div id="jio-details"></div>
-  <div class="mt" id="jio-clients"></div>`;
-  renderJioClients(); renderJioDetails();
+  <div class="mt" id="jio-clients"></div>
+  <div class="mt" id="jio-security"></div>`;
+  applyMeters(el); renderJioLoad(); renderJioClients(); renderJioDetails();
+}
+
+/* Jio Gateway CPU / memory. The gateway needs ~9 s per reading, so RouterDash reads it in the background every 15 s
+   while this tab is open; the page asks every 5 s (instant, from the last reading) and redraws only these two tiles,
+   and only when a new reading has arrived. No spinner: the tiles keep the last value until a newer one exists. */
+async function pollJioLoad() {
+  if (!["jio", "overview"].includes(state.tab) || document.hidden || state.jioLoadBusy) return;
+  state.jioLoadBusy = true;
+  try {
+    const r = await api("/api/jio/load");
+    const changed = !state.jioLoad || r.t !== state.jioLoad.t || r.error !== state.jioLoad.error;
+    state.jioLoad = r;
+    if (changed) renderJioLoad();
+  } catch (_) { /* RouterDash itself unreachable - keep what is shown */ }
+  finally { state.jioLoadBusy = false; }
+}
+setInterval(pollJioLoad, 5000);
+function renderJioLoad() {
+  const r = state.jioLoad, d = r?.data;
+  // Overview: the Jio half of the shared CPU / Memory tiles
+  setLoadHalf("live-cpu-jio", d?.cpu); setLoadHalf("live-mem-jio", d?.mem_used);
+  if ($("#spark-cpu")) drawLoadSparks();
+  const hist = (r?.history || []).map((h) => ({ t: h.t, cpu: h.cpu, mem: h.mem }));
+  for (const [k, val, meta] of [
+    ["cpu", d?.cpu, d ? `user ${d.user}% · kernel ${d.kernel}% · IO ${d.io}%` : ""],
+    ["mem", d?.mem_used, d ? `${d.mem_free}% free` : ""]]) {
+    const el = $(`#jio-${k}-tile`); if (!el) continue;
+    $(".value", el).innerHTML = tileValue(val == null ? "—" : Math.round(val), "%");
+    const m = $(".meter > i", el);
+    if (m) { m.style.width = `${val || 0}%`; m.parentElement.className = "meter" + (val > 90 ? " bad" : val > 75 ? " warn" : ""); }
+    // a clock time, not "x s ago": the tiles only redraw when a new reading arrives
+    const when = r?.t ? `at ${new Date(r.t * 1000).toLocaleTimeString()}` : r?.error ? "not readable yet" : "first reading in a few seconds";
+    $(".meta", el).textContent = [meta, when].filter(Boolean).join(" · ");
+    $(".meta", el).title = r?.error || "";
+    sparkline($(`#spark-jio-${k}`), hist, k);
+  }
 }
 
 /* Extra Jio pages (system, time, LAN/DHCP, security, Wi-Fi clients): loaded when the tab is opened, cached 5 min. */
@@ -539,7 +691,10 @@ function renderJioClients() {
   const r = state.jioClients, busy = state.jioClientsLoading;
   const btn = `<div class="row">${r ? `<span class="muted small">read ${esc(timeAgo(r.t))}</span>` : ""}<button class="btn small" data-act="jio-clients-reload"${busy ? " disabled" : ""}>${ico("refresh")}${busy ? "Reading…" : "Refresh"}</button></div>`;
   if (!r) { el.innerHTML = card("users", "Clients", state.jioClientsError ? `<p class="err">${esc(state.jioClientsError)}</p>` : `<div class="empty">Reading the Jio Gateway's client tables…</div>`, btn); return; }
-  const list = r.clients, wifi = list.filter((c) => c.link === "wifi").length;
+  const list = r.clients, wifi = list.filter((c) => c.link === "wifi").length, wired = list.length - wifi;
+  const mix = !list.length ? "" : !wired ? "all on Wi-Fi" : !wifi ? "all wired" : `${wifi} Wi-Fi · ${wired} wired`;
+  const t = $("#jio-clients-tile");
+  if (t) { $(".value", t).innerHTML = tileValue(list.length, list.length === 1 ? "device" : "devices"); $(".meta", t).textContent = mix || "none connected"; }
   const rows = list.map((c) => {
     const who = c.name ? `<strong>${esc(c.name)}</strong>` : `<strong class="muted">Unnamed device</strong>`;
     const hint = [c.private_mac ? "private MAC (phone / laptop)" : "", c.auto_name ? "this is the TP-Link Router" : ""].filter(Boolean).join(" · ");
@@ -552,7 +707,7 @@ function renderJioClients() {
       <td>${link}</td><td class="mono nowrap">${esc(c.ipv4 || "—")}</td><td class="mono small">${esc(c.ipv6 ? shortV6(c.ipv6) : "—")}</td>
       <td class="nowrap">${esc(c.connected || "—")}</td></tr>`;
   }).join("");
-  el.innerHTML = card("users", `Clients (${list.length}) · ${wifi} on Jio Wi-Fi`, list.length
+  el.innerHTML = card("users", `Clients (${list.length})${mix ? ` · ${mix}` : ""}`, list.length
     ? `<div class="tablewrap"><table class="jio-clients"><thead><tr><th>Device</th><th>Connection</th><th>IPv4</th><th>IPv6</th><th>Connected for</th></tr></thead><tbody>${rows}</tbody></table></div>
        <p class="hint">The Jio Gateway doesn't publish device names - name a device here (kept by RouterDash, matched by MAC). Joined in the last 15 min is highlighted.</p>`
     : `<div class="empty">No devices on the Jio Gateway</div>`, btn);
@@ -591,24 +746,21 @@ function jioSecurityCard(sec) {
     <section><h4 class="sechead">Attack protection <span>keep on</span></h4><ul class="seclist">${guards.map((x) => row(x, x.on)).join("")}</ul></section></div>`);
 }
 function renderJioDetails() {
-  const el = $("#jio-details"); if (!el) return;
-  const d = state.jioDetails, age = $("#jio-details-age");
+  const sys = $("#jio-sys"), lan = $("#jio-lan"), secEl = $("#jio-security"); if (!sys || !lan || !secEl) return;
+  const d = state.jioDetails, age = $("#jio-details-age"), stale = state.jioDetailsLoading ? "stale" : "";
   if (!d) {
-    el.innerHTML = state.jioDetailsError ? errCard(state.jioDetailsError)
-      : `<div class="g2 stale">${["System & time", "LAN & DHCP"].map((t) => card("clock", t, `<p class="muted">Reading from the gateway…</p>`)).join("")}</div>
-        <div class="mt stale">${card("shield", "Security", `<p class="muted">Reading from the gateway…</p>`)}</div>`;
-    if (age) age.textContent = state.jioDetailsLoading ? "· loading…" : ""; return;
+    const wait = `<p class="muted">Reading from the gateway…</p>`;
+    sys.innerHTML = state.jioDetailsError ? errCard(state.jioDetailsError) : card("clock", "System & time", wait, "", "stale");
+    lan.innerHTML = state.jioDetailsError ? "" : card("home", "LAN & DHCP", wait, "", "stale");
+    secEl.innerHTML = state.jioDetailsError ? "" : card("shield", "Security", wait, "", "stale");
+    if (age) age.textContent = ""; return;
   }
-  if (age) age.innerHTML = `· read ${esc(timeAgo(d.cached_at))} <button class="btn small ghost" data-act="jio-details-reload">${ico("refresh")}Reload</button>`;
-  const sec = d.security;
-  el.innerHTML = `<div class="g2${state.jioDetailsLoading ? " stale" : ""}">
-    ${card("clock", "System & time", kv([["Model", `${d.system.model} · HW ${d.system.hardware}`], ["System uptime", d.system.uptime], ["Wi-Fi radio", d.system.wifi_enabled ? "on" : "off"],
-      ["Router time", d.time.now], ["Time zone", d.time.zone], ["NTP", d.time.ntp ? d.time.servers.join(", ") : "off", 1], ["Resync", d.time.resync_min ? `every ${Math.round(d.time.resync_min / 60)} h` : ""]]))}
-    ${card("home", "LAN & DHCP", kv([["Address", d.lan.ipv4, 1], ["MAC", d.lan.mac, 1], ["DHCP (IPv4)", `${d.lan.dhcp4}${d.lan.dhcp_range ? ` · ${d.lan.dhcp_range}` : ""}`],
-      ["Lease", d.lan.lease_hours ? `${d.lan.lease_hours} h` : ""], ["DHCP relay", d.lan.dhcp_relay], ["DHCP (IPv6)", d.lan.dhcp6], ["IPv6", d.lan.ipv6.filter((a) => !a.startsWith("fe80")).join(", "), 1]]))}
-  </div>
-  <div class="mt${state.jioDetailsLoading ? " stale" : ""}">${jioSecurityCard(sec)}</div>
-`;
+  if (age) age.innerHTML = `· details read ${esc(timeAgo(d.cached_at))} <button class="btn small ghost" data-act="jio-details-reload">${ico("refresh")}Reload</button>`;
+  sys.innerHTML = card("clock", "System & time", kv([["Hardware", d.system.hardware], ["System uptime", d.system.uptime], ["Wi-Fi radio", d.system.wifi_enabled ? "on" : "off"],
+    ["Router time", d.time.now], ["Time zone", d.time.zone], ["NTP", d.time.ntp ? d.time.servers.join(", ") : "off", 1], ["Resync", d.time.resync_min ? `every ${Math.round(d.time.resync_min / 60)} h` : ""]]), "", stale);
+  lan.innerHTML = card("home", "LAN & DHCP", kv([["Address", d.lan.ipv4, 1], ["MAC", d.lan.mac, 1], ["DHCP (IPv4)", `${d.lan.dhcp4}${d.lan.dhcp_range ? ` · ${d.lan.dhcp_range}` : ""}`],
+    ["Lease", d.lan.lease_hours ? `${d.lan.lease_hours} h` : ""], ["DHCP relay", d.lan.dhcp_relay], ["DHCP (IPv6)", d.lan.dhcp6], ["IPv6", d.lan.ipv6.filter((a) => !a.startsWith("fe80")).join(", "), 1]]), "", stale);
+  secEl.innerHTML = `<div class="${stale}">${jioSecurityCard(d.security)}</div>`;
 }
 
 // ---- Traffic -----------------------------------------------------------------------------
@@ -1181,6 +1333,8 @@ $("#content").addEventListener("click", async (e) => {
       if (await confirmBox(labels[fix] || "Apply fix", fix === "wg-restart" ? "Connected devices drop for a few seconds and reconnect by themselves." : "RouterDash will make this change and re-check.", "Fix it"))
         run(async () => { const r = await api(`/api/remote/fix/${encodeURIComponent(fix)}`, {}); state.remote = r.check; drawRemote(); renderNav(); toast(r.message); await loadWg(); });
       break; }
+    case "tp-wifi-toggle": toggleTpWifi(b.dataset.id, b); break;
+    case "tp-wifi-reload": loadTpWifi(); break;
     case "wg-server-toggle": { const on = b.dataset.on === "true";
       if (!on && !state.wg?.server?.peers?.length) { toast("Create a device first - the server needs at least one device.", true); break; }
       if (await confirmBox(on ? "Turn off the WireGuard server" : "Turn on the WireGuard server",
@@ -1324,10 +1478,17 @@ const LIVE_CHARTS = {
           val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
   cpu:  { series: [{ key: "cpu", label: "CPU", cls: "s1" }], val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
   mem:  { series: [{ key: "mem", label: "Memory", cls: "s1" }], val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
+  // Overview: both routers (TP-Link = series 1, Jio Gateway = series 2), same 0-100 % axis
+  cpu2: { series: [{ key: "cpu", label: "TP-Link", cls: "s1" }, { key: "jcpu", label: "Jio Gateway", cls: "s2" }],
+          val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
+  mem2: { series: [{ key: "mem", label: "TP-Link", cls: "s1" }, { key: "jmem", label: "Jio Gateway", cls: "s2" }],
+          val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
 };
 function sparkline(el, samples, kind = "thru") {
   if (!el) return;
-  const C = LIVE_CHARTS[kind], tall = el.classList.contains("tall"), mini = el.classList.contains("mini"), multi = C.series.length > 1 && !mini;
+  // "nolegend": the tile names its series itself (swatch next to each router's value)
+  const C = LIVE_CHARTS[kind], tall = el.classList.contains("tall"), mini = el.classList.contains("mini"),
+    multi = C.series.length > 1 && !mini && !el.classList.contains("nolegend");
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
   const W = 300, H = tall ? 84 : mini ? 24 : 40, top = mini ? 2 : 4, bottom = mini ? 2 : 3;
   const max = C.fixed || Math.max(C.min || 1, ...samples.flatMap((s) => C.series.map((t) => C.val(s, t.key))));
@@ -1432,11 +1593,10 @@ function applyLive() {
   for (const k of ["cpu", "mem"]) {
     const el = $(`#live-${k}-tile`); if (!el) continue;
     const st = stat(live.samples.map((x) => x[k] || 0));
-    $(".value", el).innerHTML = tileValue(s[k] ?? "—", "%");
-    const m = $(".meter > i", el); if (m) { m.style.width = `${s[k] || 0}%`; m.parentElement.className = "meter" + (s[k] > 90 ? " bad" : s[k] > 75 ? " warn" : ""); }
-    $(".meta", el).textContent = `avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${Math.max(1, Math.round((live.samples.length * 5) / 60))} min`;
-    sparkline($(`#spark-${k}`), live.samples, k);
+    setLoadHalf(`live-${k}-tp`, s[k]);        // only the TP-Link half: the Jio half changes when its reading does
+    $(".meta", el).textContent = `TP-Link avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${Math.max(1, Math.round((live.samples.length * 5) / 60))} min`;
   }
+  drawLoadSparks();
   const set2 = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   set2("flow-load", `CPU ${s.cpu ?? "?"}% · Mem ${s.mem ?? "?"}%`); set2("flow-clients", s.clients); set2("flow-wg", s.wg_connected.length);
   const lt = $("#live-thru-now");
