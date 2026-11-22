@@ -50,7 +50,7 @@ const TABS = [
   { id: "traffic", label: "Traffic", icon: "chart", sub: "Usage history from both routers", group: "Monitor" },
   { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
   { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
-  { id: "routing", label: "LAN Routing", icon: "route", sub: "TP-Link Router routing table and static routes", group: "Manage" },
+  { id: "routing", label: "LAN Routing", icon: "route", sub: "Routing tables and static routes - TP-Link Router and Jio Gateway", group: "Manage" },
   { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
   { id: "vpn", label: "VPN Merge", icon: "link", sub: "Multi-VPN clients on the TP-Link Router: profiles and which devices use them", group: "Manage" },
   { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity and the TP-Link system log", group: "System" },
@@ -169,7 +169,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); },
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => { if (state.routeTab === "jio") loadJioRouting(); },
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -1169,14 +1169,19 @@ function blockedTable() {
     <td class="actions"><button class="btn small" data-act="client-unblock" data-mac="${esc(x.mac)}" data-name="${esc(x.name)}">${ico("unplug")}Unblock</button></td></tr>`), "No devices are blocked");
 }
 
-// ---- Routing (TP-Link) ------------------------------------------------------------------------
+// ---- Routing (TP-Link Router and Jio Gateway) ---------------------------------------------------
+const routeSwitch = () => `<div class="toolbar mb"><div class="seg" role="group" aria-label="Router">
+    <button data-act="route-tab" data-tab="tplink" aria-pressed="${(state.routeTab || "tplink") === "tplink"}">TP-Link Router</button>
+    <button data-act="route-tab" data-tab="jio" aria-pressed="${state.routeTab === "jio"}">Jio Gateway</button></div>
+  <span class="muted small">${state.routeTab === "jio" ? "192.168.29.0/24 · main gateway" : "192.168.0.0/24 · home network"}</span></div>`;
 function renderRouting(routes) {
+  if (state.routeTab === "jio") return renderJioRouting();
   const el = $("#tab-routing"); const tp = state.summary?.tplink;
-  if (!tp || tp.error) { el.innerHTML = errCard(tp?.error || "TP-Link not read yet"); return; }
+  if (!tp || tp.error) { el.innerHTML = routeSwitch() + errCard(tp?.error || "TP-Link not read yet"); return; }
   const r = routes || tp.routes; tp.routes = r;
   const ifTone = (i) => ({ wan: "info", lan: "ok" }[String(i).toLowerCase()] || "neutral");
   const ifName = (i) => ({ wan: "WAN", lan: "LAN", wg_s: "WireGuard server", vpn0: "VPN client" }[String(i).toLowerCase()] || i);
-  el.innerHTML = `<div class="g3">
+  el.innerHTML = `${routeSwitch()}<div class="g3">
     ${tile({ icon: "route", label: "Routes in table", value: r.system.length, meta: `${r.system.filter((x) => x.interface === "wan").length} via WAN · ${r.system.filter((x) => x.interface === "lan").length} on LAN` })}
     ${tile({ icon: "globe", label: "Default gateway", value: r.system.find((x) => x.dest === "0.0.0.0/0")?.gateway || "—", small: true, meta: "All other traffic goes here (the Jio Gateway)" })}
     ${tile({ icon: "plus", label: "Static routes", value: `${r.static.length}`, unit: r.max ? `of ${r.max}` : "", meta: r.static.length ? esc(r.static.map((x) => x.name).join(", ")) : "None defined" })}
@@ -1189,6 +1194,62 @@ function renderRouting(routes) {
       `<button class="btn small primary" data-act="route-new">${ico("plus")}New route</button>`)}
   </div>`;
 }
+/* Jio Gateway routing: live IPv4 / IPv6 tables (its Diagnostics "Display" buttons), static routes with add /
+   delete (its own Add dialog), and its routing mode (NAT - read only here). Read when the Jio view opens. */
+const JIO_IF = { bdg1: ["Internet (WAN)", "info"], bdg2: ["LAN", "ok"], lo: ["loopback", "neutral"], sit0: ["6in4 tunnel", "neutral"] };
+const jioIf = (i) => chip((JIO_IF[i] || [i, "neutral"])[1], (JIO_IF[i] || [i])[0]);
+const maskBits = (m) => String(m).split(".").reduce((n, o) => n + ((Number(o) >>> 0).toString(2).match(/1/g) || []).length, 0);
+async function loadJioRouting() {
+  if (state.jioRoutingBusy) return;
+  state.jioRoutingBusy = true; renderJioRouting();
+  try { state.jioRouting = await api("/api/jio/routing"); state.jioRoutingError = null; }
+  catch (e) { state.jioRoutingError = e.message; }
+  finally { state.jioRoutingBusy = false; renderJioRouting(); }
+}
+function renderJioRouting() {
+  const el = $("#tab-routing"); if (!el || state.routeTab !== "jio") return;
+  const r = state.jioRouting, busy = state.jioRoutingBusy;
+  const reload = `<button class="btn small" data-act="jio-routing-reload"${busy ? " disabled" : ""}>${ico("refresh")}${busy ? "Reading…" : "Reload"}</button>`;
+  if (!r) {
+    el.innerHTML = routeSwitch() + (state.jioRoutingError ? errCard(state.jioRoutingError)
+      : `<div class="g2 stale">${["Routing table · live", "Static routes"].map((t) => card("route", t, `<p class="muted">Reading from the Jio Gateway…</p>`)).join("")}</div>`);
+    return;
+  }
+  const def = r.table4.find((x) => x.destination === "0.0.0.0");
+  const tpWan = state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
+  const hasTpRoute = r.static4.some((x) => x.destination === "192.168.0.0" && x.active);
+  el.innerHTML = `${routeSwitch()}<div class="g3${busy ? " stale" : ""}">
+    ${tile({ icon: "route", label: "Routes in table", value: r.table4.length, unit: "IPv4", meta: `${r.table6.length} IPv6 · read ${esc(timeAgo(r.t))}` })}
+    ${tile({ icon: "globe", label: "Default gateway", value: def?.gateway || "—", small: true, meta: "Jio's network - everything not local goes here" })}
+    ${tile({ icon: "plus", label: "Static routes", value: r.static4.filter((x) => x.active).length, unit: `of ${r.static4.length} active`,
+      meta: `Routing mode: ${r.mode === "nat" ? "NAT" : r.mode === "routing" ? "classical routing" : esc(r.mode)} (gateway's own WAN side)` })}
+  </div>
+  <div class="g2 mt${busy ? " stale" : ""}">
+    ${card("route", "IPv4 routing table · live", table(["Destination", "Gateway", "Interface", "Metric"], r.table4.map((x) =>
+      `<tr>${td(x.destination === "0.0.0.0" ? "default" : `${x.destination}/${maskBits(x.mask)}`, "mono")}${td(x.gateway || "direct", "mono")}${tdh(jioIf(x.iface))}${td(x.metric)}</tr>`)), reload)}
+    ${card("route", "IPv4 static routes", table(["Name", "Destination", "Gateway", "Network", "Metric", "Active", ""], r.static4.map((x) =>
+      `<tr>${tdh(`<strong>${esc(x.name)}</strong>`)}${td(`${x.destination}/${maskBits(x.mask)}`, "mono")}${td(x.gateway || "—", "mono")}${td(x.network)}${td(x.metric)}
+       ${tdh(chip(x.active ? "ok" : "neutral", x.active ? "yes" : "no"))}
+       <td class="actions"><button class="btn small icon danger" title="Delete" aria-label="Delete route ${esc(x.name)}" data-act="jio-route-del" data-id="${esc(x.id)}" data-label="${esc(`${x.name} ${x.destination}/${maskBits(x.mask)}`)}">${ico("trash")}</button></td></tr>`), "No static routes") +
+      `<p class="hint">${hasTpRoute ? "Jio devices are sent to the TP-Link network through the TP-Link Router." :
+        `To reach the TP-Link network from Jio devices, a route <span class="mono">192.168.0.0/24</span> via the TP-Link Router's WAN address <span class="mono">${esc(tpWan)}</span> is needed - and the TP-Link Router must let that traffic in (its NAT normally drops it).`}</p>`,
+      `<button class="btn small primary" data-act="jio-route-new">${ico("plus")}New route</button>`)}
+  </div>
+  <div class="mt${busy ? " stale" : ""}">${card("route", "IPv6 routing table · live", table(["Destination", "Gateway", "Interface", "Source"], r.table6.map((x) =>
+      `<tr>${td(x.destination === "::/0" ? "default" : x.destination, "mono")}${td(x.gateway || "direct", "mono")}${tdh(jioIf(x.iface))}${td(x.proto === "ra" ? "router advert" : x.proto)}</tr>`)) +
+      `<p class="hint">IPv6 static routes: ${r.static6.length ? r.static6.map((x) => `<span class="mono">${esc(x.name)} ${esc(x.destination)} → ${esc(x.gateway || "—")}</span>${x.active ? "" : " (off)"}`).join(", ") : "none"} - listed only; both routers hand out public IPv6 directly, so none are needed.</p>`)}</div>`;
+  fillIcons(el);
+}
+const jioRouteForm = () => {
+  const tpWan = state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
+  return `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tplink-lan"></label>
+  <div class="two"><label>Destination network <input name="destination" required placeholder="192.168.0.0/24"></label>
+  <label>Gateway <input name="gateway" required placeholder="${esc(tpWan)}"></label></div>
+  <div class="two"><label>Network <select name="network"><option value="Local">Local (LAN side)</option><option value="Internet">Internet (WAN side)</option></select></label>
+  <label>Metric <input name="metric" type="number" min="1" max="15" value="2"></label></div>
+  <label class="checkline"><input type="checkbox" name="active" checked> Active</label>
+  <p class="hint">Example: <span class="mono">192.168.0.0/24</span> via <span class="mono">${esc(tpWan)}</span> (the TP-Link Router's WAN address), network Local, sends Jio devices' traffic for the TP-Link network to the TP-Link Router.</p>`;
+};
 const routeForm = () => `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9 _\\-]+" placeholder="e.g. lab-net"></label>
   <div class="two"><label>Destination network <input name="target" required placeholder="10.10.0.0/24"></label>
   <label>Gateway <input name="gateway" required placeholder="192.168.0.250"></label></div>
@@ -1273,6 +1334,14 @@ $("#content").addEventListener("click", async (e) => {
         onSubmit: async (d) => { const x = await api(`/api/jio/rules/${fam}/${encodeURIComponent(r.id)}/edit`, d); await reloadFirewall(x); return "Rule updated"; } }); break; }
     case "svc-new": formDialog({ title: "New custom service", body: serviceForm(), ok: "Add service",
       onSubmit: async (d) => { const r = await api("/api/jio/services", d); await reloadFirewall(r); return "Service added"; } }); break;
+    case "route-tab": state.routeTab = b.dataset.tab; if (state.routeTab === "jio" && !state.jioRouting) loadJioRouting(); else renderRouting(); break;
+    case "jio-routing-reload": loadJioRouting(); break;
+    case "jio-route-new": formDialog({ title: "New static route · Jio Gateway", body: jioRouteForm(), ok: "Add route",
+      onSubmit: async (d) => { const r = await api("/api/jio/routes", { ...d, active: d.active === "on", metric: Number(d.metric || 2) });
+        state.jioRouting = r.routing; renderJioRouting(); return "Route added on the Jio Gateway"; } }); break;
+    case "jio-route-del": if (await confirmBox("Delete static route", `Delete route "${b.dataset.label}" on the Jio Gateway?`, "Delete", true))
+      run(async () => { const r = await api(`/api/jio/routes/${encodeURIComponent(b.dataset.id)}/delete`, { label: b.dataset.label });
+        state.jioRouting = r.routing; renderJioRouting(); toast("Route deleted"); }); break;
     case "route-new": formDialog({ title: "New static route", body: routeForm(), ok: "Add route",
       onSubmit: async (d) => { await api("/api/tplink/routes", d); renderRouting(await api("/api/tplink/routes")); return "Route added"; } }); break;
     // ---- VPN Merge

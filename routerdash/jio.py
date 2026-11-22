@@ -144,7 +144,7 @@ class Jio:
                     r = s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
                 except requests.RequestException:
                     return name, None
-                return name, (None if "401 Unauthorized" in r.text else r.text)
+                return name, (r.text if _logged_in(r.text) else None)
 
         with ThreadPoolExecutor(self.PARALLEL) as ex:
             for name, text in ex.map(get, todo):
@@ -157,10 +157,12 @@ class Jio:
         if cached is not None and not fresh:
             return cached
         r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
-        if "401 Unauthorized" in r.text and getattr(self, "_reused", False):
-            self._relogin()  # kept session expired / was taken over - log in again once and retry
+        if not _logged_in(r.text):
+            # The kept session expired, or another admin login (the gateway's own page, another RouterDash) took
+            # the single admin slot: the gateway then answers 401 or a logged-out page. Log in again once, retry.
+            self._relogin()
             r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
-        if "401 Unauthorized" in r.text:
+        if not _logged_in(r.text):
             raise JioError(f"Jio session dropped while reading {name}")
         return r.text
 
@@ -475,6 +477,75 @@ class Jio:
             "pwdExp": new, "pwdExpCnfm": new, "token": m.group(1),
         }, "changePassword.html", ajax=True)
 
+    # ---- routing -------------------------------------------------------------------------
+    # Live tables come from Diagnostics (the gateway's "Display the IPv4 / IPv6 Routing Table" buttons - no
+    # settings change); static routes from staticRouting.html / ipv6Routing.html; routing mode (NAT or
+    # classical routing of its own WAN side) from routingMode.html - read only here.
+    def _diag(self, data: dict) -> str:
+        r = self.s.post(self.cgi, data={**data, "thispage": "diagnostics.html"},
+                        headers={"Referer": self.cgi + "?page=diagnostics.html", "X-Requested-With": "XMLHttpRequest"}, timeout=60)
+        if "users.username" in r.text or "401 Unauthorized" in r.text:
+            raise JioError("Jio session expired during diagnostics")
+        return _plain_text(r.text)
+
+    def routing(self) -> dict:
+        self.prefetch(["staticRouting.html", "ipv6Routing.html", "routingMode.html"])
+        v4_rows = _table_cells(self.page("staticRouting.html"))
+        v6_rows = _table_cells(self.page("ipv6Routing.html"))
+        mode = form_values(self.page("routingMode.html")).get("natSetting", "")
+        static4 = [{"id": rid, "name": c[0], "destination": c[1], "mask": c[2], "gateway": c[3], "network": c[4],
+                    "metric": c[5], "active": c[6].lower() == "yes"} for rid, c in v4_rows if len(c) >= 7]
+        static6 = [{"id": rid, "name": c[0], "destination": c[1], "gateway": c[2], "network": c[3],
+                    "metric": c[4], "active": c[5].lower() == "yes"} for rid, c in v6_rows if len(c) >= 6]
+        self.page("diagnostics.html")      # the UI opens this page before its Display buttons
+        table4 = _parse_route4(self._diag({"button.ipv4RouteDisplay.diagDisplay": "ipv4Routing"}))
+        table6 = _parse_route6(self._diag({"button.ipv6RouteDisplay.diagDisplay": "ipv6Routing"}))
+        return {"mode": {"1": "nat", "2": "routing"}.get(mode, mode), "static4": static4, "static6": static6,
+                "table4": table4, "table6": table6}
+
+    def add_static_route(self, name: str, destination: str, mask: str, gateway: str, metric: int = 2,
+                         network: str = "Local", active: bool = True) -> None:
+        """The gateway's own Add dialog (staticRouting.html -> + Add new), filled and saved."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name or ""):
+            raise JioError("Route name: letters, digits, - or _ (max 32)")
+        for v, what in ((destination, "Destination"), (mask, "Subnet mask"), (gateway, "Gateway")):
+            try:
+                ipaddress.IPv4Address(v)
+            except ValueError:
+                raise JioError(f"{what} must be an IPv4 address") from None
+        try:
+            ipaddress.IPv4Network(f"{destination}/{mask}")
+        except ValueError:
+            raise JioError("Destination is not the start of that subnet (e.g. 192.168.0.0 / 255.255.255.0)") from None
+        if network not in ("Local", "Internet"):
+            raise JioError("Network must be Local or Internet")
+        if not 1 <= int(metric) <= 15:
+            raise JioError("Metric must be 1-15")
+        if any(r["name"] == name for r in self.routing_static()):
+            raise JioError(f"A route named {name} already exists")
+        self.page("staticRouting.html", fresh=True)
+        dialog = self.post({"button.add.route.staticRouting.-1": "add", "thispage": "staticRouting.html", "id": "-1"},
+                           "staticRouting.html", ajax=True)
+        reply = self.post({"thispage": "staticRouting.html", "token": _popup_token(dialog), "routeName": name,
+                           "active": "1" if active else "0", "dstIpAddr": destination, "ipSNetMask": mask,
+                           "interfaceName": network, "gwIpAddr": gateway, "metric": str(int(metric)),
+                           "button.config.route.staticRouting.-1": "Save"}, "staticRouting.html")
+        if not any(r["name"] == name for r in self.routing_static()):
+            msg = _first(re.findall(r'(?is)class="msgError"[^>]*>\s*<p>(.*?)</p>', reply)) or "the route is not in the table afterwards"
+            raise JioError(f"The Jio Gateway did not add the route: {_plain_text(msg)[:200]}")
+
+    def delete_static_route(self, route_id: str) -> None:
+        if not any(r["id"] == route_id for r in self.routing_static()):
+            raise JioError("That route is not in the table")
+        self._row_action("staticRouting.html", {"route.checkbox": _row_num(route_id, "route"),
+                                                "button.delete.route.staticRouting": "delete"})
+        if any(r["id"] == route_id for r in self.routing_static()):
+            raise JioError("The Jio Gateway did not delete the route")
+
+    def routing_static(self) -> list:
+        rows = _table_cells(self.page("staticRouting.html", fresh=True))
+        return [{"id": rid, "name": c[0], "destination": c[1], "mask": c[2]} for rid, c in rows if len(c) >= 7]
+
     # ---- CPU / memory -----------------------------------------------------------------
     def session_copy(self) -> tuple:
         """What a side request needs to use this login without holding the session lock."""
@@ -548,6 +619,63 @@ def label_values(page: str) -> dict:
     p = _LabelParser()
     p.feed(re.sub(r"(?is)<script\b.*?</script>", "", page))
     return p.out
+
+
+def _logged_in(page: str) -> bool:
+    """Every page of a valid admin session carries the logout link; a dropped / taken-over one does not."""
+    return "401 Unauthorized" not in page and ("tf1_logoutAnchor" in page or "logOut" in page)
+
+
+def _table_cells(page: str) -> list:
+    """Rows of the records table with empty cells KEPT (table_rows drops them): positions then match the headers.
+    The leading checkbox column is cut off by matching the header count."""
+    m = re.search(r'(?is)<table[^>]*id="recordsData".*?</table>', page)
+    if not m:
+        return []
+    heads = re.findall(r"(?is)<th[^>]*>(.*?)</th>", m.group(0))
+    n = len([h for h in heads if re.sub(r"<[^>]+>|&nbsp;|\s", "", h)])
+    out = []
+    for tr in re.finditer(r'(?is)<tr([^>]*)>(.*?)</tr>', m.group(0)):
+        cells = [html.unescape(" ".join(re.sub(r"(?s)<[^>]+>", " ", c).split()))
+                 for c in re.findall(r'(?is)<td[^>]*>(.*?)</td>', tr.group(2))]
+        if not any(cells):
+            continue
+        rid = _first(re.findall(r'\bid="([^"]+)"', tr.group(1))) or ""
+        out.append((rid, cells[-n:] if n and len(cells) > n else cells))
+    return out
+
+
+def _plain_text(s: str) -> str:
+    s = re.sub(r"(?is)<(script|style).*?</\1>", "", s)
+    s = re.sub(r"(?i)<br\s*/?>|</tr>|</p>|</div>|</pre>", "\n", s)
+    s = html.unescape(re.sub(r"<[^>]+>", "", s))
+    return "\n".join(l.rstrip() for l in s.splitlines() if l.strip())
+
+
+def _parse_route4(text: str) -> list:
+    """`route -n`-style lines: Destination Gateway Genmask Flags Metric Ref Use Iface."""
+    rows = []
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) == 8 and p[4].isdigit() and (p[0] == "default" or re.match(r"\d+\.\d+\.\d+\.\d+$", p[0])):
+            rows.append({"destination": "0.0.0.0" if p[0] == "default" else p[0], "gateway": "" if p[1] in ("*", "0.0.0.0") else p[1],
+                         "mask": p[2], "flags": p[3], "metric": p[4], "iface": p[7]})
+    return rows
+
+
+def _parse_route6(text: str) -> list:
+    """`ip -6 route` lines; link-local fe80::/64 entries (one per interface) are left out."""
+    rows = []
+    for line in text.splitlines():
+        p = line.split()
+        if not p or not re.match(r"^(default|[0-9a-f:]+(/\d+)?)$", p[0], re.I) or p[0].lower().startswith("fe80"):
+            continue
+        kv = {p[i]: p[i + 1] for i in range(1, len(p) - 1)}
+        if "dev" not in kv:
+            continue
+        rows.append({"destination": "::/0" if p[0] == "default" else p[0], "gateway": kv.get("via", ""), "iface": kv["dev"],
+                     "metric": kv.get("metric", ""), "proto": kv.get("proto", "")})
+    return rows
 
 
 def table_rows(page: str, with_ids: bool = False):

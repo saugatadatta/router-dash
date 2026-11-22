@@ -7,6 +7,7 @@ same browser cannot drive the routers (CSRF / DNS-rebinding).
 from __future__ import annotations
 
 import io
+import ipaddress
 import re
 import secrets
 import socket
@@ -634,6 +635,36 @@ def create_app(port: int) -> Flask:
             t.delete_static_route(index)
         note(b.get("label", f"#{index}"))
         return jsonify(ok=True)
+
+    # ---- Jio Gateway routing ----------------------------------------------------------------------
+    @app.get("/api/jio/routing")
+    def jio_routing():
+        with jio_client().session() as j:
+            return jsonify(j.routing() | {"t": time.time()})
+
+    @app.post("/api/jio/routes")
+    @logged("jio", "Routing: add static route")
+    def jio_add_route():
+        b = request.get_json() or {}
+        try:
+            net = ipaddress.IPv4Network((b.get("destination") or "").strip(), strict=True)
+        except ValueError:
+            abort(400, "Destination: a network like 192.168.0.0/24 (the address must be the start of the network)")
+        name, gw = (b.get("name") or "").strip(), (b.get("gateway") or "").strip()
+        with jio_client().session() as j:
+            j.add_static_route(name, str(net.network_address), str(net.netmask), gw, int(b.get("metric") or 2),
+                               b.get("network") or "Local", bool(b.get("active", True)))
+            note(f"{name}: {net} via {gw} ({b.get('network') or 'Local'})")
+            return jsonify(ok=True, routing=j.routing() | {"t": time.time()})
+
+    @app.post("/api/jio/routes/<route_id>/delete")
+    @logged("jio", "Routing: delete static route")
+    def jio_delete_route(route_id):
+        b = request.get_json() or {}
+        with jio_client().session() as j:
+            j.delete_static_route(route_id)
+            note(b.get("label", route_id))
+            return jsonify(ok=True, routing=j.routing() | {"t": time.time()})
 
     # ---- TP-Link Router clients: rename / block -----------------------------------------------------
     @app.get("/api/tplink/blocked")
