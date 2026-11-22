@@ -546,6 +546,80 @@ class Jio:
         rows = _table_cells(self.page("staticRouting.html", fresh=True))
         return [{"id": rid, "name": c[0], "destination": c[1], "mask": c[2]} for rid, c in rows if len(c) >= 7]
 
+    # ---- port forwarding (Security > Firewall > Port Forwarding) ------------------------------
+    # The gateway forwards a *service* (built-in or custom: protocol + external port) to a LAN address and
+    # internal port. RouterDash names the custom service after the forward, so one form covers both.
+    def port_forwards(self, fresh: bool = False) -> dict:
+        if not fresh:
+            self.prefetch(["portForwarding.html", "customServices.html"])
+        rows = _table_cells(self.page("portForwarding.html", fresh=fresh))
+        svc = {s["name"]: s for s in self.services()}
+        items = []
+        for rid, c in rows:
+            if len(c) < 6:
+                continue
+            s = svc.get(c[1])
+            items.append({"id": rid, "action": c[0], "service": c[1], "enabled": c[2].lower() in ("enabled", "enable", "yes", "on"),
+                          "status": c[2], "source": c[3], "destination": c[4], "internal_port": c[5],
+                          "protocol": s["protocol"] if s else "", "external_port": s["ports"] if s else ""})
+        return {"forwards": items, "services": list(svc.values())}
+
+    def add_port_forward(self, name: str, protocol: str, port: int, ip: str, internal_port: int | None = None,
+                         source: str = "") -> None:
+        """Custom service `name` (protocol / external port; reused when it already matches) + the gateway's own
+        Port Forwarding Add dialog, filled and saved, then read back."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name or ""):
+            raise JioError("Name: letters, digits, - or _ (max 32) - it becomes the gateway's service name")
+        protocol = (protocol or "").upper()
+        if protocol not in ("TCP", "UDP"):
+            raise JioError("Protocol must be TCP or UDP")
+        port, internal_port = int(port), int(internal_port or port)
+        if not (1 <= port <= 65535 and 1 <= internal_port <= 65535):
+            raise JioError("Ports must be 1-65535")
+        _check_ip(ip, "ipv4")
+        if source:
+            _check_ip(source, "ipv4")
+        current = self.port_forwards(fresh=True)
+        existing = next((s for s in current["services"] if s["name"] == name), None)
+        if existing and (existing["protocol"].upper() != protocol or existing["ports"] != f"{port}-{port}"):
+            raise JioError(f"A service called {name} already exists ({existing['protocol']} {existing['ports']}) - pick another name")
+        if any(f["service"] == name for f in current["forwards"]):
+            raise JioError(f"{name} is already forwarded")
+        self.page("portForwarding.html", fresh=True)
+        dialog = self.post({"button.add.portForwarding.portForwarding.-1": "add", "thispage": "portForwarding.html", "id": "-1"},
+                           "portForwarding.html", ajax=True)
+        if not existing:
+            if name in _select_options(dialog, "ServiceName"):
+                raise JioError(f"{name} is a built-in service name on the gateway - pick another name")
+            self.add_service(name, protocol, port)
+            self.page("portForwarding.html", fresh=True)
+            dialog = self.post({"button.add.portForwarding.portForwarding.-1": "add", "thispage": "portForwarding.html", "id": "-1"},
+                               "portForwarding.html", ajax=True)
+        if name not in _select_options(dialog, "ServiceName"):
+            raise JioError(f"The service {name} is not offered by the gateway's Port Forwarding dialog")
+        log_level = re.search(r'<input[^>]*type="radio"[^>]*checked[^>]*name="LogLevel"[^>]*value="(\d+)"', dialog)
+        data = {"thispage": "portForwarding.html", "token": _popup_token(dialog), "Action": "ACCEPT", "ServiceName": name,
+                "LogLevel": log_level.group(1) if log_level else "1",
+                "SourceAddressType": "1" if source else "0", "DNATAddress": ip,
+                "DestinationAddressType": "0", "DNATPort": str(internal_port),
+                "button.config.portForwarding.portForwarding.-1": "Save"}
+        if source:
+            data["SourceAddressStart"] = source
+        reply = self.post(data, "portForwarding.html")
+        if not any(f["service"] == name for f in self.port_forwards(fresh=True)["forwards"]):
+            msg = _first(re.findall(r'(?is)class="msgError"[^>]*>\s*<p>(.*?)</p>', reply)) or "it is not in the table afterwards"
+            raise JioError(f"The Jio Gateway did not add the port forward: {_plain_text(msg)[:200]}")
+
+    def delete_port_forward(self, rule_id: str) -> None:
+        """Deletes the forward only; its custom service stays (Firewall > Custom services) - other rules may use it."""
+        rule = next((f for f in self.port_forwards(fresh=True)["forwards"] if f["id"] == rule_id), None)
+        if not rule:
+            raise JioError("That port forward is not in the table")
+        self._row_action("portForwarding.html", {"portForwarding.checkbox": _row_num(rule_id, "portForwarding"),
+                                                 "button.delete.portForwarding.portForwarding": "delete"})
+        if any(f["id"] == rule_id and f["service"] == rule["service"] for f in self.port_forwards(fresh=True)["forwards"]):
+            raise JioError("The Jio Gateway did not delete the port forward")
+
     # ---- CPU / memory -----------------------------------------------------------------
     def session_copy(self) -> tuple:
         """What a side request needs to use this login without holding the session lock."""

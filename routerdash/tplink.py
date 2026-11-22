@@ -84,6 +84,11 @@ def _enc(fields: dict) -> str:
     return urllib.parse.urlencode(out)
 
 
+def _js(v) -> str:
+    """JSON the way the router UI's JSON.stringify writes it (no spaces)."""
+    return json.dumps(v, separators=(",", ":"))
+
+
 class TpLink:
     def __init__(self, host: str, password: str, username: str = "admin") -> None:
         if not password:
@@ -592,6 +597,75 @@ class TpLink:
         if not 0 <= index < len(current):
             raise TplinkError("Route not found")
         self.call("admin/network?form=routes_static", "remove", key=uuid.uuid4().hex, index=index)
+
+    # ---- port forwarding (NAT > Virtual Servers) -------------------------------------------------
+    # Same requests as the router UI (index-*.js: load / insert {index:0, new: JSON} / remove {key, index} /
+    # update {key, new, old}). Rows carry no stable id: the UI addresses them by list index and a throwaway key.
+    VS = "admin/nat?form=vs"
+
+    def port_forwards(self) -> list:
+        raw = self.call(self.VS, "load")
+        rows = raw if isinstance(raw, list) else list(raw.values()) if isinstance(raw, dict) and all(isinstance(v, dict) for v in raw.values()) else []
+        return [{"index": i, "name": r.get("name", ""), "ip": r.get("ipaddr", ""), "external_port": str(r.get("external_port", "")),
+                 "internal_port": str(r.get("internal_port", "") or ""), "protocol": r.get("protocol", "ALL"),
+                 "enabled": r.get("enable") == "on"} for i, r in enumerate(rows)]
+
+    @staticmethod
+    def _vs_record(f: dict, key: str) -> dict:
+        return {"key": key, "internal_port": f["internal_port"], "ipaddr": f["ip"], "external_port": f["external_port"],
+                "protocol": f["protocol"], "name": f["name"], "enable": "on" if f["enabled"] else "off"}
+
+    def add_port_forward(self, name: str, ip: str, external_port: str, internal_port: str = "", protocol: str = "ALL",
+                         enabled: bool = True) -> None:
+        name = (name or "").strip()
+        if not 1 <= len(name) <= 64:
+            raise TplinkError("Name: 1-64 characters")
+        try:
+            addr = ipaddress.IPv4Address((ip or "").strip())
+        except ValueError:
+            raise TplinkError("Device IP must be an IPv4 address on the home network") from None
+        ext = str(external_port or "").replace(" ", "")
+        m = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", ext)
+        if not m or not 1 <= int(m.group(1)) <= int(m.group(2) or m.group(1)) <= 65535:
+            raise TplinkError("External port: a port (8080) or a range (8000-8010), 1-65535")
+        if m.group(2) == m.group(1):
+            ext = m.group(1)
+        internal = str(internal_port or "").strip()
+        if internal and not (internal.isdigit() and 1 <= int(internal) <= 65535):
+            raise TplinkError("Internal port: 1-65535, or empty for the same as external")
+        if internal and "-" in ext:
+            raise TplinkError("A port range is forwarded to the same ports - leave the internal port empty")
+        protocol = (protocol or "ALL").upper()
+        if protocol not in ("ALL", "TCP", "UDP"):
+            raise TplinkError("Protocol must be ALL, TCP or UDP")
+        current = self.port_forwards()
+        if any(f["name"] == name for f in current):
+            raise TplinkError(f"A port forward called {name} already exists")
+        rec = {"name": name, "ip": str(addr), "external_port": ext, "internal_port": internal, "protocol": protocol, "enabled": enabled}
+        self.call(self.VS, "insert", index=0, new=_js(self._vs_record(rec, uuid.uuid4().hex[:21])))
+        if not any(f["name"] == name and f["ip"] == str(addr) for f in self.port_forwards()):
+            raise TplinkError("The TP-Link Router did not add the port forward")
+
+    def _vs_find(self, index: int, name: str) -> dict:
+        current = self.port_forwards()
+        if not 0 <= index < len(current) or current[index]["name"] != name:
+            raise TplinkError("The port forward list changed - reload and try again")
+        return current[index]
+
+    def delete_port_forward(self, index: int, name: str) -> None:
+        self._vs_find(index, name)
+        self.call(self.VS, "remove", key=uuid.uuid4().hex[:21], index=index)
+        if any(f["name"] == name for f in self.port_forwards()):
+            raise TplinkError("The TP-Link Router did not delete the port forward")
+
+    def set_port_forward_enabled(self, index: int, name: str, on: bool) -> None:
+        old = self._vs_find(index, name)
+        key = uuid.uuid4().hex[:21]
+        self.call(self.VS, "update", key=key, new=_js(self._vs_record({**old, "enabled": on}, key)),
+                  old=_js(self._vs_record(old, key)))
+        after = self.port_forwards()
+        if not 0 <= index < len(after) or after[index]["enabled"] != on or after[index]["name"] != name:
+            raise TplinkError("The TP-Link Router did not change the port forward")
 
     # ---- VPN connections --------------------------------------------------------------
     def vpn_connections(self, vpntype: str = "wireguard") -> list:

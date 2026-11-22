@@ -666,6 +666,67 @@ def create_app(port: int) -> Flask:
             note(b.get("label", route_id))
             return jsonify(ok=True, routing=j.routing() | {"t": time.time()})
 
+    # ---- Port forwarding (LAN Config) ------------------------------------------------------------------
+    @app.get("/api/tplink/forwards")
+    def tp_forwards():
+        with tplink_client().session() as t:
+            return jsonify(forwards=t.port_forwards(), t=time.time())
+
+    @app.post("/api/tplink/forwards")
+    @logged("tplink", "Port forwarding: add")
+    def tp_add_forward():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            t.add_port_forward(b.get("name", ""), b.get("ip", ""), b.get("external_port", ""), b.get("internal_port", ""),
+                               b.get("protocol", "ALL"), bool(b.get("enabled", True)))
+            note(f"{b.get('name')}: {b.get('protocol', 'ALL')} {b.get('external_port')} -> {b.get('ip')}"
+                 + (f":{b['internal_port']}" if b.get("internal_port") else ""))
+            return jsonify(ok=True, forwards=t.port_forwards(), t=time.time())
+
+    @app.post("/api/tplink/forwards/<int:index>/<op>")
+    @logged("tplink", "Port forwarding: change")
+    def tp_change_forward(index, op):
+        b = request.get_json() or {}
+        name = b.get("name", "")
+        if op not in ("delete", "enable", "disable"):
+            abort(404)
+        with tplink_client().session() as t:
+            if op == "delete":
+                t.delete_port_forward(index, name)
+            else:
+                t.set_port_forward_enabled(index, name, op == "enable")
+            note(f"{name}: {op}d")
+            return jsonify(ok=True, forwards=t.port_forwards(), t=time.time())
+
+    @app.get("/api/jio/forwards")
+    def jio_forwards():
+        with jio_client().session() as j:
+            return jsonify(j.port_forwards() | {"t": time.time()})
+
+    @app.post("/api/jio/forwards")
+    @logged("jio", "Port forwarding: add")
+    def jio_add_forward():
+        b = request.get_json() or {}
+        name = (b.get("name") or "").strip()
+        try:
+            ext, internal = int(b.get("external_port") or 0), int(b.get("internal_port") or 0)
+        except ValueError:
+            abort(400, "Ports must be numbers")
+        with jio_client().session() as j:
+            j.add_port_forward(name, b.get("protocol", "TCP"), ext, (b.get("ip") or "").strip(), internal or None,
+                               (b.get("source") or "").strip())
+            note(f"{name}: {b.get('protocol')} {ext} -> {b.get('ip')}:{internal or ext}")
+            return jsonify(ok=True, **j.port_forwards(fresh=True), t=time.time())
+
+    @app.post("/api/jio/forwards/<rule_id>/delete")
+    @logged("jio", "Port forwarding: delete")
+    def jio_delete_forward(rule_id):
+        b = request.get_json() or {}
+        with jio_client().session() as j:
+            j.delete_port_forward(rule_id)
+            note(b.get("label", rule_id))
+            return jsonify(ok=True, **j.port_forwards(fresh=True), t=time.time())
+
     # ---- TP-Link Router clients: rename / block -----------------------------------------------------
     @app.get("/api/tplink/blocked")
     def tp_blocked():

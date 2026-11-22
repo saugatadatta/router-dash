@@ -22,7 +22,7 @@ const P = {
   refresh: "M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5",
   check: "M20 6L9 17l-5-5", x: "M18 6L6 18M6 6l12 12", alert: "M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
   info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
-  plus: "M12 5v14M5 12h14", trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+  plus: "M12 5v14M5 12h14", fwd: "M4 12h13M12 6l6 6-6 6M21 5v14", trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
   qr: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4h-4",
   power: "M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10", down: "M12 5v14M19 12l-7 7-7-7", up: "M12 19V5M5 12l7-7 7 7",
   wifi: "M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0M12 20h.01",
@@ -50,7 +50,7 @@ const TABS = [
   { id: "traffic", label: "Traffic", icon: "chart", sub: "Usage history from both routers", group: "Monitor" },
   { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
   { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
-  { id: "routing", label: "LAN Routing", icon: "route", sub: "Routing tables and static routes - TP-Link Router and Jio Gateway", group: "Manage" },
+  { id: "routing", label: "LAN Config", icon: "route", sub: "Routing and port forwarding - TP-Link Router and Jio Gateway", group: "Manage" },
   { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
   { id: "vpn", label: "VPN Merge", icon: "link", sub: "Multi-VPN clients on the TP-Link Router: profiles and which devices use them", group: "Manage" },
   { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity and the TP-Link system log", group: "System" },
@@ -169,7 +169,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => { if (state.routeTab === "jio") loadJioRouting(); },
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => loadLanView(),
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -1170,11 +1170,27 @@ function blockedTable() {
 }
 
 // ---- Routing (TP-Link Router and Jio Gateway) ---------------------------------------------------
-const routeSwitch = () => `<div class="toolbar mb"><div class="seg" role="group" aria-label="Router">
-    <button data-act="route-tab" data-tab="tplink" aria-pressed="${(state.routeTab || "tplink") === "tplink"}">TP-Link Router</button>
-    <button data-act="route-tab" data-tab="jio" aria-pressed="${state.routeTab === "jio"}">Jio Gateway</button></div>
+const routeSwitch = () => `<div class="toolbar mb"><div class="seg duo">
+    <div role="group" aria-label="Router">
+      <button data-act="route-tab" data-tab="tplink" aria-pressed="${(state.routeTab || "tplink") === "tplink"}">TP-Link Router</button>
+      <button data-act="route-tab" data-tab="jio" aria-pressed="${state.routeTab === "jio"}">Jio Gateway</button></div>
+    <span class="sep" aria-hidden="true"></span>
+    <div role="group" aria-label="Section">
+      <button data-act="lan-view" data-view="routing" aria-pressed="${state.lanView !== "forward"}">Routing</button>
+      <button data-act="lan-view" data-view="forward" aria-pressed="${state.lanView === "forward"}">Port forwarding</button></div></div>
   <span class="muted small">${state.routeTab === "jio" ? "192.168.29.0/24 · main gateway" : "192.168.0.0/24 · home network"}</span></div>`;
+/* LAN Config = router (TP-Link | Jio) x section (Routing | Port forwarding); each view reads its own data when opened. */
+function loadLanView() {
+  if (state.lanView === "forward") return state.routeTab === "jio" ? loadJioForwards() : loadTpForwards();
+  if (state.routeTab === "jio") return loadJioRouting();
+  renderRouting();
+}
+function lanOpen() {
+  const have = state.lanView === "forward" ? (state.routeTab === "jio" ? state.jioFwd : state.tpFwd) : (state.routeTab === "jio" ? state.jioRouting : true);
+  if (have) renderRouting(); else loadLanView();
+}
 function renderRouting(routes) {
+  if (state.lanView === "forward") return state.routeTab === "jio" ? renderJioForwards() : renderTpForwards();
   if (state.routeTab === "jio") return renderJioRouting();
   const el = $("#tab-routing"); const tp = state.summary?.tplink;
   if (!tp || tp.error) { el.innerHTML = routeSwitch() + errCard(tp?.error || "TP-Link not read yet"); return; }
@@ -1207,7 +1223,7 @@ async function loadJioRouting() {
   finally { state.jioRoutingBusy = false; renderJioRouting(); }
 }
 function renderJioRouting() {
-  const el = $("#tab-routing"); if (!el || state.routeTab !== "jio") return;
+  const el = $("#tab-routing"); if (!el || state.routeTab !== "jio" || state.lanView === "forward") return;
   const r = state.jioRouting, busy = state.jioRoutingBusy;
   const reload = `<button class="btn small" data-act="jio-routing-reload"${busy ? " disabled" : ""}>${ico("refresh")}${busy ? "Reading…" : "Reload"}</button>`;
   if (!r) {
@@ -1239,6 +1255,100 @@ function renderJioRouting() {
       `<tr>${td(x.destination === "::/0" ? "default" : x.destination, "mono")}${td(x.gateway || "direct", "mono")}${tdh(jioIf(x.iface))}${td(x.proto === "ra" ? "router advert" : x.proto)}</tr>`)) +
       `<p class="hint">IPv6 static routes: ${r.static6.length ? r.static6.map((x) => `<span class="mono">${esc(x.name)} ${esc(x.destination)} → ${esc(x.gateway || "—")}</span>${x.active ? "" : " (off)"}`).join(", ") : "none"} - listed only; both routers hand out public IPv6 directly, so none are needed.</p>`)}</div>`;
   fillIcons(el);
+}
+// ---- Port forwarding: TP-Link Router (NAT > Virtual Servers) and Jio Gateway (Firewall > Port Forwarding) ----
+async function loadTpForwards() {
+  if (state.tpFwdBusy) return;
+  state.tpFwdBusy = true; renderTpForwards();
+  try { state.tpFwd = await api("/api/tplink/forwards"); state.tpFwdError = null; }
+  catch (e) { state.tpFwdError = e.message; }
+  finally { state.tpFwdBusy = false; renderTpForwards(); }
+}
+async function loadJioForwards() {
+  if (state.jioFwdBusy) return;
+  state.jioFwdBusy = true; renderJioForwards();
+  try { state.jioFwd = await api("/api/jio/forwards"); state.jioFwdError = null; }
+  catch (e) { state.jioFwdError = e.message; }
+  finally { state.jioFwdBusy = false; renderJioForwards(); }
+}
+const tpWanIp = () => state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
+const fwdDevice = (ip) => {
+  const jio = state.routeTab === "jio";
+  const c = (jio ? state.jioClients?.clients : state.summary?.tplink?.clients || []) || [];
+  const n = jio && ip === tpWanIp() ? "TP-Link Router" : c.find((x) => x.ip === ip)?.name || "";
+  return `${n ? `<strong>${esc(n)}</strong> ` : ""}<span class="mono${n ? " muted" : ""}">${esc(ip || "—")}</span>`;
+};
+const fwdButtons = (busy) => `<div class="row"><button class="btn small" data-act="fwd-reload"${busy ? " disabled" : ""}>${ico("refresh")}${busy ? "Reading…" : "Reload"}</button>
+  <button class="btn small primary" data-act="fwd-new">${ico("plus")}New port forward</button></div>`;
+const fwdShell = (el, error, what) => {
+  el.innerHTML = routeSwitch() + (error ? errCard(error) : `<div class="stale">${card("fwd", "Port forwards", `<p class="muted">Reading from the ${what}…</p>`)}</div>`);
+  fillIcons(el);
+};
+const portText = (p) => String(p || "").replace(/^(\d+)-\1$/, "$1");
+function renderTpForwards() {
+  const el = $("#tab-routing"); if (!el || state.lanView !== "forward" || state.routeTab === "jio") return;
+  const r = state.tpFwd, busy = state.tpFwdBusy;
+  if (!r) return fwdShell(el, state.tpFwdError, "TP-Link Router");
+  const list = r.forwards, on = list.filter((x) => x.enabled);
+  const jioToTp = (state.jioFwd?.forwards || []).filter((x) => x.destination === tpWanIp());
+  el.innerHTML = `${routeSwitch()}<div class="g3${busy ? " stale" : ""}">
+    ${tile({ icon: "fwd", label: "Port forwards", value: on.length, unit: `of ${list.length} on`, meta: list.length ? esc(list.map((x) => x.name).join(", ")) : "None defined" })}
+    ${tile({ icon: "globe", label: "Reached at", value: tpWanIp(), small: true, meta: "The TP-Link Router's WAN address on the Jio network" })}
+    ${tile({ icon: "route", label: "From the internet (IPv4)", value: state.jioFwd ? jioToTp.length : "—", unit: state.jioFwd ? "Jio forwards here" : "",
+      meta: "Also needs the port forwarded on the Jio Gateway to this router" })}
+  </div>
+  <div class="mt${busy ? " stale" : ""}">${card("fwd", "Port forwards · Virtual Servers", table(["", "Name", "Device", "Protocol", "External port", "Internal port", ""], list.map((x) =>
+    `<tr class="${x.enabled ? "" : "off"}">${tdh(`<button class="switch${x.enabled ? " on" : ""}" role="switch" aria-checked="${x.enabled}" title="${x.enabled ? "On - click to turn off" : "Off - click to turn on"}" data-act="fwd-toggle" data-id="${x.index}" data-name="${esc(x.name)}" data-on="${x.enabled}"><i></i></button>`)}
+     ${tdh(`<strong>${esc(x.name)}</strong>`)}${tdh(fwdDevice(x.ip))}${td(x.protocol === "ALL" ? "TCP + UDP" : x.protocol)}${td(x.external_port, "mono")}${td(x.internal_port || x.external_port, "mono")}
+     <td class="actions"><button class="btn small icon danger" title="Delete" aria-label="Delete ${esc(x.name)}" data-act="fwd-del" data-id="${x.index}" data-name="${esc(x.name)}" data-label="${esc(`${x.name} → ${x.ip}`)}">${ico("trash")}</button></td></tr>`), "No port forwards") +
+    `<p class="hint">Devices on the Jio network (192.168.29.x) open <span class="mono">${esc(tpWanIp())}</span> on the external port to reach the device here. For the internet, also forward that port on the Jio Gateway to <span class="mono">${esc(tpWanIp())}</span>. The router's own pages and services can't be forwarded.</p>`,
+    fwdButtons(busy))}</div>`;
+  fillIcons(el);
+}
+function renderJioForwards() {
+  const el = $("#tab-routing"); if (!el || state.lanView !== "forward" || state.routeTab !== "jio") return;
+  const r = state.jioFwd, busy = state.jioFwdBusy;
+  if (!r) return fwdShell(el, state.jioFwdError, "Jio Gateway");
+  const list = r.forwards, toTp = list.filter((x) => x.destination === tpWanIp());
+  el.innerHTML = `${routeSwitch()}<div class="g3${busy ? " stale" : ""}">
+    ${tile({ icon: "fwd", label: "Port forwards", value: list.length, meta: list.length ? esc(list.map((x) => x.service).join(", ")) : "None defined" })}
+    ${tile({ icon: "router", label: "To the TP-Link Router", value: toTp.length, unit: `of ${list.length}`, meta: `Passed on to ${tpWanIp()} - forward the same port there` })}
+    ${tile({ icon: "plus", label: "Custom services", value: r.services.length, meta: "Each forward uses a service: protocol + external port" })}
+  </div>
+  <div class="mt${busy ? " stale" : ""}">${card("fwd", "Port forwards · Jio Gateway", table(["Service", "Protocol", "External port", "Device", "Internal port", "From", "Status", ""], list.map((x) =>
+    `<tr class="${x.enabled ? "" : "off"}">${tdh(`<strong>${esc(x.service)}</strong>`)}${td(x.protocol || "built-in")}${td(portText(x.external_port) || "—", "mono")}${tdh(fwdDevice(x.destination))}${td(portText(x.internal_port) || portText(x.external_port), "mono")}
+     ${td(/^any$/i.test(x.source) || !x.source ? "anywhere" : x.source, "mono")}${tdh(chip(x.enabled ? "ok" : "neutral", x.status || "—"))}
+     <td class="actions"><button class="btn small icon danger" title="Delete" aria-label="Delete ${esc(x.service)}" data-act="fwd-del" data-id="${esc(x.id)}" data-name="${esc(x.service)}" data-label="${esc(`${x.service} → ${x.destination}`)}">${ico("trash")}</button></td></tr>`), "No port forwards") +
+    `<p class="hint">Opens a port on the Jio connection's public IPv4 address. To reach a device on the TP-Link network, forward to the TP-Link Router (<span class="mono">${esc(tpWanIp())}</span>) here, then forward the same port on the TP-Link Router to the device. Deleting a forward keeps its custom service (Firewall → Custom services).</p>`,
+    fwdButtons(busy))}</div>`;
+  fillIcons(el);
+}
+const ipList = (id, items) => `<datalist id="${id}">${items.filter((x) => x.ip).map((x) => `<option value="${esc(x.ip)}">${esc(x.name || "")}</option>`).join("")}</datalist>`;
+function newTpForward() {
+  formDialog({ title: "New port forward · TP-Link Router", ok: "Add port forward", body: `
+    <label>Name <input name="name" required maxlength="64" placeholder="e.g. NAS web"></label>
+    <div class="two"><label>Device IP <input name="ip" required list="fwd-tp-ips" placeholder="192.168.0.x" autocomplete="off"></label>
+    <label>Protocol <select name="protocol"><option value="ALL">TCP + UDP</option><option>TCP</option><option>UDP</option></select></label></div>
+    ${ipList("fwd-tp-ips", state.summary?.tplink?.clients || [])}
+    <div class="two"><label>External port <input name="external_port" required pattern="\\d{1,5}(-\\d{1,5})?" placeholder="8080 or 8000-8010"></label>
+    <label>Internal port <input name="internal_port" type="number" min="1" max="65535" placeholder="same as external"></label></div>
+    <label class="checkline"><input type="checkbox" name="enabled" checked> On</label>
+    <p class="hint">Traffic reaching <span class="mono">${esc(tpWanIp())}</span> on the external port goes to the device. A port range keeps the same ports on the device.</p>`,
+    onSubmit: async (d) => { state.tpFwd = await api("/api/tplink/forwards", { ...d, enabled: d.enabled === "on" }); renderTpForwards(); return "Port forward added on the TP-Link Router"; } });
+}
+function newJioForward() {
+  if (!state.jioClients) loadJioClients();
+  const devices = [{ ip: tpWanIp(), name: "TP-Link Router" }, ...(state.jioClients?.clients || []).filter((c) => c.ip !== tpWanIp())];
+  formDialog({ title: "New port forward · Jio Gateway", ok: "Add port forward", body: `
+    <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. NAS-web"></label>
+    <div class="two"><label>Protocol <select name="protocol"><option>TCP</option><option>UDP</option></select></label>
+    <label>External port <input name="external_port" type="number" min="1" max="65535" required></label></div>
+    <div class="two"><label>Device IP <input name="ip" required list="fwd-jio-ips" value="${esc(tpWanIp())}" autocomplete="off"></label>
+    <label>Internal port <input name="internal_port" type="number" min="1" max="65535" placeholder="same as external"></label></div>
+    ${ipList("fwd-jio-ips", devices)}
+    <label>Allow from <input name="source" placeholder="anywhere - or one IPv4 address"></label>
+    <p class="hint">The name becomes a custom service (protocol + external port) on the gateway. Keep the TP-Link Router (<span class="mono">${esc(tpWanIp())}</span>) as the device to pass the port on to the home network, then add the same port under TP-Link Router → Port forwarding.</p>`,
+    onSubmit: async (d) => { state.jioFwd = await api("/api/jio/forwards", d); renderJioForwards(); return "Port forward added on the Jio Gateway"; } });
 }
 const jioRouteForm = () => {
   const tpWan = state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
@@ -1334,7 +1444,18 @@ $("#content").addEventListener("click", async (e) => {
         onSubmit: async (d) => { const x = await api(`/api/jio/rules/${fam}/${encodeURIComponent(r.id)}/edit`, d); await reloadFirewall(x); return "Rule updated"; } }); break; }
     case "svc-new": formDialog({ title: "New custom service", body: serviceForm(), ok: "Add service",
       onSubmit: async (d) => { const r = await api("/api/jio/services", d); await reloadFirewall(r); return "Service added"; } }); break;
-    case "route-tab": state.routeTab = b.dataset.tab; if (state.routeTab === "jio" && !state.jioRouting) loadJioRouting(); else renderRouting(); break;
+    case "route-tab": state.routeTab = b.dataset.tab; lanOpen(); break;
+    case "lan-view": state.lanView = b.dataset.view; lanOpen(); break;
+    case "fwd-reload": loadLanView(); break;
+    case "fwd-new": if (state.routeTab === "jio") newJioForward(); else newTpForward(); break;
+    case "fwd-del": if (await confirmBox("Delete port forward", `Delete "${b.dataset.label}" on the ${state.routeTab === "jio" ? "Jio Gateway" : "TP-Link Router"}?`, "Delete", true))
+      run(async () => { const jio = state.routeTab === "jio";
+        const r = await api(jio ? `/api/jio/forwards/${encodeURIComponent(b.dataset.id)}/delete` : `/api/tplink/forwards/${b.dataset.id}/delete`, { name: b.dataset.name, label: b.dataset.label });
+        if (jio) { state.jioFwd = r; renderJioForwards(); } else { state.tpFwd = r; renderTpForwards(); }
+        toast("Port forward deleted"); }); break;
+    case "fwd-toggle": { const on = b.dataset.on === "true";
+      run(async () => { state.tpFwd = await api(`/api/tplink/forwards/${b.dataset.id}/${on ? "disable" : "enable"}`, { name: b.dataset.name });
+        renderTpForwards(); toast(on ? "Port forward off" : "Port forward on"); }); break; }
     case "jio-routing-reload": loadJioRouting(); break;
     case "jio-route-new": formDialog({ title: "New static route · Jio Gateway", body: jioRouteForm(), ok: "Add route",
       onSubmit: async (d) => { const r = await api("/api/jio/routes", { ...d, active: d.active === "on", metric: Number(d.metric || 2) });
