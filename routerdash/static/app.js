@@ -24,7 +24,7 @@ const P = {
   info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
   plus: "M12 5v14M5 12h14", fwd: "M4 12h13M12 6l6 6-6 6M21 5v14", trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
   qr: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4h-4",
-  power: "M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10", down: "M12 5v14M19 12l-7 7-7-7", up: "M12 19V5M5 12l7-7 7 7",
+  power: "M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10", chev: "M6 9l6 6 6-6", down: "M12 5v14M19 12l-7 7-7-7", up: "M12 19V5M5 12l7-7 7 7",
   wifi: "M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0M12 20h.01",
   disk: "M22 12H2M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6zM6 16h.01M10 16h.01",
   users: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
@@ -204,6 +204,13 @@ function renderChips(p) {
     return `<span class="rchip ${st}"><span class="dot"></span>${r === "tplink" ? "TP-Link Router" : "Jio Gateway"}${t ? ` · ${t}` : ""}</span>`;
   }).join("");
 }
+/* A failed read (e.g. this PC's network dropped for a moment) is retried by itself every 30 s while the page is open,
+   instead of leaving error cards until Refresh. Jio login pauses after a refused password still apply on the server. */
+function scheduleSummaryRetry(failed) {
+  clearTimeout(state.summaryRetry); state.summaryRetry = null;
+  if (!failed) return;
+  state.summaryRetry = setTimeout(() => { if (document.hidden) return scheduleSummaryRetry(true); loadSummary(true); }, 30000);
+}
 async function loadSummary(fresh = false, first = false) {
   if (state.loading) return; state.loading = true;
   $("#busybar").hidden = false; $("#refresh").classList.add("spin"); $("#refresh").disabled = true;
@@ -218,7 +225,8 @@ async function loadSummary(fresh = false, first = false) {
     $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span><span>TP-Link ${s.timing?.tplink ?? "?"}s · Jio ${s.timing?.jio ?? "?"}s</span>`;
     renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.error ? "error" : "done", took: s.timing?.jio } });
     if (fresh && !first) toast("Both routers refreshed");
-  } catch (e) { toast("Refresh failed: " + e.message, true); }
+    scheduleSummaryRetry(Boolean(s.tplink?.error || s.jio?.error));
+  } catch (e) { toast("Refresh failed: " + e.message, true); scheduleSummaryRetry(true); }
   finally {
     clearInterval(poll); state.loading = false;
     $("#busybar").hidden = true; $("#refresh").classList.remove("spin"); $("#refresh").disabled = false;
@@ -1290,17 +1298,27 @@ function renderSecurity() {
   const f = r.findings, count = (lv) => f.filter((x) => x.level === lv).length;
   const bad = count("bad"), warn = count("warn"), good = count("ok");
   const who = { tplink: ["router", "TP-Link"], jio: ["fiber", "Jio"] };
+  const src = (x) => `<span class="src ${esc(x.router)}">${esc((who[x.router] || ["", x.router])[1])}</span>`;
+  const action = (x) => x.fix ? `<button class="btn small${x.fix.undo ? " ghost" : " primary"}" data-act="sec-fix" data-fix="${esc(x.fix.id)}" data-label="${esc(x.fix.label)}" data-title="${esc(x.title)}" data-confirm="${esc(x.fix.confirm)}">${esc(x.fix.label)}</button>`
+    : x.tab ? `<button class="btn small ghost" data-act="sec-go" data-tab="${esc(x.tab)}">Open</button>` : "";
+  // full rows (needs a look, or worth knowing): icon | title + source + explanation | status | action - fixed columns
   const row = (x) => {
     const [tone, label] = SEC_LEVEL[x.level] || SEC_LEVEL.info;
-    const go = x.fix ? ` <button class="btn small${x.fix.undo ? " ghost" : " primary"}" data-act="sec-fix" data-fix="${esc(x.fix.id)}" data-label="${esc(x.fix.label)}" data-title="${esc(x.title)}" data-confirm="${esc(x.fix.confirm)}">${esc(x.fix.label)}</button>`
-      : x.tab && x.level !== "ok" ? ` <button class="btn small ghost" data-act="sec-go" data-tab="${esc(x.tab)}">Open</button>` : "";
-    return `<li class="${x.level === "bad" || x.level === "warn" ? "bad" : ""}"><span class="sicon" title="${esc((who[x.router] || ["", ""])[1])}">${ico((who[x.router] || ["info"])[0])}</span>
-      <div><strong>${esc(x.title)}</strong>${x.detail ? `<p>${esc(x.detail)}</p>` : ""}</div><span class="row">${chip(`${tone} fixed-state`, label)}${go}</span></li>`;
+    return `<div class="secrow${x.level === "bad" || x.level === "warn" ? " need" : ""}"><span class="sicon">${ico((who[x.router] || ["info"])[0])}</span>
+      <div class="secmain"><div class="sectitle"><strong>${esc(x.title)}</strong>${src(x)}</div>${x.detail ? `<p>${esc(x.detail)}</p>` : ""}</div>
+      <span class="secstate">${chip(`${tone} fixed-state`, label)}</span><span class="secact">${action(x)}</span></div>`;
   };
+  // settings already as recommended: a compact two-column list, folded by default (undo buttons stay reachable)
+  const okItem = (x) => `<div class="okitem" title="${esc(x.detail || "")}">${ico("check")}<span class="okname">${esc(x.title)}</span>${src(x)}${x.fix ? action(x) : ""}</div>`;
+  state.secOkOpen = state.secOkOpen || {};
   const areaCard = ([area, icon, title]) => {
     const list = f.filter((x) => x.area === area).sort((a, b) => (SEC_LEVEL[a.level] || [, , 2])[2] - (SEC_LEVEL[b.level] || [, , 2])[2]);
+    const full = list.filter((x) => x.level !== "ok"), ok = list.filter((x) => x.level === "ok");
     const need = list.filter((x) => x.level === "bad" || x.level === "warn").length;
-    return card(icon, title, list.length ? `<ul class="seclist wrap">${list.map(row).join("")}</ul>` : `<div class="empty">Nothing to show</div>`,
+    const open = state.secOkOpen[area] ?? !full.length;
+    const okBlock = ok.length ? `<button class="okhead" data-act="sec-ok-toggle" data-area="${area}" aria-expanded="${open}">${ico("check")}<span class="oklabel">All good (${ok.length})</span>${ico("chev")}</button>
+      ${open ? `<div class="oklist">${ok.map(okItem).join("")}</div>` : ""}` : "";
+    return card(icon, title, list.length ? `<div class="secrows">${full.map(row).join("")}</div>${okBlock}` : `<div class="empty">Nothing to show</div>`,
       need ? chip(list.some((x) => x.level === "bad") ? "bad" : "warn", `${need} to check`) : chip("ok", "fine"));
   };
   const errs = [r.tp_error && `TP-Link Router: ${r.tp_error}`, r.jio_error && `Jio Gateway: ${r.jio_error}`].filter(Boolean);
@@ -1638,6 +1656,7 @@ $("#content").addEventListener("click", async (e) => {
     case "svc-new": formDialog({ title: "New custom service", body: serviceForm(), ok: "Add service",
       onSubmit: async (d) => { const r = await api("/api/jio/services", d); await reloadFirewall(r); return "Service added"; } }); break;
     case "sec-reload": loadSecurity(true); break;
+    case "sec-ok-toggle": { const a = b.dataset.area; state.secOkOpen[a] = b.getAttribute("aria-expanded") !== "true"; renderSecurity(); break; }
     case "backup-now": run(async () => { const r = await api("/api/backup/tplink", {}); state.backups = r.backups; renderBackups(); toast("Backup saved"); }); break;
     case "act-filter": state.activityFilter = b.dataset.f; renderActivity(); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;

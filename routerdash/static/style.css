@@ -664,3 +664,40 @@ dialog .toast { position: fixed; }
 .seclist.wrap p { white-space: normal; overflow: visible; line-height: 1.45; }
 .seclist.wrap li { align-items: start; }
 .seclist.wrap li > .row { gap: 6px; flex-wrap: nowrap; padding-top: 2px; }
+
+/* Security page rows: fixed columns so status chips and buttons line up; source badge per finding */
+.secrows { display: grid; gap: 4px; }
+.secrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px 92px; gap: 10px; align-items: start; padding: 9px 8px; border-radius: 9px; }
+.secrow + .secrow { border-top: 1px solid var(--line); }
+.secrow.need { background: var(--warn-soft); border-top-color: transparent; }
+.secrow.need + .secrow { border-top-color: transparent; }
+.secrow .sicon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--panel-3); color: var(--text-2); }
+.secrow.need .sicon { background: var(--panel); color: var(--warn); }
+.secrow .sicon .ico { width: 15px; height: 15px; vertical-align: 0; }
+.secmain { min-width: 0; }
+.sectitle { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.sectitle strong { font-size: 13px; font-weight: 600; }
+.secmain p { margin: 2px 0 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.secstate { justify-self: end; padding-top: 3px; }
+.secact { justify-self: end; }
+.secact .btn { white-space: nowrap; }
+.src { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+.src.tplink { background: color-mix(in srgb, var(--series-1) 14%, transparent); color: color-mix(in srgb, var(--series-1) 70%, var(--text)); }
+.src.jio { background: color-mix(in srgb, var(--series-2) 16%, transparent); color: color-mix(in srgb, var(--series-2) 70%, var(--text)); }
+.okhead { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 8px; padding: 8px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--text-2); font: 500 12.5px var(--font); cursor: pointer; border-radius: 0; }
+.okhead > .ico:first-child { color: var(--ok); }
+.okhead .oklabel { flex: 1; text-align: left; }
+.okhead[aria-expanded="true"] > .ico:last-child { transform: rotate(180deg); }
+.oklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; padding: 2px 8px 4px; }
+.okitem { display: flex; align-items: center; gap: 7px; min-height: 30px; font-size: 12.5px; color: var(--text-2); }
+.okitem > .ico { color: var(--ok); width: 14px; height: 14px; flex: none; }
+.okitem .okname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.okitem .btn { margin-left: auto; }
+@media (max-width: 720px) { .secrow { grid-template-columns: 30px minmax(0, 1fr) auto; } .secact { grid-column: 2 / -1; justify-self: start; } .oklist { grid-template-columns: 1fr; } }
+/* narrow cards (two columns on a small window): status + button go under the text instead of squeezing it */
+.secrows { container-type: inline-size; }
+@container (max-width: 460px) {
+  .secrow { grid-template-columns: 30px minmax(0, 1fr) auto; }
+  .secact { grid-column: 2 / -1; justify-self: start; }
+  .secact:empty { display: none; }
+}
