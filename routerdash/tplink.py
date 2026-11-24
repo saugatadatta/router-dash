@@ -268,6 +268,7 @@ class TpLink:
         share_settings = s("admin/folder_sharing?form=settings") or []
         share_folders = s("admin/folder_sharing?form=partial") or []
         share_auth = s("admin/folder_sharing?form=auth") or {}
+        guest_perm = s("admin/wireless?form=guest") or {}
         disks = s("admin/disk_setting?form=metadata") or {}
         wg_cfg = s("admin/wireguard?form=config") or {}
         wg_peers = s("admin/wireguard?form=account", "load") or []
@@ -332,6 +333,9 @@ class TpLink:
                 "available": st.get("storage_available"),
                 "available_unit": st.get("storage_available_unit", ""),
                 "auth": share_auth.get("authentication"),
+                # Guest Network > Guest Permissions "Allow guests to access your local network" - on this firmware that
+                # (not the folders' old guest_network field) decides whether guest Wi-Fi reaches the USB share
+                "guest_access": guest_perm.get("access") == "on",
                 "services": [
                     {"protocol": x.get("protocol"), "enabled": x.get("enable") == "on", "link": x.get("link"), "port": x.get("port")}
                     for x in share_settings if isinstance(x, dict)
@@ -633,6 +637,10 @@ class TpLink:
         pt = (s("admin/nat?form=pt", "load") or {}).get("list") or []
         fw = s("admin/firmware?form=upgrade") or {}
         auto = s("admin/firmware?form=auto_upgrade") or {}
+        guest_perm = s("admin/wireless?form=guest") or {}
+        guest_on = any((s(f"admin/wireless?form={b}") or {}).get("enable") == "on" for b in ("guest_2g", "guest_5g"))
+        share_auth = (s("admin/folder_sharing?form=auth") or {}).get("authentication")
+        shares = [f.get("volumn", "") for f in (s("admin/folder_sharing?form=partial") or []) if isinstance(f, dict)]
         reboot = s("admin/reboot?form=set") or {}
         try:
             forwards = self.port_forwards()
@@ -661,11 +669,27 @@ class TpLink:
             "reboot_schedule": {"enabled": reboot.get("enable") == "on", "cycle": reboot.get("cycle", ""),
                                 "day": reboot.get("day", ""), "time": reboot.get("time", "")},
             "iot_isolation": bool((s("admin/iot_security?form=enable") or {}).get("enable")),
+            "guest_access": guest_perm.get("access") == "on", "guest_wifi_on": guest_on,
+            "secure_sharing": share_auth == "on" if share_auth else None, "shares": [x for x in shares if x],
         }
 
     # ---- security fixes (each one setting, read back afterwards) -----------------------------------
     # Request formats from the router UI's own scripts: UPnP enable (classic write), WPS syspara_wps (classic write,
     # wait_time sent back unchanged), port triggering v2 update {key, new, old} with a throwaway key like the UI.
+    def guest_permissions(self) -> dict:
+        return self.call("admin/wireless?form=guest") or {}
+
+    def set_guest_access(self, on: bool) -> None:
+        """Guest Network > Guest Permissions: "Allow guests to access your local network". The UI sends access and
+        isolate together; isolate is sent back unchanged."""
+        cur = self.guest_permissions()
+        if "access" not in cur:
+            raise TplinkError("Could not read the guest permissions")
+        self.call("admin/wireless?form=guest", "write", access="on" if on else "off", isolate=cur.get("isolate", "off"))
+        after = self.guest_permissions()
+        if (after.get("access") == "on") != on or after.get("isolate") != cur.get("isolate"):
+            raise TplinkError("The TP-Link Router did not change the guest permissions as expected")
+
     def set_upnp(self, on: bool) -> None:
         self.call("admin/upnp?form=enable", "write", enable="on" if on else "off")
         if ((self.call("admin/upnp?form=enable") or {}).get("enable") == "on") != on:

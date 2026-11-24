@@ -507,6 +507,8 @@ def create_app(port: int) -> Flask:
         with tplink_client().session() as t:
             if fid in ("tp-upnp-off", "tp-upnp-on"):
                 t.set_upnp(fid.endswith("on"))
+            elif fid in ("tp-guest-access-off", "tp-guest-access-on"):
+                t.set_guest_access(fid.endswith("on"))
             elif fid in ("tp-wps-off", "tp-wps-on"):
                 t.set_wps(fid.endswith("on"))
             elif fid.startswith(("tp-pt-off:", "tp-pt-on:")):
@@ -1640,9 +1642,10 @@ def health_checks(tp: dict, jio: dict) -> list:
         ftpex = next((x for x in st["services"] if x["protocol"] == "ftpex"), None)
         if ftpex and ftpex["enabled"]:
             add("warn", "FTP via Internet is on", "Plain FTP reachable from outside. Turn it off in USB > Sharing.")
+        guest_wifi = any(w.get("enabled") and "guest" in str(w.get("band", "")).lower() for w in tp.get("wifi") or [])
+        if st["folders"] and st.get("guest_access") and guest_wifi:
+            add("warn", "Guest Wi-Fi can reach the USB share", "Guests may access your home network. Turn it off on the Security page.")
         for f in st["folders"]:
-            if f["guest_network"]:
-                add("warn", f"Share {f['volume']} visible to guest Wi-Fi", "Turn off guest network access for this folder.")
             if f["authentication"] == "off" and st["auth"] != "on":
                 add("warn", f"Share {f['volume']} has no password")
 

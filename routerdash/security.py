@@ -138,6 +138,21 @@ def findings(tp: dict | None, tp_error: str, jio_details: dict | None, jio_forwa
                 add("tplink", "wifi", "bad", f"Weak Wi-Fi encryption ({w['band']})", "Use WPA2 or WPA3 (AES).", "tplink")
         if c.get("guestNetwork") == "unsafe":
             add("tplink", "wifi", "warn", "Guest network is not isolated or protected", "", "tplink")
+        if tp.get("guest_access") is not None:
+            shares = ", ".join(tp.get("shares") or []) or "the USB share"
+            add("tplink", "wifi", ("warn" if tp.get("guest_wifi_on") else "info") if tp["guest_access"] else "ok",
+                "Guests can reach your home network" if tp["guest_access"] else "Guests kept off your home network",
+                (f"Devices on guest Wi-Fi can reach your computers and {shares}." if tp.get("guest_wifi_on")
+                 else f"Guest Wi-Fi is off now - once it's on, guests could reach your computers and {shares}.")
+                if tp["guest_access"] else f"Guest Wi-Fi reaches the internet only, not your devices or {shares}.", "tplink",
+                fix("tp-guest-access-off", "Turn off", "Guests keep internet access but can no longer reach your computers, "
+                    "printers or the USB share.") if tp["guest_access"]
+                else fix("tp-guest-access-on", "Allow", "Guests will be able to reach your computers, printers and the USB share.", undo=True))
+        if tp.get("secure_sharing") is not None and tp.get("shares"):
+            add("tplink", "exposure", "ok" if tp["secure_sharing"] else "bad",
+                "USB share needs a password" if tp["secure_sharing"] else "USB share open without a password",
+                f"{', '.join(tp['shares'])}: only the share accounts can open it." if tp["secure_sharing"]
+                else f"Anyone on the home network can open {', '.join(tp['shares'])}. Turn on Secure Sharing (USB > Sharing Access).", "tplink")
         add("tplink", "wifi", "ok" if tp["iot_isolation"] else "info", "IoT isolation " + ("on" if tp["iot_isolation"] else "off"),
             "Smart devices on the IoT network can't reach your computers and phones." if tp["iot_isolation"] else "")
 
