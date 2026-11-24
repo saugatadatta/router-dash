@@ -287,6 +287,13 @@ def create_app(port: int) -> Flask:
         result = test_login(router)
         if not result["ok"]:
             store.set_password(router + "_previous", current)  # keep the old one so the user can recover
+            if router == "jio":
+                # The gateway can answer "saved" and keep the old password. Go straight back to the old one:
+                # every background read would otherwise retry the refused new one and trigger its login lock.
+                # (The refused new password is now on hold, so it isn't tried again by accident.)
+                store.set_password(router, current)
+                result = {"ok": False, "message": "The Jio Gateway did not accept the new password, so RouterDash "
+                          "went back to the old one. Your Jio password is unchanged. (" + result["message"] + ")"}
         activity.add("ok" if result["ok"] else "error", router, "Change admin password",
                      "re-login works" if result["ok"] else "re-login failed: " + result["message"])
         _invalidate()

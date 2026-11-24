@@ -6,6 +6,7 @@ logs out again.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import ipaddress
 import json
@@ -29,6 +30,59 @@ _SHARED: dict = {"s": None, "key": None, "last": 0.0}
 
 class JioError(Exception):
     pass
+
+
+# ---- login stop after a refusal ------------------------------------------------------------
+# The gateway locks every login for ~10 minutes after a few wrong passwords, and attempts made during the lock
+# keep it going. So after ONE refused login, no more attempts: none at all while the gateway's lock lasts
+# ("retry after N seconds"), and none with that same password for LOGIN_HOLD seconds (saving a different
+# password ends that early). Kept in a file so the RouterDash app and any script importing this module
+# (probes, tests) all respect it. Holds a hash of the password, never the password.
+LOGIN_HOLD = 900
+
+
+def _block_file():
+    from .store import _config_dir   # local import: store has no dependency on this module
+    return _config_dir() / "jio_login_block.json"
+
+
+def _pw_id(pw: str) -> str:
+    return hashlib.sha256(("routerdash-jio:" + (pw or "")).encode()).hexdigest()[:16]
+
+
+def login_block(host: str, user: str, pw: str) -> str:
+    """Why Jio logins are paused right now; "" = go ahead."""
+    try:
+        b = json.loads(_block_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    left = int(b.get("until", 0) - time.time())
+    if b.get("host") != host or left <= 0:
+        return ""
+    if b.get("scope") == "password" and (b.get("user"), b.get("pw")) != (user, _pw_id(pw)):
+        return ""
+    until = time.strftime("%H:%M:%S", time.localtime(b["until"]))
+    tail = " or until a different password is saved in Settings" if b.get("scope") == "password" else ""
+    return f"{b.get('reason', 'Jio login refused')}. RouterDash makes no Jio login attempt until {until}{tail}."
+
+
+def _set_login_block(host: str, user: str, pw: str, scope: str, seconds: int, reason: str) -> None:
+    f = _block_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"host": host, "user": user, "pw": _pw_id(pw), "scope": scope,
+                                   "until": time.time() + seconds, "reason": reason}), encoding="utf-8")
+        tmp.replace(f)
+    except OSError:
+        pass
+
+
+def clear_login_block() -> None:
+    try:
+        _block_file().unlink()
+    except OSError:
+        pass
 
 
 def _logout(s, cgi: str) -> None:
@@ -99,6 +153,9 @@ class Jio:
         self._reused = False
 
     def _login(self) -> None:
+        why = login_block(self.host, self.username, self.password)
+        if why:
+            raise JioError(why)
         try:
             self.s.get(self.host + "/", timeout=10)
             r = self.s.post(self.cgi, timeout=20, headers={"Referer": self.host + "/"}, data={
@@ -120,8 +177,16 @@ class Jio:
         except requests.RequestException as e:
             raise JioError(f"Jio router not reachable at {self.host}: {e}") from e
         if "logOut" not in r.text and "tf1_logoutAnchor" not in r.text:
-            msg = _first(re.findall(r'class="loginError"[^>]*>([^<]+)', r.text)) or "check username/password"
-            raise JioError(f"Jio login failed: {msg.strip()}")
+            msg = (_first(re.findall(r'class="loginError"[^>]*>([^<]+)', r.text)) or "check username/password").strip()
+            lock = re.search(r"retry after (\d+) seconds", msg)
+            if lock:   # the gateway's own lock: nobody may try until it ends
+                _set_login_block(self.host, self.username, self.password, "host", int(lock.group(1)) + 15,
+                                 f"Jio Gateway locked logins ({msg})")
+            else:      # this password was refused: don't try it again for a while
+                _set_login_block(self.host, self.username, self.password, "password", LOGIN_HOLD,
+                                 f"Jio login refused ({msg})")
+            raise JioError(f"Jio login failed: {msg}")
+        clear_login_block()
 
     # The gateway answers several requests at once: reading 4 pages in parallel took 13 s instead of 33 s for
     # the 19 pages RouterDash uses (8 at a time was slower again). Each worker gets its own copy of the session
@@ -466,16 +531,37 @@ class Jio:
         problem = jio_password_problem(new)
         if problem:
             raise JioError(problem)
-        page = self.page("changePassword.html", fresh=True)
-        m = re.search(r'name="token"\s+value="([a-z]+)"\s+id="tf1_token_changePassword"', page)
-        if not m:
-            raise JioError("Could not find the change-password form token")
-        self.post({
-            "button.changePassword.changePassword": "changwPwd",  # sic - matches the router UI
-            "thispage": "changePassword.html",
-            "adminNewPassword": "", "adminCnfPassword": "", "guestNewPassword": "", "guestCnfPassword": "",
-            "pwdExp": new, "pwdExpCnfm": new, "token": m.group(1),
-        }, "changePassword.html", ajax=True)
+        # Administration > Users > Edit (the logged-in user) > Save - the gateway's real password change.
+        # (changePassword.html is its "password expired" screen: it answers "saved" but changes nothing,
+        # with either of its forms - tried 24 Nov 2026.) Group and idle timeout are sent back unchanged.
+        page = self.page("users.html", fresh=True)
+        row = next((rid for rid, r in table_rows(page, with_ids=True) if r and r[0] == self.username), None)
+        if not row:
+            raise JioError(f"User {self.username} is not in the gateway's Users list")
+        n = _row_num(row, "users")
+        dialog = self.post({f"button.edit.users.users.{n}": "edit", "thispage": "users.html", "configRowId": n},
+                           "users.html", ajax=True)
+        group = re.search(r'(?is)<option\s+SELECTED\s+value="([^"]+)"', dialog)
+        timeout = re.search(r'name="loginTimeout"[^>]*value="(\d+)"', dialog)
+        access = re.search(r'name="enableAccess"\s+value="([^"]*)"', dialog)
+        if not (group and timeout and f'name="button.config.users.users.{n}"' in dialog and 'name="cfmPassword"' in dialog):
+            raise JioError("The gateway's Edit user dialog looks different than expected - nothing was changed")
+        reply = self.post({
+            "thispage": "users.html", "token": _popup_token(dialog),
+            "username": self.username, "password": new, "cfmPassword": new,
+            "groupname": group.group(1), "enableAccess": access.group(1) if access else "1",
+            "loginTimeout": timeout.group(1),
+            f"button.config.users.users.{n}": "Save",
+        }, "users.html")
+        self.last_reply = reply   # kept for diagnostics
+        # The gateway shows its result in a "msgError" box even on success. Only its explicit success text counts:
+        # a password it doesn't like (e.g. no special character) gets NO message at all and is not saved.
+        msg = " ".join(_plain_text(m) for m in re.findall(r'(?is)class="msg(?:Error|Success)"[^>]*>(.*?)</div>', reply))
+        msg = " ".join(msg.split())
+        if "updated successfully" not in msg.lower():
+            raise JioError("The Jio Gateway did not save the new password" + (f": {msg[:200]}" if msg else
+                           " (no confirmation - it silently refuses passwords it doesn't accept: use upper and lower "
+                           "case letters, a digit and a special character such as @ # $ !, and not a password it had before)"))
 
     # ---- routing -------------------------------------------------------------------------
     # Live tables come from Diagnostics (the gateway's "Display the IPv4 / IPv6 Routing Table" buttons - no
@@ -658,6 +744,8 @@ def jio_password_problem(pw: str) -> str:
         return "Jio passwords cannot contain spaces, quotes, | or ;"
     if "jiocentrum" in pw.lower():
         return "Jio does not allow passwords containing 'jiocentrum'."
+    if pw.isalnum():   # the gateway silently keeps the old password then (tested 24 Nov 2026)
+        return "Jio passwords need a special character, such as @ # $ !"
     return ""
 
 
