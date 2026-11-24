@@ -660,3 +660,7 @@ dialog .toast { position: fixed; }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 6px); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0s !important; animation-iteration-count: 1 !important; transition: none !important; } }
 .chart-legend .sw, #tooltip .tiprow .sw { width: 10px; height: 10px; border-radius: 3px; }
+/* Security page: findings carry a full explanation - let it wrap; chip + Open stay together on the right. */
+.seclist.wrap p { white-space: normal; overflow: visible; line-height: 1.45; }
+.seclist.wrap li { align-items: start; }
+.seclist.wrap li > .row { gap: 6px; flex-wrap: nowrap; padding-top: 2px; }

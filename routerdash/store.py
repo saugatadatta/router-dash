@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 import keyring
@@ -80,7 +81,10 @@ class Store:
         return keyring.get_password(SERVICE, router)
 
     def set_password(self, router: str, password: str) -> None:
+        old = keyring.get_password(SERVICE, router) if router in ROUTERS else None
         keyring.set_password(SERVICE, router, password)
+        if router in ROUTERS and password != old:     # for the Security page's "admin password age" (never the password)
+            self.set_value("password_set", {**(self.load().get("password_set") or {}), router: time.time()})
 
     def has_password(self, router: str) -> bool:
         return bool(self.get_password(router))

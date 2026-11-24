@@ -156,14 +156,17 @@ class Jio:
         why = login_block(self.host, self.username, self.password)
         if why:
             raise JioError(why)
+        form = {"thispage": "index.html", "users.username": self.username, "users.password": self.password,
+                "button.login.users.dashboard": "Login"}
         try:
-            self.s.get(self.host + "/", timeout=10)
-            r = self.s.post(self.cgi, timeout=20, headers={"Referer": self.host + "/"}, data={
-                "thispage": "index.html",
-                "users.username": self.username,
-                "users.password": self.password,
-                "button.login.users.dashboard": "Login",
-            })
+            # Straight to the login form: loading the login page first adds 1-4 s and isn't needed (measured:
+            # 9.9 s instead of 13.6 s). Should a firmware ever want that page's cookie first, a reply that is
+            # neither logged in nor a refusal is retried once the old way - never after a refusal.
+            r = self.s.post(self.cgi, timeout=30, headers={"Referer": self.host + "/"}, data=form)
+            refusal = (_first(re.findall(r'class="loginError"[^>]*>([^<]*)', r.text)) or "").strip()
+            if not _logged_in(r.text) and not refusal and "Active Session already exists" not in r.text:
+                self.s.get(self.host + "/", timeout=10)
+                r = self.s.post(self.cgi, timeout=30, headers={"Referer": self.host + "/"}, data=form)
             # Another admin session exists (e.g. the gateway's own web page, or a RouterDash process that
             # didn't log out): the UI then shows "Forced Login" and the session only becomes valid after
             # Continue. Send the same request its continueValidate() does, so this login takes over.
@@ -260,30 +263,15 @@ class Jio:
         mapt = form_values(self.page("maptConfiguration.html"))
         stats = self.statistics()
 
-        ipv6 = [a for a in _as_list(wan.get("IPv6 IP Address")) if not a.lower().startswith("fe80")]
-        v4 = _first(_as_list(wan.get("IPv4 IP Address"))) or ""
-        v4_ip = v4.split("/")[0].strip()
         return {
             "model": model,
             "firmware": firmware.strip(),
             "serial": serial.strip(),
-            "wan": {
-                "ipv4": v4_ip,
-                "ipv4_mask": v4.split("/")[1].strip() if "/" in v4 else "",
-                "cgnat": is_cgnat(v4_ip),
-                "ipv4_state": _first(_as_list(wan.get("IPv4 Connection State"))) or "",
-                "ipv6": ipv6,
-                "ipv6_state": _first(_as_list(wan.get("IPv6 Connection State"))) or "",
-                "ipv6_type": _first(_as_list(wan.get("IPv6 Connection Type"))) or "",
-                "gpon": _first(_as_list(wan.get("GPON State"))) or "",
-                "dns4": _first(_as_list(wan.get("IPv4 Primary DNS"))) or "",
-                "dns6": _first(_as_list(wan.get("IPv6 Primary DNS"))) or "",
-            },
+            "wan": _wan_info(wan),
             "lan_ipv6": {"address": lan6.get("StaticIp", ""), "prefix_len": lan6.get("PrefixLength", ""),
                           "prefix_delegation": lan6.get("prefixDelegation") == "1"},
             "mapt_enabled": mapt.get("enable") == "1",
-            "lan_clients": [{"ipv4": r[0], "ipv6": "" if r[1] == "Not Available" else r[1], "mac": r[2]}
-                            for r in lan_clients if len(r) >= 3],
+            "lan_clients": _lease_rows(lan_clients),
             "wifi": [{"ssid": r[0], "security": r[1]} for r in wifi if r],
             "ipv4_rules": rules["ipv4"],
             "ipv6_rules": rules["ipv6"],
@@ -628,6 +616,25 @@ class Jio:
         if any(r["id"] == route_id for r in self.routing_static()):
             raise JioError("The Jio Gateway did not delete the route")
 
+    # ---- Wi-Fi on / off (Advanced > Wi-Fi On/Off) -------------------------------------------------
+    def wifi_enabled(self) -> bool:
+        m = re.search(r'name="wifiOn"\s+value="(\d)"', self.page("wifiOnOff.html", fresh=True))
+        if not m:
+            raise JioError("Could not read the Jio Gateway's Wi-Fi switch")
+        return m.group(1) == "1"
+
+    def set_wifi_enabled(self, on: bool) -> None:
+        """The page's own form: wifiOn 1/0 + its token + Save. Every SSID of the gateway goes on or off together."""
+        page = self.page("wifiOnOff.html", fresh=True)
+        form = re.search(r'(?is)<form[^>]*id="tf1_frmWifiOnOff".*?</form>', page)
+        token = re.search(r'name="token"\s+value="([a-z]+)"', form.group(0)) if form else None
+        if not token or 'name="wifiOn"' not in form.group(0):
+            raise JioError("The Jio Gateway's Wi-Fi page looks different than expected - nothing was changed")
+        self.post({"thispage": "wifiOnOff.html", "token": token.group(1), "wifiOn": "1" if on else "0",
+                   "button.config.wifiOnOff.wifiOnOff": "Save"}, "wifiOnOff.html")
+        if self.wifi_enabled() != on:
+            raise JioError("The Jio Gateway did not change its Wi-Fi")
+
     def routing_static(self) -> list:
         rows = _table_cells(self.page("staticRouting.html", fresh=True))
         return [{"id": rid, "name": c[0], "destination": c[1], "mask": c[2]} for rid, c in rows if len(c) >= 7]
@@ -710,6 +717,60 @@ class Jio:
     def session_copy(self) -> tuple:
         """What a side request needs to use this login without holding the session lock."""
         return self.cgi, self.s.cookies.copy(), dict(self.s.headers)
+
+    # ---- live view: the often-changing part of the Jio page ---------------------------------
+    LIVE_PAGES = ("wanStatus.html", "lanDhcpLeasedClients.html", "wirelessClients.html", "deviceStatistics.html")
+
+    @classmethod
+    def live_from_pages(cls, pages: dict, ssids: list) -> dict:
+        """WAN state, leases, clients and port counters from pages read by fetch_pages() - same parsing as summary()."""
+        view = cls.__new__(cls)               # no session: page() only serves the pages handed in
+        view._cache = dict(pages)
+        wan = _wan_info(label_values(pages["wanStatus.html"]))
+        leases = _lease_rows(table_rows(pages["lanDhcpLeasedClients.html"]))
+        clients = view.clients(ssids)         # uses lanDhcpLeasedClients + wirelessClients from the cache
+        stats = view.statistics()             # uses deviceStatistics from the cache
+        return {"wan": wan, "lan_clients": leases, "clients": clients, "stats": stats}
+
+
+def fetch_pages(cgi: str, cookies, headers: dict, names, parallel: int = 4) -> dict | None:
+    """Reads pages with a copy of a kept login, without holding the session lock (so button actions never wait
+    behind a background read). None when any page comes back logged out - the caller then logs in again once."""
+    def get(name):
+        with requests.Session() as s:
+            s.headers.update(headers)
+            s.cookies.update(cookies)
+            try:
+                r = s.get(cgi, params={"page": name}, headers={"Referer": cgi}, timeout=20)
+            except requests.RequestException:
+                return name, None
+            return name, (r.text if _logged_in(r.text) else None)
+
+    with ThreadPoolExecutor(parallel) as ex:
+        out = dict(ex.map(get, names))
+    return out if all(v is not None for v in out.values()) else None
+
+
+def _wan_info(wan: dict) -> dict:
+    ipv6 = [a for a in _as_list(wan.get("IPv6 IP Address")) if not a.lower().startswith("fe80")]
+    v4 = _first(_as_list(wan.get("IPv4 IP Address"))) or ""
+    v4_ip = v4.split("/")[0].strip()
+    return {
+        "ipv4": v4_ip,
+        "ipv4_mask": v4.split("/")[1].strip() if "/" in v4 else "",
+        "cgnat": is_cgnat(v4_ip),
+        "ipv4_state": _first(_as_list(wan.get("IPv4 Connection State"))) or "",
+        "ipv6": ipv6,
+        "ipv6_state": _first(_as_list(wan.get("IPv6 Connection State"))) or "",
+        "ipv6_type": _first(_as_list(wan.get("IPv6 Connection Type"))) or "",
+        "gpon": _first(_as_list(wan.get("GPON State"))) or "",
+        "dns4": _first(_as_list(wan.get("IPv4 Primary DNS"))) or "",
+        "dns6": _first(_as_list(wan.get("IPv6 Primary DNS"))) or "",
+    }
+
+
+def _lease_rows(rows: list) -> list:
+    return [{"ipv4": r[0], "ipv6": "" if r[1] == "Not Available" else r[1], "mac": r[2]} for r in rows if len(r) >= 3]
 
 
 def read_utilization(cgi: str, cookies, headers: dict) -> dict:

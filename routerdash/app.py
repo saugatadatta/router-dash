@@ -18,17 +18,20 @@ from functools import wraps
 
 import qrcode
 import qrcode.image.svg
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request, send_file
 
 from .activity import ActivityLog
+from .events import Tracker, norm_mac
 from . import jio as jio_mod
 from .jio import Jio, JioError, jio_password_problem
 from .store import ROUTERS, Store
+from . import security as security_mod
 from . import tplink as tplink_mod
 from .tplink import TpLink, TplinkError, rewrite_endpoint
 
 store = Store()
 activity = ActivityLog(store.path.parent / "activity.jsonl")
+tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
 TOKEN = secrets.token_urlsafe(32)
 _cache: dict = {"t": 0.0, "data": None}
 _cache_lock = threading.Lock()
@@ -99,6 +102,7 @@ def _live_loop() -> None:
                 sample = t.live()
                 rates = sample.pop("client_rates", [])   # kept apart so the 10-min sample history stays small
                 _apply_renames(rates)
+                _track_tplink(rates, sample)
                 _live["samples"].append(sample)
                 _live["clients"], _live["clients_t"] = rates, sample["t"]
                 hist = _live["client_hist"]
@@ -115,6 +119,34 @@ def _live_loop() -> None:
             _live["error"] = None
         except Exception as e:  # noqa: BLE001
             _live["error"] = str(e)[:200]
+
+
+def _track_tplink(rates: list, sample: dict) -> None:
+    try:
+        tracker.observe("tplink", rates)
+        up = sample.get("wan_uptime_s")
+        up = int(up) if str(up or "").isdigit() else None
+        prev = tracker.state.get("tp_wan_uptime")
+        if up is not None:
+            if prev is not None and up + 30 < prev:
+                tracker.note("network", "tplink", "TP-Link Router's internet connection restarted",
+                             f"WAN connection up for {up} s (was {prev // 60} min)")
+            tracker.state["tp_wan_uptime"] = up
+    except Exception:  # noqa: BLE001 - tracking never breaks the live view
+        pass
+
+
+def _track_jio(clients: list, wan: dict | None = None) -> None:
+    try:
+        tracker.observe("jio", [{"mac": c.get("mac"), "ip": c.get("ipv4") or c.get("ip"), "name": c.get("name")} for c in clients])
+        if wan:
+            tracker.change("jio_wan4", wan.get("ipv4"), "jio", lambda a, b: f"Jio Gateway's IPv4 changed: {a} → {b}")
+            v6 = ", ".join(sorted(wan.get("ipv6") or []))
+            tracker.change("jio_wan6", v6, "jio", lambda a, b: "Jio Gateway's IPv6 changed", f"now {v6}")
+            tracker.change("jio_gpon", wan.get("gpon"), "jio", lambda a, b: f"Fibre (GPON) state: {a} → {b}",
+                           "O5 is in service; anything else means the fibre link is down or re-registering.")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def start_live() -> None:
@@ -416,6 +448,96 @@ def create_app(port: int) -> Flask:
         d = read_jio_details(fresh=request.args.get("fresh") == "1")
         return jsonify(d["data"] | {"cached_at": d["t"]})
 
+    # ---- Activity: devices seen and the event timeline (events.py) -----------------------------------------
+    @app.get("/api/activity")
+    def activity_feed():
+        since = int(request.args.get("since") or 0)
+        names = store.load().get("jio_names", {})
+        devs = tracker.devices()
+        for d in devs:
+            if d["router"] == "jio" and names.get(d["mac"]):
+                d["name"] = names[d["mac"]]
+        return jsonify(events=tracker.events(since=since, limit=400), alerts=tracker.open_alerts(), devices=devs,
+                       watching={r: tracker.last_obs.get(r, 0) for r in ("tplink", "jio")}, t=time.time())
+
+    @app.get("/api/activity/alerts")
+    def activity_alerts():
+        a = tracker.open_alerts()
+        return jsonify(count=len(a), latest=a[-5:])
+
+    @app.post("/api/activity/ack")
+    def activity_ack():
+        b = request.get_json() or {}
+        mac = norm_mac(b.get("mac") or "")
+        n = tracker.ack(mac)
+        if mac and b.get("trust"):
+            tracker.set_trust(mac, True)
+        return jsonify(ok=True, acked=n, alerts=tracker.open_alerts())
+
+    # ---- Config backups (TP-Link Router; the Jio Gateway has no backup function) -------------------------
+    @app.get("/api/backups")
+    def backups_list():
+        return jsonify(backups=list_backups())
+
+    @app.post("/api/backup/tplink")
+    @logged("tplink", "Config backup")
+    def backup_tplink():
+        with tplink_client().session() as t:
+            data, router_name = t.config_backup()
+        folder = BACKUP_DIR()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"tplink-{time.strftime('%Y%m%d-%H%M%S')}.bin"
+        (folder / name).write_bytes(data)
+        for old in [b["name"] for b in list_backups()][BACKUP_KEEP:]:
+            (folder / old).unlink(missing_ok=True)
+        note(f"{name} ({len(data) // 1024} KB, router file {router_name})")
+        return jsonify(ok=True, name=name, backups=list_backups())
+
+    @app.get("/api/backups/<name>")
+    def backup_file(name):
+        if not re.fullmatch(r"tplink-\d{8}-\d{6}\.bin", name) or not (BACKUP_DIR() / name).is_file():
+            abort(404)
+        return send_file(BACKUP_DIR() / name, as_attachment=True, download_name=name, mimetype="application/octet-stream")
+
+    # ---- Security fixes: one setting each, read back by the router module -------------------------------
+    @app.post("/api/security/fix")
+    @logged("tplink", "Security fix")
+    def security_fix():
+        fid = (request.get_json() or {}).get("fix", "")
+        with tplink_client().session() as t:
+            if fid in ("tp-upnp-off", "tp-upnp-on"):
+                t.set_upnp(fid.endswith("on"))
+            elif fid in ("tp-wps-off", "tp-wps-on"):
+                t.set_wps(fid.endswith("on"))
+            elif fid.startswith(("tp-pt-off:", "tp-pt-on:")):
+                t.set_port_trigger_enabled(fid.split(":", 1)[1], fid.startswith("tp-pt-on:"))
+            else:
+                abort(400, "Unknown fix")
+        note(fid)
+        with _security_lock:
+            _security.update(t=0.0)
+        return jsonify(ok=True)
+
+    @app.post("/api/security/fix-jio")
+    @logged("jio", "Security fix")
+    def security_fix_jio():
+        fid = (request.get_json() or {}).get("fix", "")
+        if fid not in ("jio-wifi-off", "jio-wifi-on"):
+            abort(400, "Unknown fix")
+        with jio_client().session() as j:
+            j.set_wifi_enabled(fid == "jio-wifi-on")
+        note(fid)
+        with _details_lock:
+            _details.update(t=0.0)          # the Jio details carry the Wi-Fi switch - read them again
+        with _security_lock:
+            _security.update(t=0.0)
+        return jsonify(ok=True)
+
+    # ---- Security overview (both routers, read only) ----------------------------------------------------
+    @app.get("/api/security")
+    def security_overview():
+        return jsonify(read_security(fresh=request.args.get("fresh") == "1"))
+
     # ---- Jio Gateway CPU / memory: always answers at once from the last reading; a reading takes ~9 s on
     # the gateway, so it is refreshed in the background - only while a page keeps asking (the Jio tab is open).
     @app.get("/api/jio/load")
@@ -507,17 +629,23 @@ def create_app(port: int) -> Flask:
     # ---- Jio Gateway clients: read fresh on demand (2 pages, ~3-6 s warm), names kept by RouterDash ----
     @app.get("/api/jio/clients")
     def jio_clients():
-        cached = (_cache["data"] or {}).get("jio") or {}
-        ssids = [w["ssid"] for w in cached.get("wifi", [])] or None
         with jio_client().session() as j:
-            rows = j.clients(ssids)
-        names = store.load().get("jio_names", {})
-        tp_mac = (((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("mac", "")
-        tp_mac = tp_mac.upper().replace("-", ":")
-        for c in rows:
-            c["name"] = names.get(c["mac"]) or ("TP-Link Router" if c["mac"] == tp_mac else "")
-            c["auto_name"] = c["mac"] == tp_mac and not names.get(c["mac"])
+            rows = j.clients(_jio_ssids() or None)
+        rows = _name_jio_clients(rows)
+        _track_jio(rows)
         return jsonify(clients=rows, t=time.time())
+
+    @app.get("/api/jio/live")
+    def jio_live():
+        """Instant: the last background reading of the often-changing Jio data; starts a new one when it is older
+        than JIO_LIVE_EVERY. Only asked while the Jio page is open, so nothing is read otherwise."""
+        now = time.time()
+        if (not _jio_live["running"] and now - _jio_live["t"] >= JIO_LIVE_EVERY
+                and now - _jio_live["t_err"] >= JIO_LIVE_EVERY * 2):
+            _jio_live["running"] = True
+            threading.Thread(target=_refresh_jio_live, name="routerdash-jio-live", daemon=True).start()
+        return jsonify(data=_jio_live["data"], t=_jio_live["t"], running=_jio_live["running"], error=_jio_live["error"],
+                       every=JIO_LIVE_EVERY)
 
     @app.post("/api/jio/clients/name")
     @logged("jio", "Clients: name a device")
@@ -704,6 +832,30 @@ def create_app(port: int) -> Flask:
                 t.set_port_forward_enabled(index, name, op == "enable")
             note(f"{name}: {op}d")
             return jsonify(ok=True, forwards=t.port_forwards(), t=time.time())
+
+    # ---- Fixed addresses (TP-Link Router DHCP reservations) --------------------------------------------
+    @app.get("/api/tplink/reservations")
+    def tp_reservations():
+        with tplink_client().session() as t:
+            return jsonify(reservations=t.reservations(), t=time.time())
+
+    @app.post("/api/tplink/reservations")
+    @logged("tplink", "Fixed address: add")
+    def tp_add_reservation():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            t.add_reservation(b.get("mac", ""), b.get("ip", ""), b.get("name", ""))
+            note(f"{b.get('name') or b.get('mac')}: {b.get('mac')} -> {b.get('ip')}")
+            return jsonify(ok=True, reservations=t.reservations(), t=time.time())
+
+    @app.post("/api/tplink/reservations/delete")
+    @logged("tplink", "Fixed address: remove")
+    def tp_delete_reservation():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            t.delete_reservation(b.get("mac", ""))
+            note(f"{b.get('name') or b.get('mac')} ({b.get('mac')})")
+            return jsonify(ok=True, reservations=t.reservations(), t=time.time())
 
     @app.get("/api/jio/forwards")
     def jio_forwards():
@@ -966,6 +1118,55 @@ JIO_LOAD_EVERY = 15
 _jio_load: dict = {"t": 0.0, "data": None, "history": deque(maxlen=40), "running": False, "error": None, "t_err": 0.0}
 
 
+# Jio Gateway live view (see /api/jio/live): WAN state, clients and port counters, every JIO_LIVE_EVERY seconds while
+# the Jio page is open. 4 pages in parallel, ~3.5 s, read with a copy of the kept login outside the session lock.
+JIO_LIVE_EVERY = 20
+_jio_live: dict = {"t": 0.0, "data": None, "running": False, "error": None, "t_err": 0.0}
+
+
+def _jio_ssids() -> list:
+    return [w["ssid"] for w in (((_cache["data"] or {}).get("jio") or {}).get("wifi") or [])]
+
+
+def _name_jio_clients(rows: list) -> list:
+    """Names kept by RouterDash (matched by MAC); the TP-Link Router's WAN port is recognised by its MAC."""
+    names = store.load().get("jio_names", {})
+    tp_mac = (((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("mac", "")
+    tp_mac = tp_mac.upper().replace("-", ":")
+    for c in rows:
+        c["name"] = names.get(c["mac"]) or ("TP-Link Router" if c["mac"] == tp_mac else "")
+        c["auto_name"] = c["mac"] == tp_mac and not names.get(c["mac"])
+    return rows
+
+
+def _refresh_jio_live() -> None:
+    try:
+        pages = None
+        for attempt in (1, 2):
+            with jio_client().session() as j:
+                if attempt == 2:
+                    j.page("lanStatus.html")          # logs in again if the kept session was dropped (once)
+                cgi, cookies, headers = j.session_copy()
+            pages = jio_mod.fetch_pages(cgi, cookies, headers, jio_mod.Jio.LIVE_PAGES)
+            if pages is not None:
+                break
+        if pages is None:
+            raise JioError("the Jio Gateway session dropped during the live read")
+        data = jio_mod.Jio.live_from_pages(pages, _jio_ssids())
+        data["clients"] = _name_jio_clients(data["clients"])
+        _track_jio(data["clients"], data["wan"])
+        now = time.time()
+        _jio_live.update(t=now, data=data, error=None)
+        with _cache_lock:                              # keep the summary current too (other tabs, the next render)
+            jio = (_cache["data"] or {}).get("jio")
+            if jio and "error" not in jio:
+                jio.update(wan=data["wan"], lan_clients=data["lan_clients"], stats=data["stats"])
+    except Exception as e:   # never surfaces as a page error - the page just keeps the last reading
+        _jio_live.update(error=str(e)[:200], t_err=time.time())
+    finally:
+        _jio_live["running"] = False
+
+
 def _refresh_jio_load() -> None:
     """One reading. The kept login is borrowed only for a moment; the ~9 s request runs without the lock,
     so other Jio Gateway reads go on meanwhile. If the login has expired, check it once and retry."""
@@ -988,6 +1189,71 @@ def _refresh_jio_load() -> None:
         _jio_load.update(error=str(e)[:200], t_err=time.time())
     finally:
         _jio_load["running"] = False
+
+
+# Config backups: the router's own encrypted backup file, kept next to the settings (newest BACKUP_KEEP).
+BACKUP_KEEP = 10
+
+
+def BACKUP_DIR():  # noqa: N802 - reads like a constant at the call sites
+    return store.path.parent / "backups"
+
+
+def list_backups() -> list:
+    try:
+        files = sorted(BACKUP_DIR().glob("tplink-*.bin"), reverse=True)
+    except OSError:
+        return []
+    return [{"name": f.name, "size": f.stat().st_size, "t": f.stat().st_mtime} for f in files]
+
+
+# Security overview: both routers read in parallel (TP-Link ~3 s; Jio details are reused when fresh), kept 2 minutes.
+SECURITY_TTL = 120
+_security: dict = {"t": 0.0, "data": None}
+_security_lock = threading.Lock()
+
+
+def read_security(fresh: bool = False) -> dict:
+    with _security_lock:
+        if not fresh and _security["data"] and time.time() - _security["t"] < SECURITY_TTL:
+            return _security["data"]
+        got: dict = {}
+
+        def tp_part():
+            try:
+                with tplink_client().session() as t:
+                    got["tp"] = t.security_info()
+            except Exception as e:  # noqa: BLE001
+                got["tp_error"] = str(e)[:200]
+
+        def jio_part():
+            try:
+                got["jio_details"] = read_jio_details()["data"]
+            except Exception as e:  # noqa: BLE001
+                got["jio_error"] = str(e)[:200]
+            try:
+                with jio_client().session() as j:
+                    got["jio_forwards"] = j.port_forwards()
+            except Exception as e:  # noqa: BLE001
+                got.setdefault("jio_error", str(e)[:200])
+
+        threads = [threading.Thread(target=f) for f in (tp_part, jio_part)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        jio_sum = (_cache["data"] or {}).get("jio") or {}
+        jio_sum = jio_sum if "error" not in jio_sum else {}
+        items = security_mod.findings(
+            got.get("tp"), got.get("tp_error", ""), got.get("jio_details"), got.get("jio_forwards"),
+            {"ipv6": jio_sum.get("ipv6_rules") or []} if jio_sum else None, jio_sum or None,
+            store.load().get("password_set") or {},
+            tp_wan_ipv4=(((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("ipv4")
+            or re.sub(r"^https?://|:\d+$", "", (got.get("tp") or {}).get("remote_address", "")))
+        data = {"t": time.time(), "findings": items, "tp": got.get("tp"), "tp_error": got.get("tp_error"),
+                "jio_error": got.get("jio_error")}
+        _security.update(t=data["t"], data=data)
+        return data
 
 
 def read_jio_details(fresh: bool = False) -> dict:
@@ -1043,6 +1309,16 @@ def collect() -> dict:
         th.join()
     if "error" not in out.get("jio", {"error": 1}):
         threading.Thread(target=_prefetch_details, name="routerdash-jio-details", daemon=True).start()
+    tp, jio = out.get("tplink", {}), out.get("jio", {})
+    if tp and "error" not in tp:
+        try:
+            tracker.observe("tplink", tp.get("clients") or [])
+            tracker.change("tp_wan6", tp.get("wan", {}).get("ipv6"), "tplink", lambda a, b: f"TP-Link Router's IPv6 changed: {a} → {b}",
+                           "Phones using the IPv6 literal (not the DDNS name) need their WireGuard config re-issued.")
+        except Exception:  # noqa: BLE001
+            pass
+    if jio and "error" not in jio:
+        _track_jio(_name_jio_clients([{"mac": c["mac"], "ipv4": c["ipv4"]} for c in jio.get("lan_clients") or []]), jio.get("wan"))
     out["checks"] = health_checks(out.get("tplink", {}), out.get("jio", {}))
     out["suggested_endpoint"] = suggested_endpoint(out.get("tplink", {}))
     return out

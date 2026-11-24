@@ -240,6 +240,21 @@ class TpLink:
         except Exception:  # noqa: BLE001
             return None
 
+    def config_backup(self) -> tuple[bytes, str]:
+        """The router's own configuration backup file (System > Backup & Restore > Back Up): the same multipart request
+        as the web UI's backup() - operation=backup, unencrypted, session cookie. ONLY "backup" is ever sent to this
+        form: the same endpoint also restores a file, and its sibling form resets to factory defaults."""
+        c = self._c
+        url = f"{c.host}/cgi-bin/luci/;stok={c._stok}/admin/firmware?form=config_multipart"
+        hdrs = {k: v for k, v in c._headers_request.items() if k.lower() != "content-type"}
+        hdrs["Cache-Control"] = "no-cache"
+        r = requests.post(url, files={"operation": (None, "backup")}, headers=hdrs, cookies={"sysauth": c._sysauth}, timeout=90)
+        body = r.content
+        if r.status_code != 200 or len(body) < 64 or body[:1] in (b"{", b"["):
+            raise TplinkError(f"The TP-Link Router did not return a backup file (HTTP {r.status_code}, {len(body)} bytes)")
+        m = re.search(r'filename="?([^";]+)', r.headers.get("Content-Disposition", ""))
+        return body, (m.group(1) if m else "config.bin")
+
     # ---- dashboard data -----------------------------------------------------
     def summary(self) -> dict:
         s = self.safe
@@ -597,6 +612,152 @@ class TpLink:
         if not 0 <= index < len(current):
             raise TplinkError("Route not found")
         self.call("admin/network?form=routes_static", "remove", key=uuid.uuid4().hex, index=index)
+
+    # ---- security overview (read only) --------------------------------------------------------------
+    # The router's own "Network Check" (avira_network_check: networkScanInfoGet - a plain read, nothing is scanned or
+    # changed) plus the settings behind each item.
+    CHECKUP = "admin/avira_network_check?form=avira_network_scan"
+
+    def security_info(self) -> dict:
+        s = self.safe
+
+        def v2_list(form):
+            r = self.v2_safe(form, {"operation": "load"}) or {}
+            lst = (r.get("data") or {}).get("list") or []
+            return list(lst.values()) if isinstance(lst, dict) else lst
+
+        net = s(self.CHECKUP, "networkScanInfoGet") or {}
+        remote = s("admin/administration?form=remote") or {}
+        sec = s("admin/security_settings?form=new_enable") or {}
+        dmz = s("admin/nat?form=dmz") or {}
+        pt = (s("admin/nat?form=pt", "load") or {}).get("list") or []
+        fw = s("admin/firmware?form=upgrade") or {}
+        auto = s("admin/firmware?form=auto_upgrade") or {}
+        reboot = s("admin/reboot?form=set") or {}
+        try:
+            forwards = self.port_forwards()
+        except TplinkError:
+            forwards = None
+        strength = lambda lst: [{"band": x.get("connType", ""), "score": int(x.get("pwdStrength") or 0),   # noqa: E731
+                                 "encryption": x.get("encryption", ""), "enabled": x.get("enable", True) is not False}
+                                for x in lst or []]
+        return {
+            "checkup": {k: v for k, v in net.items() if isinstance(v, str)},   # safe / unsafe per item, the router's own rating
+            "wifi_password": strength(net.get("wifiPwdStrengthList")),
+            "guest_password": strength(net.get("wifiGuestPwdStrengthList")),
+            "upnp": (s("admin/upnp?form=enable") or {}).get("enable") == "on",
+            "upnp_mappings": v2_list("v2/admin/upnp?form=service"),
+            "remote_admin": remote.get("enable") == "on" or bool(remote.get("remote")),
+            "remote_address": remote.get("web_address", ""),
+            "wan_ping": sec.get("wan_ping") == "on",
+            "spi_firewall": sec.get("enable") == "on",
+            "dmz": dmz.get("enable") == "on", "dmz_host": dmz.get("ipaddr", ""),
+            "port_triggers": [{"name": x.get("name", ""), "trigger": x.get("trigger_port", ""), "open": x.get("external_port", ""),
+                               "protocol": x.get("external_protocol", ""), "enabled": x.get("enable") == "on"} for x in pt],
+            "ipv6_openings": v2_list("v2/admin/nat?form=fr6"),
+            "port_forwards": forwards,
+            "firmware": {"version": fw.get("firmware_version", ""), "model": fw.get("model", ""), "hardware": fw.get("hardware_version", ""),
+                         "auto_upgrade": auto.get("enable") == "on", "auto_time": auto.get("time", "")},
+            "reboot_schedule": {"enabled": reboot.get("enable") == "on", "cycle": reboot.get("cycle", ""),
+                                "day": reboot.get("day", ""), "time": reboot.get("time", "")},
+            "iot_isolation": bool((s("admin/iot_security?form=enable") or {}).get("enable")),
+        }
+
+    # ---- security fixes (each one setting, read back afterwards) -----------------------------------
+    # Request formats from the router UI's own scripts: UPnP enable (classic write), WPS syspara_wps (classic write,
+    # wait_time sent back unchanged), port triggering v2 update {key, new, old} with a throwaway key like the UI.
+    def set_upnp(self, on: bool) -> None:
+        self.call("admin/upnp?form=enable", "write", enable="on" if on else "off")
+        if ((self.call("admin/upnp?form=enable") or {}).get("enable") == "on") != on:
+            raise TplinkError("The TP-Link Router did not change UPnP")
+
+    def wps(self) -> dict:
+        return self.call("admin/wireless?form=syspara_wps") or {}
+
+    def set_wps(self, on: bool) -> None:
+        cur = self.wps()
+        if "wps" not in cur:
+            raise TplinkError("Could not read the WPS setting")
+        self.call("admin/wireless?form=syspara_wps", "write", wait_time=cur.get("wait_time", ""), wps="on" if on else "off")
+        after = self.wps()
+        if (after.get("wps") == "on") != on or after.get("wait_time") != cur.get("wait_time"):
+            raise TplinkError("The TP-Link Router did not change WPS as expected")
+
+    PT = "v2/admin/nat?form=pt"
+
+    def port_triggers(self) -> list:
+        r = self.v2(self.PT, {"operation": "load"})
+        lst = (r.get("data") or {}).get("list") or []
+        return list(lst.values()) if isinstance(lst, dict) else lst
+
+    @staticmethod
+    def _pt_record(x: dict, key: str, enable: str | None = None) -> dict:
+        return {"key": key, "name": x.get("name", ""), "trigger_port": x.get("trigger_port", ""),
+                "trigger_protocol": x.get("trigger_protocol", ""), "external_port": x.get("external_port", ""),
+                "external_protocol": x.get("external_protocol", ""), "enable": enable or x.get("enable", "off")}
+
+    def set_port_trigger_enabled(self, name: str, on: bool) -> None:
+        before = self.port_triggers()
+        rec = next((x for x in before if x.get("name") == name), None)
+        if not rec:
+            raise TplinkError(f"No port trigger called {name}")
+        key = uuid.uuid4().hex[:21]
+        self.v2(self.PT, {"operation": "update", "key": key, "new": self._pt_record(rec, key, "on" if on else "off"),
+                          "old": self._pt_record(rec, key)})
+        after = self.port_triggers()
+        new = next((x for x in after if x.get("name") == name), None)
+        strip = lambda x: {k: v for k, v in x.items() if k not in ("enable", "key")}   # noqa: E731
+        if not new or (new.get("enable") == "on") != on or strip(new) != strip(rec) or len(after) != len(before):
+            raise TplinkError("The TP-Link Router did not change the port trigger as expected")
+
+    # ---- DHCP reservations (fixed addresses) ------------------------------------------------------
+    # The UI's dhcp module: v2 load / insert {index: 0, new: [record]}; classic remove {key, index}.
+    RES = "v2/admin/dhcps?form=reservation"
+
+    def reservations(self) -> list:
+        r = self.v2(self.RES, {"operation": "load"})
+        lst = (r.get("data") or {}).get("list") or []
+        lst = list(lst.values()) if isinstance(lst, dict) else lst
+        return [{"index": i, "mac": _mac(x.get("mac", "")), "ip": x.get("ip", ""), "name": x.get("hostname") or x.get("comment") or "",
+                 "enabled": x.get("enable") == "on"} for i, x in enumerate(lst)]
+
+    def add_reservation(self, mac: str, ip: str, name: str = "") -> None:
+        mac = _mac(mac)
+        if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", mac) or int(mac[:2], 16) & 1:
+            raise TplinkError("Enter the device's MAC address, like AA:BB:CC:11:22:33")
+        dhcp = self.call("admin/dhcps?form=setting") or {}
+        try:
+            addr = ipaddress.IPv4Address(ip.strip())
+            lan = ipaddress.IPv4Network(f"{dhcp.get('gateway', '192.168.0.1')}/24", strict=False)
+        except ValueError:
+            raise TplinkError("Enter an IPv4 address on the home network") from None
+        if addr not in lan or str(addr) in (dhcp.get("gateway"), str(lan.network_address), str(lan.broadcast_address)):
+            raise TplinkError(f"The address must be in {lan} (not the router's own or the network/broadcast address)")
+        current = self.reservations()
+        if any(r["mac"] == mac for r in current):
+            raise TplinkError("That device already has a fixed address - remove it first")
+        if any(r["ip"] == str(addr) for r in current):
+            raise TplinkError(f"{addr} is already reserved for another device")
+        name = re.sub(r"[^A-Za-z0-9 _.-]", "", name or "")[:32] or mac.replace(":", "")
+        self.v2(self.RES, {"operation": "insert", "index": 0, "new": [
+            {"key": uuid.uuid4().hex[:21], "hostname": name, "enable": "on", "ip": str(addr), "mac": mac.replace(":", "-")}]})
+        if not any(r["mac"] == mac and r["ip"] == str(addr) for r in self.reservations()):
+            raise TplinkError("The TP-Link Router did not add the fixed address")
+
+    def delete_reservation(self, mac: str) -> None:
+        mac = _mac(mac)
+        r = next((x for x in self.reservations() if x["mac"] == mac), None)
+        if not r:
+            raise TplinkError("No fixed address for that device")
+        self.call("admin/dhcps?form=reservation", "remove", key=uuid.uuid4().hex[:21], index=r["index"])
+        try:
+            after = self.reservations()
+        except Exception:  # noqa: BLE001 - the router ends the session after removing a reservation (seen 25 Nov 2026)
+            drop_shared()
+            self._c = self._shared_client()   # one new login, only to confirm
+            after = self.reservations()
+        if any(x["mac"] == mac for x in after):
+            raise TplinkError("The TP-Link Router did not remove the fixed address")
 
     # ---- port forwarding (NAT > Virtual Servers) -------------------------------------------------
     # Same requests as the router UI (index-*.js: load / insert {index:0, new: JSON} / remove {key, index} /
