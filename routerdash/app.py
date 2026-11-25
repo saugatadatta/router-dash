@@ -153,6 +153,96 @@ def start_live() -> None:
     if not _live["started"]:
         _live["started"] = True
         threading.Thread(target=_live_loop, name="routerdash-live", daemon=True).start()
+        threading.Thread(target=_wg_watchdog_loop, name="routerdash-wg-watchdog", daemon=True).start()
+
+
+# ---- WireGuard watchdog --------------------------------------------------------------------------------------
+# The TP-Link Router's WireGuard server sometimes stops completing handshakes until it is switched off and on (seen
+# 25 Nov 2026; other TP-Link models report the same). The router can't tell us it is stuck, so the watchdog restarts
+# it every N hours - only while nobody is connected (it waits, checking every 5 min), and never turns on a server that
+# was switched off. Runs while RouterDash runs, page open or not.
+WD_TICK, WD_WAIT_RECHECK, WD_HISTORY = 60, 300, 12
+_wd: dict = {"next_check": 0.0, "waiting_since": None, "waiting_for": "", "busy": False}
+
+
+def wd_settings() -> dict:
+    s = dict(store.load().get("wg_watchdog") or {})
+    s.setdefault("enabled", False)
+    s.setdefault("hours", 6)
+    s.setdefault("since", 0)
+    s.setdefault("history", [])
+    return s
+
+
+def wd_status(connected: list | None = None) -> dict:
+    s = wd_settings()
+    # one interval after the last restart, or after the watchdog was switched on if that is later
+    last = max(s["history"][0]["t"] if s["history"] else 0, s["since"])
+    return {"enabled": s["enabled"], "hours": s["hours"], "history": s["history"],
+            "last": s["history"][0] if s["history"] else None,
+            "next": (last + s["hours"] * 3600) if s["enabled"] else None,
+            "waiting_since": _wd["waiting_since"], "waiting_for": _wd["waiting_for"], "busy": _wd["busy"],
+            "connected": connected}
+
+
+def _wd_record(entry: dict) -> None:
+    s = wd_settings()
+    s["history"] = ([entry] + s["history"])[:WD_HISTORY]
+    store.set_value("wg_watchdog", s)
+
+
+def wg_restart(how: str, waited: float = 0) -> dict:
+    """Off, 3 s, on - then wait (up to 20 s) for the wg interface to be back. Recorded in the watchdog history."""
+    _wd["busy"] = True
+    try:
+        t0 = time.time()
+        with tplink_client().session() as t:
+            if not (t.call("admin/wireguard?form=config") or {}).get("enable"):
+                raise TplinkError("The WireGuard server is off - the watchdog never turns it on")
+            t.wg_set_server(enable=False)
+            time.sleep(3)
+            t.wg_set_server(enable=True)
+            back = None
+            for _ in range(10):
+                if any(r["interface"].startswith("wg") for r in t.routes()["system"]):
+                    back = round(time.time() - t0)
+                    break
+                time.sleep(2)
+        entry = {"t": time.time(), "how": how, "waited": round(waited), "back": back, "ok": back is not None}
+        _wd_record(entry)
+        _remote["result"] = None                       # the remote-access check reads fresh next time
+        msg = (f"restarted ({how}){f' after waiting {round(waited / 60)} min' if waited >= 60 else ''}; "
+               + (f"back in {back} s" if back is not None else "interface not back after 20 s"))
+        (activity.ok if back is not None else activity.error)("tplink", "WireGuard watchdog", msg)
+        return entry
+    finally:
+        _wd["busy"] = False
+        _wd["waiting_since"], _wd["waiting_for"] = None, ""
+
+
+def _wg_watchdog_loop() -> None:
+    while True:
+        time.sleep(WD_TICK)
+        try:
+            st = wd_status()
+            now = time.time()
+            if not st["enabled"] or _wd["busy"] or now < st["next"] or now < _wd["next_check"]:
+                continue
+            with tplink_client().session() as t:
+                on = bool((t.call("admin/wireguard?form=config") or {}).get("enable"))
+                sessions = t.vpn_connections("wireguard") if on else []
+            if not on:                                   # switched off by the user: leave it, look again later
+                _wd["next_check"] = now + WD_WAIT_RECHECK
+                continue
+            if sessions:                                 # never cut anyone off: wait and look again in 5 min
+                _wd["waiting_since"] = _wd["waiting_since"] or now
+                _wd["waiting_for"] = ", ".join(s["user"] for s in sessions)
+                _wd["next_check"] = now + WD_WAIT_RECHECK
+                continue
+            wg_restart("auto", now - _wd["waiting_since"] if _wd["waiting_since"] else 0)
+        except Exception as e:  # noqa: BLE001 - try again later
+            _wd["next_check"] = time.time() + WD_WAIT_RECHECK
+            activity.error("tplink", "WireGuard watchdog", str(e)[:200])
 
 
 def logged(router: str, action: str):
@@ -1192,6 +1282,41 @@ def create_app(port: int) -> Flask:
         note(msg)
         res = run_remote_check(auto_fix=False)
         return jsonify(ok=True, message=msg, check=res | {"auto_repair": bool(store.load().get("auto_repair"))})
+
+    @app.get("/api/wg/watchdog")
+    def wg_watchdog_get():
+        with tplink_client().session() as t:
+            connected = t.vpn_connections("wireguard")
+        return jsonify(wd_status(connected))
+
+    @app.post("/api/wg/watchdog")
+    def wg_watchdog_set():
+        b = request.get_json() or {}
+        s = wd_settings()
+        if "hours" in b:
+            if int(b["hours"]) not in (3, 6, 12, 24):
+                abort(400, "Choose 3, 6, 12 or 24 hours")
+            s["hours"] = int(b["hours"])
+        if "enabled" in b:
+            on = bool(b["enabled"])
+            if on and not s["enabled"]:
+                s["since"] = time.time()                  # the first restart is one interval from now
+            s["enabled"] = on
+        store.set_value("wg_watchdog", s)
+        activity.info("tplink", "WireGuard watchdog", f"{'on' if s['enabled'] else 'off'} · every {s['hours']} h")
+        return jsonify(wd_status())
+
+    @app.post("/api/wg/watchdog/restart")
+    @logged("tplink", "WireGuard: restart now")
+    def wg_watchdog_restart():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            connected = t.vpn_connections("wireguard")
+        if connected and not b.get("force"):
+            return jsonify(error="connected", connected=connected), 409
+        entry = wg_restart("manual")
+        note(f"back in {entry['back']} s" if entry["ok"] else "interface not back after 20 s")
+        return jsonify(wd_status([]) | {"entry": entry})
 
     @app.post("/api/remote/auto-repair")
     def remote_auto_repair():

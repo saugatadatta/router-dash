@@ -36,7 +36,9 @@ const P = {
   copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   wand: "M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5",
   sparkle: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
-  clip: "M9 3h6v4H9zM9 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-3M9 13h6M9 17h4", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  clip: "M9 3h6v4H9zM9 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-3M9 13h6M9 17h4",
+  heart: "M3 12h4l2-4 3 8 2-4h7M12 21s-7.5-4.6-9.5-9.5M21.5 11.5C19.5 16.4 12 21 12 21M3 8.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 9 2.5",
+  hourglass: "M6 2h12M6 22h12M7 2v4a5 5 0 0 0 5 5 5 5 0 0 0 5-5V2M7 22v-4a5 5 0 0 1 5-5 5 5 0 0 1 5 5v4", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   home: "M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", fiber: "M2 12h4l3-8 4 16 3-8h6",
   activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
@@ -1005,6 +1007,45 @@ async function loadWg() {
   if (!state.wg) $("#tab-wireguard").innerHTML = `<div class="empty">Reading WireGuard…</div>`;
   try { state.wg = await api("/api/wg"); renderWg(); } catch (e) { $("#tab-wireguard").innerHTML = errCard(e.message); }
   if (!state.remote || Date.now() / 1000 - state.remote.t > 120) loadRemote();   // check on every visit (cached 2 min)
+  loadWatchdog();
+}
+
+/* WireGuard watchdog: restarts the TP-Link Router's WireGuard server every N hours, only while nobody is connected. */
+async function loadWatchdog() {
+  try { state.wd = await api("/api/wg/watchdog"); state.wdError = null; } catch (e) { state.wdError = e.message; }
+  drawWatchdog();
+}
+function drawWatchdog() { const el = $("#wg-watchdog"); if (el) el.innerHTML = watchdogCard(); }
+function watchdogCard() {
+  const w = state.wd;
+  if (!w) return card("heart", "WireGuard watchdog", state.wdError ? `<p class="err">${esc(state.wdError)}</p>` : `<p class="muted">Reading…</p>`);
+  const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = (t) => { const d = new Date(t * 1000), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+    return d.toDateString() === now.toDateString() ? "Today" : d.toDateString() === y.toDateString() ? "Yesterday" : d.toLocaleDateString([], { day: "numeric", month: "short" }); };
+  const left = (t) => { const mins = Math.round(Math.max(0, t - Date.now() / 1000) / 60), h = Math.floor(mins / 60), m = mins % 60;
+    return mins < 1 ? "due now" : `in ${h ? `${h} h` : ""}${h && m ? " " : ""}${m || !h ? `${m} min` : ""}`; };
+  const conn = w.connected || [];
+  const sw = `<button class="switch${w.enabled ? " on" : ""}" role="switch" aria-checked="${w.enabled}" data-act="wd-toggle" title="Turn the watchdog ${w.enabled ? "off" : "on"}"><i></i></button>`;
+  const seg = `<div class="seg small" role="group" aria-label="Restart every">${[3, 6, 12, 24].map((h) => `<button data-act="wd-hours" data-h="${h}" aria-pressed="${w.hours === h}">${h} h</button>`).join("")}</div>`;
+  const last = w.last;
+  const stats = `<div class="wdstats">
+      <div class="wdst"><span>Next restart</span><b>${w.enabled && w.next ? esc(left(w.next)) : "—"}</b><small>${w.enabled && w.next ? `around ${esc(hhmm(w.next))}` : "watchdog is off"}</small></div>
+      <div class="wdst"><span>Last restart</span><b>${last ? `${esc(day(last.t))} ${esc(hhmm(last.t))}` : "—"}</b><small class="${last && last.ok ? "ok" : last ? "bad" : ""}">${last ? (last.ok ? `came back in ${last.back} s` : "not back after 20 s") : "none yet"}</small></div>
+      <div class="wdst"><span>Connected now</span><b>${conn.length} ${conn.length === 1 ? "device" : "devices"}</b><small>${conn.length ? esc(conn.map((c) => c.user).join(", ")) + " · restart waits" : "free to restart"}</small></div>
+    </div>`;
+  const wait = w.waiting_since ? `<div class="wdwait">${ico("hourglass")}<span>${esc(w.waiting_for || "A device")} is connected - the restart waits until it disconnects (checked every 5 min)</span></div>` : "";
+  const how = { auto: "Restarted", manual: "Restarted by you" };
+  const hist = (w.history || []).slice(0, 5).map((h) => `<div><time>${esc(day(h.t))} ${esc(hhmm(h.t))}</time><span class="${h.ok ? "ok" : "bad"}">${how[h.how] || "Restarted"}</span>
+      <span class="muted">· ${h.waited >= 60 ? `waited ${Math.round(h.waited / 60)} min · ` : ""}${h.ok ? `back in ${h.back} s` : "interface not back after 20 s"}</span></div>`).join("");
+  return card("heart", "WireGuard watchdog", `
+    <p class="muted small wdsub">Restarts the server now and then, so a stuck server doesn't lock you out. Only while nobody is connected; never turns on a server you switched off.</p>
+    <div class="wdbody${w.enabled ? "" : " off"}">
+      <div class="wdrow"><span>Restart every</span>${seg}</div>
+      ${stats}${wait}
+      ${hist ? `<div class="wdhist">${hist}</div>` : ""}
+    </div>
+    <div class="wdfoot"><p class="hint">Runs while RouterDash is running. A restart takes a few seconds and changes no settings.</p>
+      <button class="btn small" data-act="wd-restart"${w.busy ? " disabled" : ""}>${ico("refresh")}${w.busy ? "Restarting…" : "Restart now"}</button></div>`, sw);
 }
 function renderWg() {
   const w = state.wg; if (!w) return; const sv = w.server;
@@ -1020,6 +1061,7 @@ function renderWg() {
     </div>
     <div class="mt">${card("activity", "Active Sessions", `<div id="wg-sessions">${wgSessionsTable(sv.connected)}</div>`,
       `<span class="rchip done live"><span class="dot"></span>live · every 5 s</span>`)}</div>
+    <div class="mt" id="wg-watchdog">${watchdogCard()}</div>
     <div class="g2 mt">
       ${card("gear", "Server", `${kv([["Tunnel address", sv.address, 1], ["Public key", sv.public_key, 1], ["Router IPv6", w.wan_ipv6 || "none", 1], ["Last issued endpoint", w.issued_endpoint || "—", 1]])}
         <form class="form" data-form="wg-hostname"><label>Endpoint name (DDNS)
@@ -1934,6 +1976,24 @@ $("#content").addEventListener("click", async (e) => {
     case "diag-pick": { const i = $(`#diag-${b.dataset.r}-target`); if (i) { i.value = b.dataset.v; diagState(b.dataset.r).target = b.dataset.v; } break; }
     case "diag-run": diagRun(b.dataset.r); break;
     case "diag-stop": diagState(b.dataset.r).running = false; break;
+    case "wd-toggle": run(async () => { state.wd = { ...state.wd, ...(await api("/api/wg/watchdog", { enabled: !state.wd.enabled })) }; drawWatchdog();
+      toast(state.wd.enabled ? `Watchdog on - first restart in ${state.wd.hours} h` : "Watchdog off"); }); break;
+    case "wd-hours": run(async () => { state.wd = { ...state.wd, ...(await api("/api/wg/watchdog", { hours: Number(b.dataset.h) })) }; drawWatchdog(); }); break;
+    case "wd-restart": {
+      const go = async (force) => {
+        state.wd = { ...state.wd, busy: true }; drawWatchdog();
+        try { state.wd = await api("/api/wg/watchdog/restart", { force }); toast(state.wd.entry?.ok ? `WireGuard server restarted - back in ${state.wd.entry.back} s` : "Restarted, but the interface wasn't back after 20 s", !state.wd.entry?.ok); }
+        catch (e) {
+          if (/connected/.test(e.message) && !force) { state.wd.busy = false; drawWatchdog();
+            if (await confirmBox("Restart WireGuard server", "A device is connected right now. Restarting drops its tunnel for a few seconds; the WireGuard app reconnects by itself.", "Restart anyway", true)) return go(true);
+            return; }
+          toast(e.message, true);
+        }
+        drawWatchdog(); loadRemote(true);
+      };
+      if (await confirmBox("Restart WireGuard server", "Switch the WireGuard server off and on now? It takes a few seconds and changes no settings.", "Restart")) go(false);
+      break;
+    }
     case "act-filter": state.activityFilter = b.dataset.f; renderActivity(); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;
     case "act-trust": run(async () => { const r = await api("/api/activity/ack", { mac: b.dataset.mac, trust: true }); state.alertCount = r.alerts.length; await loadActivity(); toast(b.dataset.mac ? "Device trusted" : "All marked as known"); }); break;
