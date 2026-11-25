@@ -563,16 +563,24 @@ class Jio:
         return _plain_text(r.text)
 
     # Diagnostics page tools that only report (no settings change). Button names are the gateway's own.
+    # tool -> (button, the field that carries the target or None). Ping / traceroute take "ip" (IPv4 form and IPv6
+    # form alike); DNS lookup takes "nslookup".
     DIAG_TOOLS = {
-        "ping": ({"button.ping.diagDisplay": "ping"}, True),
-        "route4": ({"button.ipv4RouteDisplay.diagDisplay": "ipv4Routing"}, False),
-        "route6": ({"button.ipv6RouteDisplay.diagDisplay": "ipv6Routing"}, False),
+        "ping": ({"button.ping.diagDisplay": "ping"}, "ip"),
+        "ping6": ({"button.ping6.diagDisplay": "ping6"}, "ip"),
+        "traceroute": ({"button.traceroute.diagDisplay": "traceroute"}, "ip"),
+        "traceroute6": ({"button.traceroute6.diagDisplay": "traceroute6"}, "ip"),
+        "dns": ({"button.dnslookup.diagDisplay": "dnslookup"}, "nslookup"),
+        "route4": ({"button.ipv4RouteDisplay.diagDisplay": "ipv4Routing"}, None),
+        "route6": ({"button.ipv6RouteDisplay.diagDisplay": "ipv6Routing"}, None),
     }
 
     def diagnose(self, tool: str, target: str = "") -> str:
-        data, needs_target = self.DIAG_TOOLS[tool]
+        data, field = self.DIAG_TOOLS[tool]
         self.page("diagnostics.html", fresh=True)      # the UI opens the page before its buttons
-        return self._diag({**data, **({"ip": target} if needs_target else {})})
+        text = self._diag({**data, **({field: target} if field else {})})
+        # the gateway indents its result with tabs and ends lines with CR
+        return "\n".join(line.lstrip("\t") for line in text.replace("\r", "").splitlines()).strip()
 
     def routing(self) -> dict:
         self.prefetch(["staticRouting.html", "ipv6Routing.html", "routingMode.html"])
@@ -724,6 +732,98 @@ class Jio:
                                                  "button.delete.portForwarding.portForwarding": "delete"})
         if any(f["id"] == rule_id and f["service"] == rule["service"] for f in self.port_forwards(fresh=True)["forwards"]):
             raise JioError("The Jio Gateway did not delete the port forward")
+
+    # ---- Client Access Control (Security > Firewall): the gateway's own client list ------------------------
+    # One row per client it has seen: MAC, Action (Allow / Block), Alias (the device name), Description. The row's
+    # Edit dialog changes Alias + Description; Block / Allow is the row's Disable / Enable action (changeRowStauts).
+    CAC_PAGE = "clientAccessControl.html"
+
+    def access_clients(self, fresh: bool = False) -> dict:
+        page = self.page(self.CAC_PAGE, fresh=fresh)
+        rows = []
+        for tr in re.finditer(r'(?is)<tr class="gradeA" id="(\d+)" status="(\d)">(.*?)</tr>', page):
+            cells = [html.unescape(" ".join(re.sub(r"(?s)<[^>]+>", " ", c).split()))
+                     for c in re.findall(r"(?is)<td[^>]*>(.*?)</td>", tr.group(3))]
+            if len(cells) >= 3:
+                rows.append({"id": tr.group(1), "mac": cells[0].upper(), "action": cells[1], "name": cells[2],
+                             "descr": cells[3] if len(cells) > 3 else "", "blocked": cells[1].lower() != "allow"})
+        on = re.search(r'name="ClientAccessControlStatus"\s+value="(\d)"', page)
+        return {"enabled": bool(on and on.group(1) == "1"), "clients": rows}
+
+    def _cac_row(self, mac: str) -> dict:
+        mac = (mac or "").upper().replace("-", ":")
+        row = next((c for c in self.access_clients(fresh=True)["clients"] if c["mac"] == mac), None)
+        if not row:
+            raise JioError("That device is not in the Jio Gateway's client list (Security > Client Access Control)")
+        return row
+
+    def rename_client(self, mac: str, name: str) -> None:
+        """Client Access Control > Edit: the gateway's own name for the device (letters, digits, space - .)."""
+        name = (name or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .-]{0,63}", name):
+            raise JioError("Name: letters, digits, spaces, - or . (max 64)")
+        row = self._cac_row(mac)
+        n = row["id"]
+        dialog = self.post({f"button.edit.clientAccessControl.clientAccessControl.{n}": "edit", "thispage": self.CAC_PAGE,
+                            "configRowId": n}, self.CAC_PAGE, ajax=True)
+        self.post({"thispage": self.CAC_PAGE, "token": _popup_token(dialog), "alias": name, "descr": row["descr"],
+                   f"button.config.clientAccessControl.clientAccessControl.{n}": "Save"}, self.CAC_PAGE)
+        if self._cac_row(mac)["name"] != name:
+            raise JioError("The Jio Gateway did not save the new name")
+
+    def set_client_blocked(self, mac: str, blocked: bool) -> None:
+        """The row's Disable (block) / Enable (allow) action, then read back."""
+        row = self._cac_row(mac)
+        if row["blocked"] == blocked:
+            return
+        op = "disable" if blocked else "enable"
+        self._row_action(self.CAC_PAGE, {"clientAccessControl.checkbox": row["id"],
+                                         f"button.{op}.clientAccessControl.clientAccessControl": op})
+        if self._cac_row(mac)["blocked"] != blocked:
+            raise JioError(f"The Jio Gateway did not {'block' if blocked else 'allow'} the device")
+
+    # ---- LAN IPv4 Reserved IPs (fixed addresses) -----------------------------------------------------------
+    RES_PAGE = "lanIPv4ReservedIPs.html"
+
+    def reservations(self, fresh: bool = False) -> list:
+        return [{"id": _row_num(rid, "lanIPv4ReservedIPs"), "name": c[0], "ip": c[1], "mac": c[2].upper()}
+                for rid, c in _table_cells(self.page(self.RES_PAGE, fresh=fresh)) if len(c) >= 3]
+
+    def save_reservation(self, name: str, ip: str, mac: str, row_id: str = "-1") -> None:
+        """Add (row_id -1) or edit a reserved address with the gateway's own dialog, then read back."""
+        name, mac = (name or "").strip(), (mac or "").strip().upper().replace("-", ":")
+        if not name or len(name) > 32 or name[0] == " " or re.search(r"['\";|]", name):
+            raise JioError("Name: up to 32 characters, no quotes, | or ;")
+        _check_ip(ip, "ipv4")
+        if not ip.startswith("192.168.29."):
+            raise JioError("The address must be on the Jio Gateway's network (192.168.29.x)")
+        if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+            raise JioError("MAC address looks like AA:BB:CC:DD:EE:FF")
+        others = [r for r in self.reservations(fresh=True) if r["id"] != row_id]
+        if any(r["ip"] == ip for r in others):
+            raise JioError(f"{ip} is already reserved")
+        if any(r["mac"] == mac for r in others):
+            raise JioError(f"{mac} already has a fixed address")
+        if row_id == "-1":
+            dialog = self.post({"button.add.lanIPv4ReservedIPs.lanIPv4ReservedIPs.-1": "add", "thispage": self.RES_PAGE, "id": "-1"},
+                               self.RES_PAGE, ajax=True)
+        else:
+            dialog = self.post({f"button.edit.lanIPv4ReservedIPs.lanIPv4ReservedIPs.{row_id}": "edit", "thispage": self.RES_PAGE,
+                                "configRowId": row_id}, self.RES_PAGE, ajax=True)
+        reply = self.post({"thispage": self.RES_PAGE, "token": _popup_token(dialog), "Cname": name, "startAddr": ip,
+                           "macAddr": mac.lower(), f"button.config.lanIPv4ReservedIPs.lanIPv4ReservedIPs.{row_id}": "Save"},
+                          self.RES_PAGE)
+        if not any(r["ip"] == ip and r["mac"] == mac and r["name"] == name for r in self.reservations(fresh=True)):
+            why = _first(re.findall(r'(?is)class="msgError"[^>]*>(.*?)</', reply))
+            raise JioError(f"The Jio Gateway did not save the fixed address{': ' + _plain_text(why).strip() if why else ''}")
+
+    def delete_reservation(self, row_id: str) -> None:
+        if not any(r["id"] == row_id for r in self.reservations(fresh=True)):
+            raise JioError("That fixed address is not in the table")
+        self._row_action(self.RES_PAGE, {"lanIPv4ReservedIPs.checkbox": row_id,
+                                         "button.delete.lanIPv4ReservedIPs.lanIPv4ReservedIPs": "delete"})
+        if any(r["id"] == row_id for r in self.reservations(fresh=True)):
+            raise JioError("The Jio Gateway did not delete the fixed address")
 
     # ---- CPU / memory -----------------------------------------------------------------
     def session_copy(self) -> tuple:

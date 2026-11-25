@@ -55,7 +55,7 @@ const TABS = [
   { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
   { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
   { id: "routing", label: "Home Network", icon: "route", sub: "TP-Link Router: routing, port forwarding and fixed addresses (192.168.0.0/24 · home network)", group: "Manage" },
-  { id: "routing-jio", label: "Gateway Network", icon: "route", sub: "Jio Gateway: routing and port forwarding (192.168.29.0/24 · main gateway)", group: "Manage" },
+  { id: "routing-jio", label: "Gateway Network", icon: "route", sub: "Jio Gateway: routing, port forwarding and fixed addresses (192.168.29.0/24 · main gateway)", group: "Manage" },
   { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
   { id: "vpn", label: "VPN Merge", icon: "link", sub: "Multi-VPN clients on the TP-Link Router: profiles and which devices use them", group: "Manage" },
   { id: "diag", label: "Diagnostics", icon: "pulse", sub: "Ping, traceroute and route tables, run on the routers themselves - nothing is changed", group: "System" },
@@ -177,13 +177,12 @@ function showTab(id) {
   const section = id === "routing-jio" ? "routing" : id;       // both LAN entries draw into the one LAN section
   if (id === "routing" || id === "routing-jio") {
     state.routeTab = id === "routing-jio" ? "jio" : "tplink";
-    if (state.routeTab === "jio" && state.lanView === "addr") state.lanView = "routing";
   }
   $$(".tab").forEach((s) => (s.hidden = s.id !== `tab-${section}`));
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(),
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(),
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -735,21 +734,39 @@ function renderJioClients() {
   const t = $("#jio-clients-tile");
   if (t) { $(".value", t).innerHTML = tileValue(list.length, list.length === 1 ? "device" : "devices"); $(".meta", t).textContent = mix || "none connected"; }
   const rows = list.map((c) => {
-    const who = c.name ? `<strong>${esc(c.name)}</strong>` : `<strong class="muted">Unnamed device</strong>`;
-    const hint = [c.private_mac ? "private MAC (phone / laptop)" : "", c.auto_name ? "this is the TP-Link Router" : ""].filter(Boolean).join(" · ");
+    const who = (c.name ? `<strong>${esc(c.name)}</strong>` : `<strong class="muted">Unnamed device</strong>`) + (c.blocked ? ` ${chip("bad", "blocked")}` : "");
+    const hint = [c.private_mac ? "private MAC (phone / laptop)" : "", c.is_tplink ? "this is the TP-Link Router" : ""].filter(Boolean).join(" · ");
     const link = c.link === "wifi"
       ? `<div class="dev"><span>${ico("wifi")} ${esc(c.ssid)}</span><span class="muted small">${esc([c.band, c.security].filter(Boolean).join(" · "))}</span></div>`
       : `<div class="dev"><span>${ico("link")} Wired / DHCP lease</span><span class="muted small">no Wi-Fi association (wired, or left)</span></div>`;
     return `<tr${c.connected_s != null && c.connected_s < 900 ? ' class="fresh"' : ""}>
       <td><div class="devname"><div class="dev">${who}<span class="muted small"><span class="mono">${esc(c.mac)}</span>${hint ? ` · ${esc(hint)}` : ""}</span></div>
-        <button class="btn small ghost icon" data-act="jio-client-name" data-mac="${esc(c.mac)}" data-name="${esc(c.auto_name ? "" : c.name)}" title="Name this device" aria-label="Name ${esc(c.name || c.mac)}">${ico("edit")}</button></div></td>
-      <td>${link}</td><td class="mono nowrap">${esc(c.ipv4 || "—")}</td><td class="mono small">${esc(c.ipv6 ? shortV6(c.ipv6) : "—")}</td>
-      <td class="nowrap">${esc(c.connected || "—")}</td></tr>`;
+        <button class="btn small ghost icon" data-act="jio-client-name" data-mac="${esc(c.mac)}" data-name="${esc(c.in_access ? c.gw_name : c.auto_name ? "" : c.name)}" data-gw="${c.in_access ? 1 : 0}" title="Rename this device" aria-label="Rename ${esc(c.name || c.mac)}">${ico("edit")}</button></div></td>
+      <td>${link}</td><td class="mono nowrap">${esc(c.ipv4 || "—")}</td><td class="mono small nowrap">${esc(c.ipv6 ? shortV6(c.ipv6) : "—")}</td>
+      <td class="nowrap">${esc(c.connected || "—")}</td>
+      <td class="actions nowrap">${jioClientActions(c)}</td></tr>`;
   }).join("");
   el.innerHTML = card("users", `Clients (${list.length})${mix ? ` · ${mix}` : ""}`, list.length
-    ? `<div class="tablewrap"><table class="jio-clients"><thead><tr><th>Device</th><th>Connection</th><th>IPv4</th><th>IPv6</th><th>Connected for</th></tr></thead><tbody>${rows}</tbody></table></div>
-       <p class="hint">The Jio Gateway doesn't publish device names - name a device here (kept by RouterDash, matched by MAC). Joined in the last 15 min is highlighted.</p>`
+    ? `<div class="tablewrap"><table class="jio-clients"><thead><tr><th>Device</th><th>Connection</th><th>IPv4</th><th>IPv6</th><th>Connected for</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+       ${jioBlockedElsewhere(r)}
+       <p class="hint">Names come from the Jio Gateway's client list (Rename changes it there). Block uses its Client Access Control; the TP-Link Router can't be blocked here, as that would cut the whole home network. Joined in the last 15 min is highlighted.</p>`
     : `<div class="empty">No devices on the Jio Gateway</div>`, btn);
+}
+function jioClientActions(c) {
+  const res = (state.jioRes?.reservations || []).some((x) => x.mac === c.mac);
+  const fix = c.ipv4 && !res ? `<button class="btn small ghost" data-act="jres-keep" data-mac="${esc(c.mac)}" data-ip="${esc(c.ipv4)}" data-name="${esc(c.name || "")}" title="Always give it ${esc(c.ipv4)}">${ico("lock")}Fixed address</button>` : "";
+  if (c.is_tplink || !c.in_access) return fix;
+  return fix + (c.blocked
+    ? `<button class="btn small" data-act="jio-allow" data-mac="${esc(c.mac)}" data-name="${esc(c.name || c.mac)}">${ico("check")}Allow</button>`
+    : `<button class="btn small danger" data-act="jio-block" data-mac="${esc(c.mac)}" data-name="${esc(c.name || c.mac)}">${ico("unplug")}Block</button>`);
+}
+/* Blocked devices that aren't connected right now still need an Allow button. */
+function jioBlockedElsewhere(r) {
+  const here = new Set(r.clients.map((c) => c.mac));
+  const list = (r.access?.clients || []).filter((a) => a.blocked && !here.has(a.mac));
+  if (!list.length) return "";
+  return `<h4 class="sechead mt">Blocked, not connected now</h4>${table(["Device", "MAC", ""], list.map((a) =>
+    `<tr>${tdh(`<strong>${esc(a.name || "Unnamed")}</strong>`)}${td(a.mac, "mono nowrap")}<td class="actions"><button class="btn small" data-act="jio-allow" data-mac="${esc(a.mac)}" data-name="${esc(a.name || a.mac)}">${ico("check")}Allow</button></td></tr>`))}`;
 }
 async function loadJioDetails(fresh = false) {
   if (state.jioDetailsLoading) return;
@@ -1305,7 +1322,7 @@ function renderActivity() {
   const alertRow = (a) => { const d = r.devices.find((x) => x.mac === a.mac && x.router === a.router) || {};
     return `<li class="bad"><span class="sicon">${ico("alert")}</span><div><strong>${esc(a.title)}</strong><p>${esc(a.detail)} · ${esc(when(a.t))}</p></div>
       <span class="row"><button class="btn small" data-act="act-trust" data-mac="${esc(a.mac)}">${ico("check")}Trust</button>
-      ${a.router === "tplink" ? `<button class="btn small danger" data-act="act-block" data-mac="${esc(a.mac)}" data-name="${esc(d.name || a.mac)}" data-ip="${esc(d.ip || "")}">${ico("unplug")}Block</button>` : ""}</span></li>`; };
+      <button class="btn small danger" data-act="act-block" data-router="${esc(a.router)}" data-mac="${esc(a.mac)}" data-name="${esc(d.name || a.mac)}" data-ip="${esc(d.ip || "")}">${ico("unplug")}Block</button></span></li>`; };
   const seg = `<div class="seg" role="group">${[["all", "All"], ["devices", "Devices"], ["network", "Network"]].map(([k, l]) =>
     `<button data-act="act-filter" data-f="${k}" aria-pressed="${filt === k}">${l}</button>`).join("")}</div>`;
   const online = r.devices.filter((d) => d.online).length;
@@ -1316,7 +1333,7 @@ function renderActivity() {
     ${tile({ icon: "clock", label: "Watching", value: r.watching.tplink ? timeAgo(r.watching.tplink) : "—", small: true, meta: "Only while RouterDash is open", extra: `<div class="mt">${notifBtn}</div>` })}
   </div>
   ${r.alerts.length ? `<div class="mt">${card("alert", "New devices to review", `<ul class="seclist wrap">${r.alerts.slice().reverse().map(alertRow).join("")}</ul>
-      <p class="hint">Trust keeps the device as known. Block cuts its internet access on the TP-Link Router (it stays on Wi-Fi). To name it, use the TP-Link Router or Jio Gateway page.</p>`,
+      <p class="hint">Trust keeps the device as known. Block cuts it off on the router it joined (TP-Link: internet access; Jio: Client Access Control). To name it, use the TP-Link Router or Jio Gateway page.</p>`,
       `<button class="btn small" data-act="act-trust" data-mac="">${ico("check")}Trust all</button>`)}</div>` : ""}
   <div class="g2 mt">
     ${card("activity", "Timeline", evs.length ? `<ul class="seclist wrap timeline">${evs.slice(0, 200).map((e) => `<li class="${e.alert && !e.ack ? "bad" : ""}">
@@ -1334,25 +1351,25 @@ function renderActivity() {
    own page does); the Jio Gateway answers in one go. Targets are checked server-side (address or host name only). */
 const DIAG_TOOLS = {
   tplink: [["ping", "Ping"], ["traceroute", "Traceroute"]],
-  jio: [["ping", "Ping"], ["route4", "IPv4 routes"], ["route6", "IPv6 routes"]],
+  jio: [["ping", "Ping"], ["ping6", "Ping IPv6"], ["traceroute", "Traceroute"], ["traceroute6", "Traceroute IPv6"], ["dns", "DNS lookup"],
+        ["route4", "IPv4 routes"], ["route6", "IPv6 routes"]],
 };
 function diagState(r) {
   state.diag = state.diag || {
     tplink: { tool: "ping", target: "google.com", count: 4, size: 64, ttl: 20, out: "", running: false },
-    jio: { tool: "ping", target: "", out: "", running: false },
+    jio: { tool: "ping", target: "1.1.1.1", out: "", running: false },
   };
   return state.diag[r];
 }
-function diagPicks(r) {
-  const tpWan = state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
-  return r === "tplink"
-    ? [["Jio Gateway", "192.168.29.1"], ["1.1.1.1", "1.1.1.1"], ["google.com", "google.com"], ["Cloudflare IPv6", "2606:4700:4700::1111"]]
-    : [["TP-Link Router", tpWan], ["1.1.1.1", "1.1.1.1"], ["google.com", "google.com"]];
+function diagPicks(r, tool = "") {
+  if (r === "tplink") return [["Jio Gateway", "192.168.29.1"], ["1.1.1.1", "1.1.1.1"], ["google.com", "google.com"], ["Cloudflare IPv6", "2606:4700:4700::1111"]];
+  if (tool === "dns") return [["google.com", "google.com"], ["jio.com", "jio.com"], ["one.one.one.one", "one.one.one.one"]];
+  if (tool.endsWith("6")) return [["Cloudflare IPv6", "2606:4700:4700::1111"], ["Google IPv6", "2001:4860:4860::8888"], ["google.com", "google.com"]];
+  return [["1.1.1.1", "1.1.1.1"], ["8.8.8.8", "8.8.8.8"], ["google.com", "google.com"]];   // the TP-Link WAN doesn't answer pings
 }
 function diagCard(r) {
   const d = diagState(r), tp = r === "tplink";
-  if (!tp && !d.target) d.target = diagPicks("jio")[0][1];
-  const needsTarget = tp || d.tool === "ping";
+  const needsTarget = tp || !d.tool.startsWith("route");
   const tools = `<div class="seg small" role="group" aria-label="Tool">${DIAG_TOOLS[r].map(([v, l]) =>
     `<button data-act="diag-tool" data-r="${r}" data-tool="${v}" aria-pressed="${d.tool === v}"${d.running ? " disabled" : ""}>${l}</button>`).join("")}</div>`;
   const num = (k, label, lo, hi) => `<label class="diagnum">${label}<input id="diag-${r}-${k}" type="number" min="${lo}" max="${hi}" value="${esc(d[k])}"${d.running ? " disabled" : ""}></label>`;
@@ -1361,7 +1378,7 @@ function diagCard(r) {
     ? (tp ? `<button class="btn" data-act="diag-stop" data-r="${r}">${ico("x")}Stop</button>` : `<button class="btn spin" disabled>${ico("refresh")}Running…</button>`)
     : `<button class="btn primary" data-act="diag-run" data-r="${r}">${ico("play")}Run</button>`;
   const form = `<div class="diagform${tp ? "" : " short"}">${needsTarget ? `<label class="diagtarget">Target<input id="diag-${r}-target" value="${esc(d.target)}" placeholder="1.1.1.1 or google.com" spellcheck="false" autocomplete="off"${d.running ? " disabled" : ""}></label>` : `<span class="muted small diagtarget">Shows the gateway's ${d.tool === "route4" ? "IPv4" : "IPv6"} routing table.</span>`}${extra}${run}</div>`;
-  const picks = needsTarget ? `<div class="diagpicks">${diagPicks(r).map(([l, v]) => `<button class="pick" data-act="diag-pick" data-r="${r}" data-v="${esc(v)}"${d.running ? " disabled" : ""}>${esc(l)}</button>`).join("")}</div>` : "";
+  const picks = needsTarget ? `<div class="diagpicks">${diagPicks(r, d.tool).map(([l, v]) => `<button class="pick" data-act="diag-pick" data-r="${r}" data-v="${esc(v)}"${d.running ? " disabled" : ""}>${esc(l)}</button>`).join("")}</div>` : "";
   const note = tp ? "Output fills in while it runs - Stop at any time." : "The gateway answers in one go after a few seconds.";
   return card(tp ? "router" : "fiber", tp ? "TP-Link Router" : "Jio Gateway",
     `${tools}${form}${picks}<pre class="diagout" id="diag-${r}-out">${esc(d.out || "Results show here.")}</pre><p class="hint">${note}</p>`,
@@ -1492,17 +1509,17 @@ function renderBackups() {
 const routeSwitch = () => `<div class="toolbar mb"><div class="seg" role="group" aria-label="Section">
       <button data-act="lan-view" data-view="routing" aria-pressed="${state.lanView !== "forward" && state.lanView !== "addr"}">Routing</button>
       <button data-act="lan-view" data-view="forward" aria-pressed="${state.lanView === "forward"}">Port forwarding</button>
-      ${state.routeTab === "jio" ? "" : `<button data-act="lan-view" data-view="addr" aria-pressed="${state.lanView === "addr"}">Fixed addresses</button>`}</div>
+      <button data-act="lan-view" data-view="addr" aria-pressed="${state.lanView === "addr"}">Fixed addresses</button></div>
   <span class="muted small">${state.routeTab === "jio" ? "Jio Gateway · 192.168.29.0/24" : "TP-Link Router · 192.168.0.0/24"}</span></div>`;
 /* LAN Config = router (TP-Link | Jio) x section (Routing | Port forwarding); each view reads its own data when opened. */
 function loadLanView() {
-  if (state.lanView === "addr") return state.routeTab === "jio" ? renderAddresses() : loadTpReservations();
+  if (state.lanView === "addr") return state.routeTab === "jio" ? loadJioReservations() : loadTpReservations();
   if (state.lanView === "forward") return state.routeTab === "jio" ? loadJioForwards() : loadTpForwards();
   if (state.routeTab === "jio") return loadJioRouting();
   renderRouting();
 }
 function lanOpen() {
-  const have = state.lanView === "addr" ? (state.routeTab === "jio" || state.tpRes) : state.lanView === "forward" ? (state.routeTab === "jio" ? state.jioFwd : state.tpFwd) : (state.routeTab === "jio" ? state.jioRouting : true);
+  const have = state.lanView === "addr" ? (state.routeTab === "jio" ? state.jioRes : state.tpRes) : state.lanView === "forward" ? (state.routeTab === "jio" ? state.jioFwd : state.tpFwd) : (state.routeTab === "jio" ? state.jioRouting : true);
   if (have) renderRouting(); else loadLanView();
 }
 function renderRouting(routes) {
@@ -1583,10 +1600,7 @@ async function loadTpReservations() {
 }
 function renderAddresses() {
   const el = $("#tab-routing"); if (!el || state.lanView !== "addr") return;
-  if (state.routeTab === "jio") {
-    el.innerHTML = routeSwitch() + card("lock", "Fixed addresses · Jio Gateway", `<p class="muted">Not offered here for the Jio Gateway. Only the TP-Link Router and the phone on Jio's Wi-Fi use its addresses; the TP-Link Router keeps 192.168.29.52 by itself.</p>`);
-    fillIcons(el); return;
-  }
+  if (state.routeTab === "jio") { renderJioReservations(el); return; }
   const r = state.tpRes, busy = state.tpResBusy;
   if (!r) { el.innerHTML = routeSwitch() + (state.tpResError ? errCard(state.tpResError) : `<div class="stale">${card("lock", "Fixed addresses", `<p class="muted">Reading the TP-Link Router…</p>`)}</div>`); fillIcons(el); return; }
   const norm = (m) => String(m || "").toUpperCase().replace(/-/g, ":");
@@ -1605,6 +1619,46 @@ function renderAddresses() {
        <td class="actions"><button class="btn small" data-act="res-keep" data-mac="${esc(norm(c.mac))}" data-ip="${esc(c.ip)}" data-name="${esc(c.name || "")}">${ico("lock")}Keep</button></td></tr>`), "Every connected device already has a fixed address"))}</div>
   </div>`;
   fillIcons(el);
+}
+
+/* Jio Gateway fixed addresses: Network > LAN > LAN IPv4 Reserved IPs (name, address, MAC), with its own Add / Edit / Delete. */
+async function loadJioReservations() {
+  if (state.jioResBusy) return;
+  state.jioResBusy = true; renderAddresses();
+  try { state.jioRes = await api("/api/jio/reservations"); state.jioResError = null; }
+  catch (e) { state.jioResError = e.message; }
+  finally { state.jioResBusy = false; renderAddresses(); if (state.tab === "jio") renderJioClients(); }
+}
+function renderJioReservations(el) {
+  const r = state.jioRes, busy = state.jioResBusy;
+  if (!r) { el.innerHTML = routeSwitch() + (state.jioResError ? errCard(state.jioResError) : `<div class="stale">${card("lock", "Fixed addresses", `<p class="muted">Reading the Jio Gateway…</p>`)}</div>`); fillIcons(el); return; }
+  const clients = state.jioClients?.clients || [];
+  const nameOf = (mac) => clients.find((c) => c.mac === mac)?.name || "";
+  const reserved = new Set(r.reservations.map((x) => x.mac));
+  const free = clients.filter((c) => c.mac && c.ipv4 && !reserved.has(c.mac) && c.ipv4.startsWith("192.168.29."));
+  el.innerHTML = `${routeSwitch()}<div class="${busy ? "stale" : ""}">
+    ${card("lock", `Fixed addresses (${r.reservations.length})`, table(["Device", "Address", "MAC", ""], r.reservations.map((x) => {
+      const tp = x.mac === r.tp_mac;
+      return `<tr>${tdh(`<strong>${esc(x.name)}</strong>${tp ? ` ${chip("info", "TP-Link Router")}` : nameOf(x.mac) && nameOf(x.mac) !== x.name ? `<br><span class="muted small">${esc(nameOf(x.mac))}</span>` : ""}`)}${td(x.ip, "mono nowrap")}${td(x.mac, "mono nowrap")}
+       <td class="actions"><button class="btn small icon ghost" title="Edit" aria-label="Edit fixed address" data-act="jres-edit" data-id="${esc(x.id)}">${ico("edit")}</button>
+       ${tp ? "" : `<button class="btn small icon danger" title="Remove" aria-label="Remove fixed address" data-act="jres-del" data-id="${esc(x.id)}" data-label="${esc(`${x.name} → ${x.ip}`)}">${ico("trash")}</button>`}</td></tr>`; }), "No fixed addresses") +
+      `<p class="hint">The Jio Gateway always gives these devices the same address. The TP-Link Router's own entry keeps its WAN address (192.168.29.52) steady, so it can't be removed here.</p>`,
+      `<button class="btn small primary" data-act="jres-new">${ico("plus")}New</button>`)}
+    ${free.length ? `<div class="mt">${card("users", "Keep a device's current address", table(["Device", "Now", ""], free.map((c) =>
+      `<tr>${tdh(`<strong>${esc(c.name || "Unnamed")}</strong><br><span class="mono muted small">${esc(c.mac)}</span>`)}${td(c.ipv4, "mono nowrap")}
+       <td class="actions"><button class="btn small" data-act="jres-keep" data-mac="${esc(c.mac)}" data-ip="${esc(c.ipv4)}" data-name="${esc(c.name || "")}">${ico("lock")}Keep</button></td></tr>`)))}</div>` : ""}
+  </div>`;
+  fillIcons(el);
+}
+function jioResForm(v = {}) {
+  const clients = state.jioClients?.clients || [];
+  formDialog({ title: `${v.id ? "Edit" : "New"} fixed address · Jio Gateway`, ok: v.id ? "Save" : "Add", body: `
+    <label>Device MAC <input name="mac" required list="jres-macs" value="${esc(v.mac || "")}" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off"></label>
+    <datalist id="jres-macs">${clients.map((c) => `<option value="${esc(c.mac)}">${esc(c.name || "")}</option>`).join("")}</datalist>
+    <div class="two"><label>Address <input name="ip" required value="${esc(v.ip || "")}" placeholder="192.168.29.x"></label>
+    <label>Name <input name="name" required maxlength="32" value="${esc(v.name || "")}" placeholder="e.g. SetTopBox"></label></div>
+    <p class="hint">An address on 192.168.29.x. The device moves to it at its next DHCP renewal (or reconnect).</p>`,
+    onSubmit: async (d) => { state.jioRes = await api("/api/jio/reservations", { ...d, id: v.id || "-1" }); renderAddresses(); return v.id ? "Fixed address saved" : "Fixed address added"; } });
 }
 
 // ---- Port forwarding: TP-Link Router (NAT > Virtual Servers) and Jio Gateway (Firewall > Port Forwarding) ----
@@ -1813,9 +1867,12 @@ $("#content").addEventListener("click", async (e) => {
     case "act-filter": state.activityFilter = b.dataset.f; renderActivity(); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;
     case "act-trust": run(async () => { const r = await api("/api/activity/ack", { mac: b.dataset.mac, trust: true }); state.alertCount = r.alerts.length; await loadActivity(); toast(b.dataset.mac ? "Device trusted" : "All marked as known"); }); break;
-    case "act-block": if (await confirmBox("Block device", `${b.dataset.name} will stay on Wi-Fi but lose internet access until you unblock it (TP-Link Router page).`, "Block", true))
-      run(async () => { await api("/api/tplink/clients/block", { mac: b.dataset.mac, name: b.dataset.name, ip: b.dataset.ip, blocked: true });
-        await api("/api/activity/ack", { mac: b.dataset.mac }); await loadActivity(); toast("Blocked"); }); break;
+    case "act-block": { const jio = b.dataset.router === "jio";
+      if (await confirmBox("Block device", jio ? `${b.dataset.name} will be blocked by the Jio Gateway's Client Access Control until you allow it again (Jio Gateway page).`
+        : `${b.dataset.name} will stay on Wi-Fi but lose internet access until you unblock it (TP-Link Router page).`, "Block", true))
+      run(async () => { if (jio) await api("/api/jio/access/block", { mac: b.dataset.mac, blocked: true });
+        else await api("/api/tplink/clients/block", { mac: b.dataset.mac, name: b.dataset.name, ip: b.dataset.ip, blocked: true });
+        await api("/api/activity/ack", { mac: b.dataset.mac }); await loadActivity(); toast("Blocked"); }); break; }
     case "sec-go": { const [tab, view] = b.dataset.tab.split(":"); if (view) state.lanView = view; showTab(tab); break; }
     case "sec-fix": if (await confirmBox(`${b.dataset.label}: ${b.dataset.title}`, b.dataset.confirm, b.dataset.label))
       run(async () => { await api(b.dataset.fix.startsWith("jio-") ? "/api/security/fix-jio" : "/api/security/fix", { fix: b.dataset.fix });
@@ -1824,6 +1881,16 @@ $("#content").addEventListener("click", async (e) => {
     case "lan-view": state.lanView = b.dataset.view; lanOpen(); break;
     case "fwd-reload": loadLanView(); break;
     case "res-reload": loadTpReservations(); break;
+    case "jres-new": jioResForm(); break;
+    case "jres-edit": jioResForm((state.jioRes?.reservations || []).find((x) => x.id === b.dataset.id)); break;
+    case "jres-keep": if (await confirmBox("Keep this address", `${b.dataset.name || b.dataset.mac} will always get ${b.dataset.ip} from the Jio Gateway.`, "Keep"))
+      run(async () => { state.jioRes = await api("/api/jio/reservations", { mac: b.dataset.mac, ip: b.dataset.ip, name: (b.dataset.name || "Device").slice(0, 32), id: "-1" });
+        renderAddresses(); if (state.tab === "jio") renderJioClients(); toast("Fixed address added"); }); break;
+    case "jres-del": if (await confirmBox("Remove fixed address", `${b.dataset.label}: the device keeps its address until its lease ends, then may get another one.`, "Remove", true))
+      run(async () => { state.jioRes = await api("/api/jio/reservations/delete", { id: b.dataset.id }); renderAddresses(); toast("Fixed address removed"); }); break;
+    case "jio-block": if (await confirmBox("Block device", `${b.dataset.name} will be blocked by the Jio Gateway's Client Access Control until you allow it again.`, "Block", true))
+      run(async () => { await api("/api/jio/access/block", { mac: b.dataset.mac, blocked: true }); await loadJioClients(); toast("Blocked"); }); break;
+    case "jio-allow": run(async () => { await api("/api/jio/access/block", { mac: b.dataset.mac, blocked: false }); await loadJioClients(); toast("Allowed again"); }); break;
     case "res-keep": if (await confirmBox("Keep this address", `${b.dataset.name || b.dataset.mac} will always get ${b.dataset.ip} from the TP-Link Router.`, "Keep"))
       run(async () => { state.tpRes = await api("/api/tplink/reservations", { mac: b.dataset.mac, ip: b.dataset.ip, name: b.dataset.name }); renderAddresses(); toast("Fixed address added"); }); break;
     case "res-del": if (await confirmBox("Remove fixed address", `${b.dataset.label}: the device keeps its address until its lease ends, then may get another one.`, "Remove", true))
@@ -1951,9 +2018,14 @@ $("#content").addEventListener("click", async (e) => {
           <label>Custom MAC <input name="custom" value="${esc(v.custom || "")}" placeholder="AA-BB-CC-11-22-33"></label>
           <p class="hint">The Jio Gateway gives out the router's address by this MAC, so changing it can change the router's IPv4 / IPv6 and break remote access until configs are re-issued.</p>`,
         onSubmit: (d) => internetSave("/api/tplink/internet/mac", { type: d.type, custom: d.custom.trim() }) }); break; }
-    case "jio-client-name": formDialog({ title: "Name Device", ok: "Save",
+    case "jio-client-name": if (b.dataset.gw === "1") { formDialog({ title: "Rename device", ok: "Save",
+        body: `<label>Name <input name="name" required maxlength="64" value="${esc(b.dataset.name)}" placeholder="e.g. Living room TV"></label>
+          <p class="hint">${esc(b.dataset.mac)} · saved on the Jio Gateway (its client list), so it shows there too. Letters, digits, spaces, - and .</p>`,
+        onSubmit: async (d) => { const a = await api("/api/jio/access/rename", { mac: b.dataset.mac, name: d.name });
+          if (state.jioClients) state.jioClients.access = a; await loadJioClients(); return `Renamed ${d.name.trim()}`; } }); break; }
+      formDialog({ title: "Name Device", ok: "Save",
       body: `<label>Name <input name="name" maxlength="40" value="${esc(b.dataset.name)}" placeholder="e.g. Living room TV"></label>
-        <p class="hint">${esc(b.dataset.mac)} · kept by RouterDash (the Jio Gateway has no device names). Leave empty to clear.</p>`,
+        <p class="hint">${esc(b.dataset.mac)} · not in the Jio Gateway's client list yet, so the name is kept by RouterDash. Leave empty to clear.</p>`,
       onSubmit: async (d) => { await api("/api/jio/clients/name", { mac: b.dataset.mac, name: d.name });
         const c = state.jioClients?.clients.find((x) => x.mac === b.dataset.mac); if (c) { c.name = d.name.trim(); c.auto_name = false; }
         renderJioClients(); return d.name.trim() ? `Named ${d.name.trim()}` : "Name cleared"; } }); break;

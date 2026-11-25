@@ -453,10 +453,11 @@ def create_app(port: int) -> Flask:
     def activity_feed():
         since = int(request.args.get("since") or 0)
         names = store.load().get("jio_names", {})
+        gw = {c["mac"]: c["name"] for c in ((_jio_access["data"] or {}).get("clients") or []) if c.get("name")}
         devs = tracker.devices()
         for d in devs:
-            if d["router"] == "jio" and names.get(d["mac"]):
-                d["name"] = names[d["mac"]]
+            if d["router"] == "jio" and (names.get(d["mac"]) or gw.get(d["mac"])):
+                d["name"] = names.get(d["mac"]) or gw[d["mac"]]
         return jsonify(events=tracker.events(since=since, limit=400), alerts=tracker.open_alerts(), devices=devs,
                        watching={r: tracker.last_obs.get(r, 0) for r in ("tplink", "jio")}, t=time.time())
 
@@ -563,6 +564,8 @@ def create_app(port: int) -> Flask:
         if tool not in jio_mod.Jio.DIAG_TOOLS:
             abort(400, "Unknown tool")
         target = diag_target(b.get("target", "")) if jio_mod.Jio.DIAG_TOOLS[tool][1] else ""
+        if tool in ("ping6", "traceroute6") and ":" not in target and not re.search(r"[a-z]", target):
+            abort(400, "IPv6 tools need an IPv6 address or a host name")
         with jio_client().session() as j:
             out = j.diagnose(tool, target)
         activity.add("info", "jio", f"Diagnostics: {tool}", target)
@@ -679,9 +682,14 @@ def create_app(port: int) -> Flask:
     def jio_clients():
         with jio_client().session() as j:
             rows = j.clients(_jio_ssids() or None)
+            if time.time() - _jio_access["t"] > JIO_ACCESS_EVERY:      # the gateway's names + blocked state
+                try:
+                    _jio_access.update(data=j.access_clients(fresh=True), t=time.time())
+                except Exception:  # noqa: BLE001 - names are a bonus; the client list still works
+                    pass
         rows = _name_jio_clients(rows)
         _track_jio(rows)
-        return jsonify(clients=rows, t=time.time())
+        return jsonify(clients=rows, t=time.time(), access=_jio_access["data"], tp_mac=_tp_wan_mac())
 
     @app.get("/api/jio/live")
     def jio_live():
@@ -713,6 +721,81 @@ def create_app(port: int) -> Flask:
         store.set_value("jio_names", names)
         note(f"{mac} -> {name or '(name cleared)'}")
         return jsonify(ok=True)
+
+    # ---- Jio Gateway: Client Access Control (names, block / allow) and fixed addresses ------------------------
+    def _jio_access_read(j) -> dict:
+        data = j.access_clients(fresh=True)
+        _jio_access.update(data=data, t=time.time())
+        return data
+
+    @app.get("/api/jio/access")
+    def jio_access():
+        with jio_client().session() as j:
+            return jsonify(_jio_access_read(j))
+
+    @app.post("/api/jio/access/rename")
+    @logged("jio", "Clients: rename on the gateway")
+    def jio_access_rename():
+        b = request.get_json() or {}
+        mac, name = norm_mac(b.get("mac") or ""), " ".join((b.get("name") or "").split())
+        with jio_client().session() as j:
+            j.rename_client(mac, name)
+            data = _jio_access_read(j)
+        names = store.load().get("jio_names", {})
+        if names.pop(mac, None) is not None:           # the gateway's name now applies everywhere
+            store.set_value("jio_names", names)
+        note(f"{mac} -> {name}")
+        return jsonify(data)
+
+    @app.post("/api/jio/access/block")
+    @logged("jio", "Clients: block / allow")
+    def jio_access_block():
+        b = request.get_json() or {}
+        mac, blocked = norm_mac(b.get("mac") or ""), bool(b.get("blocked", True))
+        if blocked:
+            tp_mac = _tp_wan_mac()
+            if not tp_mac:
+                raise ValueError("RouterDash doesn't know the TP-Link Router's WAN address yet - open the Overview once, then try again")
+            if mac == tp_mac:
+                raise ValueError("That is the TP-Link Router - blocking it would cut the internet for the whole home network")
+        with jio_client().session() as j:
+            j.set_client_blocked(mac, blocked)
+            data = _jio_access_read(j)
+        note(f"{'blocked' if blocked else 'allowed'} {mac}")
+        return jsonify(data)
+
+    @app.get("/api/jio/reservations")
+    def jio_reservations():
+        with jio_client().session() as j:
+            return jsonify(reservations=j.reservations(fresh=True), tp_mac=_tp_wan_mac())
+
+    @app.post("/api/jio/reservations")
+    @logged("jio", "Fixed addresses: save")
+    def jio_reservation_save():
+        b = request.get_json() or {}
+        rid = str(b.get("id") or "-1")
+        with jio_client().session() as j:
+            if rid != "-1":
+                cur = next((r for r in j.reservations(fresh=True) if r["id"] == rid), None)
+                if cur and cur["mac"] == _tp_wan_mac() and norm_mac(b.get("mac") or "") != cur["mac"]:
+                    raise ValueError("The TP-Link Router's fixed address keeps its MAC")
+            j.save_reservation(b.get("name", ""), (b.get("ip") or "").strip(), b.get("mac", ""), rid)
+            rows = j.reservations(fresh=True)
+        note(f"{b.get('name', '')} {b.get('ip', '')} {b.get('mac', '')}")
+        return jsonify(reservations=rows, tp_mac=_tp_wan_mac())
+
+    @app.post("/api/jio/reservations/delete")
+    @logged("jio", "Fixed addresses: delete")
+    def jio_reservation_delete():
+        rid = str((request.get_json() or {}).get("id") or "")
+        with jio_client().session() as j:
+            cur = next((r for r in j.reservations(fresh=True) if r["id"] == rid), None)
+            if cur and cur["mac"] == _tp_wan_mac():
+                raise ValueError("That is the TP-Link Router's fixed address - keep it, or its WAN address can change")
+            j.delete_reservation(rid)
+            rows = j.reservations(fresh=True)
+        note(f"deleted {cur['name'] if cur else rid}")
+        return jsonify(reservations=rows, tp_mac=_tp_wan_mac())
 
     # ---- Jio firewall -------------------------------------------------------------------------
     @app.get("/api/jio/firewall")
@@ -1170,6 +1253,9 @@ _jio_load: dict = {"t": 0.0, "data": None, "history": deque(maxlen=40), "running
 # the Jio page is open. 4 pages in parallel, ~3.5 s, read with a copy of the kept login outside the session lock.
 JIO_LIVE_EVERY = 20
 _jio_live: dict = {"t": 0.0, "data": None, "running": False, "error": None, "t_err": 0.0}
+# The gateway's Client Access Control list (device names, blocked or not): read with the client list, at most every 5 min
+JIO_ACCESS_EVERY = 300
+_jio_access: dict = {"t": 0.0, "data": None}
 
 
 def _jio_ssids() -> list:
@@ -1179,12 +1265,21 @@ def _jio_ssids() -> list:
 def _name_jio_clients(rows: list) -> list:
     """Names kept by RouterDash (matched by MAC); the TP-Link Router's WAN port is recognised by its MAC."""
     names = store.load().get("jio_names", {})
-    tp_mac = (((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("mac", "")
-    tp_mac = tp_mac.upper().replace("-", ":")
+    tp_mac = _tp_wan_mac()
+    access = {c["mac"]: c for c in ((_jio_access["data"] or {}).get("clients") or [])}
     for c in rows:
-        c["name"] = names.get(c["mac"]) or ("TP-Link Router" if c["mac"] == tp_mac else "")
-        c["auto_name"] = c["mac"] == tp_mac and not names.get(c["mac"])
+        a = access.get(c["mac"]) or {}
+        gw = a.get("name", "")
+        c["name"] = names.get(c["mac"]) or ("TP-Link Router" if c["mac"] == tp_mac else "") or gw
+        c["auto_name"] = not names.get(c["mac"])           # not named in RouterDash (gateway / TP-Link name or none)
+        c["gw_name"], c["in_access"], c["blocked"] = gw, bool(a), bool(a.get("blocked"))
+        c["is_tplink"] = c["mac"] == tp_mac
     return rows
+
+
+def _tp_wan_mac() -> str:
+    m = (((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("mac", "")
+    return m.upper().replace("-", ":")
 
 
 def _refresh_jio_live() -> None:
