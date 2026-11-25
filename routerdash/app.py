@@ -162,13 +162,14 @@ def start_live() -> None:
 # it every N hours - only while nobody is connected (it waits, checking every 5 min), and never turns on a server that
 # was switched off. Runs while RouterDash runs, page open or not.
 WD_TICK, WD_WAIT_RECHECK, WD_HISTORY = 60, 300, 12
-_wd: dict = {"next_check": 0.0, "waiting_since": None, "waiting_for": "", "busy": False}
+_wd: dict = {"next_check": 0.0, "waiting_since": None, "waiting_for": "", "busy": False, "step": ""}
 
 
 def wd_settings() -> dict:
     s = dict(store.load().get("wg_watchdog") or {})
     s.setdefault("enabled", False)
     s.setdefault("hours", 6)
+    s.setdefault("jio_rule", True)
     s.setdefault("since", 0)
     s.setdefault("history", [])
     return s
@@ -178,10 +179,10 @@ def wd_status(connected: list | None = None) -> dict:
     s = wd_settings()
     # one interval after the last restart, or after the watchdog was switched on if that is later
     last = max(s["history"][0]["t"] if s["history"] else 0, s["since"])
-    return {"enabled": s["enabled"], "hours": s["hours"], "history": s["history"],
+    return {"enabled": s["enabled"], "hours": s["hours"], "jio_rule": s["jio_rule"], "history": s["history"],
             "last": s["history"][0] if s["history"] else None,
             "next": (last + s["hours"] * 3600) if s["enabled"] else None,
-            "waiting_since": _wd["waiting_since"], "waiting_for": _wd["waiting_for"], "busy": _wd["busy"],
+            "waiting_since": _wd["waiting_since"], "waiting_for": _wd["waiting_for"], "busy": _wd["busy"], "step": _wd["step"],
             "connected": connected}
 
 
@@ -191,15 +192,49 @@ def _wd_record(entry: dict) -> None:
     store.set_value("wg_watchdog", s)
 
 
+def _jio_wg_rule_refresh(port: str) -> str:
+    """The Jio Gateway's inbound IPv6 allow rule for the WireGuard port, switched off and on again - the gateway can
+    stop letting WireGuard in until that is done (seen 26 Nov 2026). Returns what happened, for the history."""
+    with jio_client().session() as j:
+        svc = {s["name"] for s in j.services() if s["protocol"].upper() == "UDP" and _port_in(port, s["ports"])}
+        rules = [r for r in j.rules()["ipv6"] if r["service"] in svc and r["direction"] == "Inbound"
+                 and r["action"].startswith("Allow") and r["status"] == "Enabled"]
+        if not rules:
+            return "no enabled Jio rule to refresh"
+        for r in rules:
+            j.set_rule_enabled("ipv6", r["id"], False)
+        time.sleep(2)
+        for r in rules:
+            j.set_rule_enabled("ipv6", r["id"], True)
+        now = {r["id"]: r["status"] for r in j.rules()["ipv6"]}
+        off = [r["service"] for r in rules if now.get(r["id"]) != "Enabled"]
+        if off:
+            raise JioError(f"the Jio rule {', '.join(off)} did not come back on - turn it on in Gateway Firewall")
+        return "Jio rule refreshed"
+
+
+WD_CONFIRM = ("jio-ipv6", "tp-ipv6", "jio-rule", "wg-on")   # remote-access checks that must all be OK afterwards
+
+
 def wg_restart(how: str, waited: float = 0) -> dict:
-    """Off, 3 s, on - then wait (up to 20 s) for the wg interface to be back. Recorded in the watchdog history."""
-    _wd["busy"] = True
+    """1. WireGuard server off, 3 s, on, and its interface back (up to 20 s); 2. (when set) the Jio Gateway's IPv6
+    WireGuard rule off and on, read back; 3. the remote-access check run again to confirm every link is OK.
+    Each step is kept in the watchdog history (its log)."""
+    _wd["busy"], steps = True, []
+
+    def step(name: str, ok: bool, detail: str = "") -> None:
+        steps.append({"name": name, "ok": ok, "detail": detail})
+        _wd["step"] = name
+
     try:
         t0 = time.time()
+        _wd["step"] = "Restarting the WireGuard server"
         with tplink_client().session() as t:
-            if not (t.call("admin/wireguard?form=config") or {}).get("enable"):
+            cfg = t.call("admin/wireguard?form=config") or {}
+            if not cfg.get("enable"):
                 raise TplinkError("The WireGuard server is off - the watchdog never turns it on")
             t.wg_set_server(enable=False)
+            step("WireGuard server off", True)
             time.sleep(3)
             t.wg_set_server(enable=True)
             back = None
@@ -208,15 +243,32 @@ def wg_restart(how: str, waited: float = 0) -> dict:
                     back = round(time.time() - t0)
                     break
                 time.sleep(2)
-        entry = {"t": time.time(), "how": how, "waited": round(waited), "back": back, "ok": back is not None}
+        step("WireGuard server on", back is not None, f"interface back in {back} s" if back is not None else "interface not back after 20 s")
+        if wd_settings().get("jio_rule", True):
+            _wd["step"] = "Refreshing the Jio Gateway's IPv6 rule"
+            try:
+                step("Jio IPv6 rule off and on", True, _jio_wg_rule_refresh(str(cfg.get("listen_port") or "51820")))
+            except Exception as e:  # noqa: BLE001 - the TP-Link part is done; report the Jio part
+                step("Jio IPv6 rule off and on", False, str(e)[:160])
+        _wd["step"] = "Confirming with the remote-access check"
+        _remote["result"] = None
+        res = run_remote_check() or {}
+        by_id = {c["id"]: c for c in res.get("checks") or []}
+        bad = [by_id[k]["title"] for k in WD_CONFIRM if k in by_id and by_id[k]["level"] != "ok"]
+        missing = [k for k in WD_CONFIRM if k not in by_id]
+        confirmed = bool(by_id) and not bad and not missing
+        step("Remote access confirmed" if confirmed else "Remote access not confirmed", confirmed,
+             "Jio IPv6, router IPv6, Jio rule and WireGuard server all OK" if confirmed
+             else "; ".join(bad) or "the check could not read both routers")
+        entry = {"t": time.time(), "how": how, "waited": round(waited), "back": back, "steps": steps,
+                 "ok": all(s["ok"] for s in steps)}
         _wd_record(entry)
-        _remote["result"] = None                       # the remote-access check reads fresh next time
-        msg = (f"restarted ({how}){f' after waiting {round(waited / 60)} min' if waited >= 60 else ''}; "
-               + (f"back in {back} s" if back is not None else "interface not back after 20 s"))
-        (activity.ok if back is not None else activity.error)("tplink", "WireGuard watchdog", msg)
+        msg = (f"restarted ({how}){f' after waiting {round(waited / 60)} min' if waited >= 60 else ''}: "
+               + "; ".join(f"{s['name']}{' - ' + s['detail'] if s['detail'] else ''}" for s in steps[1:]))
+        (activity.ok if entry["ok"] else activity.error)("tplink", "WireGuard watchdog", msg)
         return entry
     finally:
-        _wd["busy"] = False
+        _wd["busy"], _wd["step"] = False, ""
         _wd["waiting_since"], _wd["waiting_for"] = None, ""
 
 
@@ -1285,6 +1337,8 @@ def create_app(port: int) -> Flask:
 
     @app.get("/api/wg/watchdog")
     def wg_watchdog_get():
+        if _wd["busy"]:                     # a restart holds the routers: answer at once with its progress
+            return jsonify(wd_status())
         with tplink_client().session() as t:
             connected = t.vpn_connections("wireguard")
         return jsonify(wd_status(connected))
@@ -1297,6 +1351,8 @@ def create_app(port: int) -> Flask:
             if int(b["hours"]) not in (3, 6, 12, 24):
                 abort(400, "Choose 3, 6, 12 or 24 hours")
             s["hours"] = int(b["hours"])
+        if "jio_rule" in b:
+            s["jio_rule"] = bool(b["jio_rule"])
         if "enabled" in b:
             on = bool(b["enabled"])
             if on and not s["enabled"]:

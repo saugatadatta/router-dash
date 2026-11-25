@@ -1030,21 +1030,29 @@ function watchdogCard() {
   const last = w.last;
   const stats = `<div class="wdstats">
       <div class="wdst"><span>Next restart</span><b>${w.enabled && w.next ? esc(left(w.next)) : "—"}</b><small>${w.enabled && w.next ? `around ${esc(hhmm(w.next))}` : "watchdog is off"}</small></div>
-      <div class="wdst"><span>Last restart</span><b>${last ? `${esc(day(last.t))} ${esc(hhmm(last.t))}` : "—"}</b><small class="${last && last.ok ? "ok" : last ? "bad" : ""}">${last ? (last.ok ? `came back in ${last.back} s` : "not back after 20 s") : "none yet"}</small></div>
+      <div class="wdst"><span>Last restart</span><b>${last ? `${esc(day(last.t))} ${esc(hhmm(last.t))}` : "—"}</b><small class="${last && last.ok ? "ok" : last ? "bad" : ""}">${last ? (last.ok ? (last.steps ? "confirmed working" : `came back in ${last.back} s`) : "needs a look - see its log") : "none yet"}</small></div>
       <div class="wdst"><span>Connected now</span><b>${conn.length} ${conn.length === 1 ? "device" : "devices"}</b><small>${conn.length ? esc(conn.map((c) => c.user).join(", ")) + " · restart waits" : "free to restart"}</small></div>
     </div>`;
   const wait = w.waiting_since ? `<div class="wdwait">${ico("hourglass")}<span>${esc(w.waiting_for || "A device")} is connected - the restart waits until it disconnects (checked every 5 min)</span></div>` : "";
-  const how = { auto: "Restarted", manual: "Restarted by you" };
-  const hist = (w.history || []).slice(0, 5).map((h) => `<div><time>${esc(day(h.t))} ${esc(hhmm(h.t))}</time><span class="${h.ok ? "ok" : "bad"}">${how[h.how] || "Restarted"}</span>
-      <span class="muted">· ${h.waited >= 60 ? `waited ${Math.round(h.waited / 60)} min · ` : ""}${h.ok ? `back in ${h.back} s` : "interface not back after 20 s"}</span></div>`).join("");
+  const how = { auto: "Automatic restart", manual: "Restart by you" };
+  // the log: one row per restart, opening to its steps (older entries from before the step log show a summary)
+  const stepsOf = (h) => h.steps || [{ name: "WireGuard server restarted", ok: h.ok, detail: h.ok ? `interface back in ${h.back} s` : "interface not back after 20 s" }];
+  const hist = (w.history || []).slice(0, 8).map((h, i) => `<details class="wdlog"${i === 0 && w.openFirst ? " open" : ""}>
+      <summary><time>${esc(day(h.t))} ${esc(hhmm(h.t))}</time><span class="wdhow">${how[h.how] || "Restart"}${h.waited >= 60 ? ` · waited ${Math.round(h.waited / 60)} min` : ""}</span>
+        ${h.ok ? chip("ok", h.steps ? "confirmed" : "done") : chip("bad", "needs a look")}${ico("chev")}</summary>
+      <ol>${stepsOf(h).map((s) => `<li class="${s.ok ? "ok" : "bad"}">${ico(s.ok ? "check" : "x")}<span><b>${esc(s.name)}</b>${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</span></li>`).join("")}</ol>
+    </details>`).join("");
+  const busy = w.busy ? `<div class="wdbusy">${ico("refresh")}<span>${esc(w.step || "Restarting")}…</span></div>` : "";
   return card("heart", "WireGuard watchdog", `
     <p class="muted small wdsub">Restarts the server now and then, so a stuck server doesn't lock you out. Only while nobody is connected; never turns on a server you switched off.</p>
     <div class="wdbody${w.enabled ? "" : " off"}">
       <div class="wdrow"><span>Restart every</span>${seg}</div>
+      <label class="checkline wdopt"><input type="checkbox" data-act="wd-jio" ${w.jio_rule ? "checked" : ""}> Also switch the Jio Gateway's IPv6 WireGuard rule off and on</label>
       ${stats}${wait}
-      ${hist ? `<div class="wdhist">${hist}</div>` : ""}
     </div>
-    <div class="wdfoot"><p class="hint">Runs while RouterDash is running. A restart takes a few seconds and changes no settings.</p>
+    ${busy}
+    ${hist ? `<h4 class="sechead mt">Watchdog log <span>each restart, step by step</span></h4><div class="wdhist">${hist}</div>` : ""}
+    <div class="wdfoot"><p class="hint">Runs while RouterDash is running. Each restart is confirmed with the remote-access check; it changes no settings.</p>
       <button class="btn small" data-act="wd-restart"${w.busy ? " disabled" : ""}>${ico("refresh")}${w.busy ? "Restarting…" : "Restart now"}</button></div>`, sw);
 }
 function renderWg() {
@@ -1981,15 +1989,21 @@ $("#content").addEventListener("click", async (e) => {
     case "wd-hours": run(async () => { state.wd = { ...state.wd, ...(await api("/api/wg/watchdog", { hours: Number(b.dataset.h) })) }; drawWatchdog(); }); break;
     case "wd-restart": {
       const go = async (force) => {
-        state.wd = { ...state.wd, busy: true }; drawWatchdog();
-        try { state.wd = await api("/api/wg/watchdog/restart", { force }); toast(state.wd.entry?.ok ? `WireGuard server restarted - back in ${state.wd.entry.back} s` : "Restarted, but the interface wasn't back after 20 s", !state.wd.entry?.ok); }
+        state.wd = { ...state.wd, busy: true, step: "Restarting the WireGuard server" }; drawWatchdog();
+        const poll = setInterval(async () => {          // live progress while the restart runs
+          try { const s = await api("/api/wg/watchdog"); if (s.busy && state.wd.busy) { state.wd = { ...state.wd, step: s.step }; drawWatchdog(); } } catch (_) { /* next tick */ }
+        }, 2000);
+        try { state.wd = { ...(await api("/api/wg/watchdog/restart", { force })), openFirst: true };
+          toast(state.wd.entry?.ok ? "WireGuard restarted and confirmed working" : "Restarted - one step needs a look (see the watchdog log)", !state.wd.entry?.ok); }
         catch (e) {
+          clearInterval(poll);
           if (/connected/.test(e.message) && !force) { state.wd.busy = false; drawWatchdog();
             if (await confirmBox("Restart WireGuard server", "A device is connected right now. Restarting drops its tunnel for a few seconds; the WireGuard app reconnects by itself.", "Restart anyway", true)) return go(true);
             return; }
-          toast(e.message, true);
+          state.wd.busy = false; toast(e.message, true);
         }
-        drawWatchdog(); loadRemote(true);
+        clearInterval(poll);
+        drawWatchdog(); loadRemote();      // the restart already ran the remote-access check: show its result
       };
       if (await confirmBox("Restart WireGuard server", "Switch the WireGuard server off and on now? It takes a few seconds and changes no settings.", "Restart")) go(false);
       break;
@@ -2179,6 +2193,11 @@ $("#content").addEventListener("click", async (e) => {
 });
 document.addEventListener("change", (e) => {
   const act = e.target.dataset.act;
+  if (act === "wd-jio") {
+    const on = e.target.checked;
+    api("/api/wg/watchdog", { jio_rule: on }).then((s) => { state.wd = { ...state.wd, ...s }; toast(on ? "Restarts also refresh the Jio rule" : "Restarts leave the Jio rule alone"); })
+      .catch((err) => { e.target.checked = !on; toast(err.message, true); });
+  }
   if (act === "auto-repair") {
     const on = e.target.checked;
     api("/api/remote/auto-repair", { on }).then(() => { if (state.remote) state.remote.auto_repair = on; toast(`Auto-repair ${on ? "on" : "off"}`); })
