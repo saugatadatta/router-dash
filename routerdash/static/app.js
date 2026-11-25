@@ -1385,7 +1385,7 @@ function diagCard(r) {
   const note = tp ? "Output fills in while it runs - Stop at any time." : "The gateway answers in one go after a few seconds.";
   return card(tp ? "router" : "fiber", tp ? "TP-Link Router" : "Jio Gateway",
     `${tools}${form}${picks}<pre class="diagout" id="diag-${r}-out">${esc(d.out || "Results show here.")}</pre><p class="hint">${note}</p>`,
-    `<span class="src ${r}">from ${tp ? "192.168.0.1" : "192.168.29.1"}</span>`);
+    `<span class="diaghost mono">${tp ? "192.168.0.1" : "192.168.29.1"}</span>`);
 }
 function renderDiag() {
   const el = $("#tab-diag"); if (!el) return;

@@ -790,3 +790,4 @@ dialog .toast { position: fixed; }
 input.pwg-flash { animation: pwg-flash 1s ease; }
 @keyframes pwg-flash { 0%, 60% { border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); } 100% { box-shadow: none; } }
 .pwgen [hidden] { display: none !important; }
+.diaghost { font-size: 12px; color: var(--muted); }
