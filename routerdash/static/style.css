@@ -324,6 +324,17 @@ strong { font-weight: 600; }
 .bandlegend span { display: inline-flex; align-items: center; gap: 6px; }
 .bandlegend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .sw.s3 { background: var(--series-3); }
+/* traffic the router could not name: neutral, with a dashed edge so it never reads as a series colour */
+.sw.su { background: color-mix(in srgb, var(--muted) 28%, transparent); outline: 1px dashed var(--muted); outline-offset: -1px; }
+.sw.s1.up { background: color-mix(in srgb, var(--series-1) 45%, transparent); }
+.chart .col.su { fill: color-mix(in srgb, var(--muted) 28%, transparent); stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 2; }
+.hbar .bar.split { background: color-mix(in srgb, var(--series-1) 45%, transparent); display: flex; overflow: hidden; }
+.hbar .bar.split .dn { display: block; height: 100%; background: var(--series-1); }
+.unkrow { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; font-size: 13px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--text-2); }
+.unkrow span:first-child { display: inline-flex; align-items: center; gap: 8px; }
+.unkrow .sw { width: 10px; height: 10px; border-radius: 3px; }
+.unkrow b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.card .seg.small button { padding: 3px 10px; font-size: 12px; }
 /* WireGuard devices */
 .peer-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .peer { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 99px; font-size: 12px; font-weight: 500;
@@ -667,7 +678,7 @@ dialog .toast { position: fixed; }
 
 /* Security page rows: fixed columns so status chips and buttons line up; source badge per finding */
 .secrows { display: grid; gap: 4px; }
-.secrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px 92px; gap: 10px; align-items: start; padding: 9px 8px; border-radius: 9px; }
+.secrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px minmax(92px, auto); gap: 10px; align-items: start; padding: 9px 8px; border-radius: 9px; }
 .secrow + .secrow { border-top: 1px solid var(--line); }
 .secrow.need { background: var(--warn-soft); border-top-color: transparent; }
 .secrow.need + .secrow { border-top-color: transparent; }
@@ -681,6 +692,17 @@ dialog .toast { position: fixed; }
 .secstate { justify-self: end; padding-top: 3px; }
 .secact { justify-self: end; }
 .secact .btn { white-space: nowrap; }
+.secact { display: flex; align-items: center; gap: 6px; }
+.secact .ackbtn { color: var(--muted); }
+.secact .ackbtn:hover { color: var(--text); }
+.ackitem { grid-column: 1 / -1; }
+.ackbadge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; white-space: nowrap; vertical-align: 1px;
+  background: color-mix(in srgb, var(--muted) 18%, transparent); color: var(--text-2); }
+.ackitem { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 5px 0; font-size: 12.5px; color: var(--text-2); }
+.ackitem > .ico { color: var(--muted); width: 14px; height: 14px; }
+.ackmain { line-height: 1.6; }
+.ackmain .src { vertical-align: 1px; }
+.ackmain .muted { white-space: nowrap; }
 .src { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
 .src.tplink { background: color-mix(in srgb, var(--series-1) 14%, transparent); color: color-mix(in srgb, var(--series-1) 70%, var(--text)); }
 .src.jio { background: color-mix(in srgb, var(--series-2) 16%, transparent); color: color-mix(in srgb, var(--series-2) 70%, var(--text)); }
@@ -701,3 +723,25 @@ dialog .toast { position: fixed; }
   .secact { grid-column: 2 / -1; justify-self: start; }
   .secact:empty { display: none; }
 }
+.hacts { display: flex; align-items: center; gap: 12px; flex: none; }
+/* Top apps: name above its bar, so the bar gets the card's full width even in the narrow column */
+.hbar.app { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.hbar.app .name { color: var(--text); }
+.unkrow { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+.unkrow .small { grid-column: 1; grid-row: 2; padding-left: 18px; }
+.unkrow b { grid-column: 2; grid-row: 1; }
+
+/* Diagnostics */
+.diagform { display: grid; grid-template-columns: minmax(0, 1fr) 76px 76px auto; gap: 8px; align-items: end; margin-top: 12px; }
+.diagform.short { grid-template-columns: minmax(0, 1fr) auto; }
+.diagform label { display: grid; gap: 4px; font-size: 12px; color: var(--text-2); }
+.diagform input { width: 100%; min-width: 0; }
+.diagform .btn { white-space: nowrap; }
+.diagform span.diagtarget { align-self: center; }
+.diagpicks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.diagpicks .pick { height: 24px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line); background: none; color: var(--text-2); font: 500 12px var(--font); cursor: pointer; }
+.diagpicks .pick:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
+.diagout { margin: 12px 0 0; min-height: 160px; max-height: 360px; overflow: auto; padding: 10px 12px; border-radius: 9px; background: var(--sunken);
+  font: 12px/1.55 var(--mono); color: var(--text); white-space: pre; tab-size: 4; }
+@container (max-width: 460px) { .diagform { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .diagform .diagtarget { grid-column: 1 / -1; } }
+@media (max-width: 720px) { .diagform { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .diagform .diagtarget { grid-column: 1 / -1; } }

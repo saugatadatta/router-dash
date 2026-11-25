@@ -257,7 +257,7 @@ def create_app(port: int) -> Flask:
         if period not in ("today", "week", "month"):
             abort(400, "period must be today, week or month")
         with tplink_client().session() as t:
-            return jsonify(t.traffic(period))
+            return jsonify(t.traffic_apps(period) if request.args.get("view") == "apps" else t.traffic(period))
 
     # ---- settings -------------------------------------------------------------------
     @app.get("/api/settings")
@@ -538,7 +538,53 @@ def create_app(port: int) -> Flask:
     # ---- Security overview (both routers, read only) ----------------------------------------------------
     @app.get("/api/security")
     def security_overview():
-        return jsonify(read_security(fresh=request.args.get("fresh") == "1"))
+        return jsonify(with_acks(read_security(fresh=request.args.get("fresh") == "1")))
+
+    # ---- Diagnostics: ping / traceroute run on the routers themselves (nothing is changed) ------------------
+    @app.post("/api/diag/tplink/<op>")
+    def diag_tplink(op):
+        if op not in ("start", "continue", "stop"):
+            abort(404)
+        b = request.get_json() or {}
+        tool, target = b.get("tool", "ping"), diag_target(b.get("target", ""))
+        if tool not in ("ping", "traceroute"):
+            abort(400, "Unknown tool")
+        num = lambda k, lo, hi, d: max(lo, min(hi, int(b.get(k) or d)))  # noqa: E731  (the router page's limits)
+        with tplink_client().session() as t:
+            res = t.diag(op, tool, target, count=num("count", 1, 50, 4), size=num("size", 4, 1472, 64), ttl=num("ttl", 1, 30, 20))
+        if op == "start":
+            activity.add("info", "tplink", f"Diagnostics: {tool}", target)
+        return jsonify(res)
+
+    @app.post("/api/diag/jio")
+    def diag_jio():
+        b = request.get_json() or {}
+        tool = b.get("tool", "ping")
+        if tool not in jio_mod.Jio.DIAG_TOOLS:
+            abort(400, "Unknown tool")
+        target = diag_target(b.get("target", "")) if jio_mod.Jio.DIAG_TOOLS[tool][1] else ""
+        with jio_client().session() as j:
+            out = j.diagnose(tool, target)
+        activity.add("info", "jio", f"Diagnostics: {tool}", target)
+        return jsonify(result=out, finish=True)
+
+    @app.post("/api/security/ack")
+    def security_ack():
+        """Acknowledge a finding (or undo). Keyed by router + title, so a finding whose title changes - a new
+        password score, a new port - shows again by itself."""
+        body = request.get_json() or {}
+        key = str(body.get("key", ""))[:300]
+        if "|" not in key:
+            abort(400, "Unknown finding")
+        acks = dict(store.load().get("security_ack") or {})
+        if body.get("on", True):
+            acks[key] = time.time()
+        else:
+            acks.pop(key, None)
+        store.set_value("security_ack", acks)
+        activity.add("info", key.split("|", 1)[0], "Security: " + ("acknowledged" if body.get("on", True) else "acknowledgement removed"),
+                     key.split("|", 1)[1])
+        return jsonify(with_acks(read_security()))
 
     # ---- Jio Gateway CPU / memory: always answers at once from the last reading; a reading takes ~9 s on
     # the gateway, so it is refreshed in the background - only while a page keeps asking (the Jio tab is open).
@@ -1253,9 +1299,38 @@ def read_security(fresh: bool = False) -> dict:
             tp_wan_ipv4=(((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("ipv4")
             or re.sub(r"^https?://|:\d+$", "", (got.get("tp") or {}).get("remote_address", "")))
         data = {"t": time.time(), "findings": items, "tp": got.get("tp"), "tp_error": got.get("tp_error"),
-                "jio_error": got.get("jio_error")}
+                "jio_error": got.get("jio_error"), "jio_complete": bool(jio_sum) and not got.get("jio_error")}
         _security.update(t=data["t"], data=data)
         return data
+
+
+def diag_target(v: str) -> str:
+    """An IPv4 / IPv6 address or a host name - nothing else reaches the routers' diagnostics."""
+    v = str(v or "").strip()
+    try:
+        return str(ipaddress.ip_address(v))
+    except ValueError:
+        pass
+    if re.fullmatch(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", v):
+        return v.lower()
+    abort(400, "Enter an IP address or a host name, such as 1.1.1.1 or google.com")
+
+
+def with_acks(data: dict) -> dict:
+    """The security findings with the user's acknowledgements applied (a copy - the cached read stays as read).
+    An acknowledgement is dropped once its finding is gone (fixed), but only after a complete read of that router,
+    so a failed read never clears it."""
+    acks = dict(store.load().get("security_ack") or {})
+    items = []
+    for f in data.get("findings") or []:
+        key = f"{f.get('router')}|{f.get('title')}"
+        items.append({**f, "key": key, "acked": acks.get(key) if f.get("level") != "ok" and key in acks else None})
+    present = {x["key"] for x in items if x["acked"]}
+    complete = {"tplink": not data.get("tp_error"), "jio": bool(data.get("jio_complete"))}
+    keep = {k: v for k, v in acks.items() if k in present or not complete.get(k.split("|", 1)[0], False)}
+    if keep != acks:
+        store.set_value("security_ack", keep)
+    return {**data, "findings": items}
 
 
 def read_jio_details(fresh: bool = False) -> dict:

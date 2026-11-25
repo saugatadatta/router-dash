@@ -562,6 +562,18 @@ class Jio:
             raise JioError("Jio session expired during diagnostics")
         return _plain_text(r.text)
 
+    # Diagnostics page tools that only report (no settings change). Button names are the gateway's own.
+    DIAG_TOOLS = {
+        "ping": ({"button.ping.diagDisplay": "ping"}, True),
+        "route4": ({"button.ipv4RouteDisplay.diagDisplay": "ipv4Routing"}, False),
+        "route6": ({"button.ipv6RouteDisplay.diagDisplay": "ipv6Routing"}, False),
+    }
+
+    def diagnose(self, tool: str, target: str = "") -> str:
+        data, needs_target = self.DIAG_TOOLS[tool]
+        self.page("diagnostics.html", fresh=True)      # the UI opens the page before its buttons
+        return self._diag({**data, **({"ip": target} if needs_target else {})})
+
     def routing(self) -> dict:
         self.prefetch(["staticRouting.html", "ipv6Routing.html", "routingMode.html"])
         v4_rows = _table_cells(self.page("staticRouting.html"))

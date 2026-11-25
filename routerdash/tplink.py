@@ -402,6 +402,56 @@ class TpLink:
             "top_devices": sorted(({"name": k, "bytes": v} for k, v in top.items()), key=lambda x: -x["bytes"])[:8],
         }
 
+    def traffic_apps(self, period: str = "today") -> dict:
+        """The same history by app (the router's Traffic Statistics > App view), in bytes. Each bucket names its top
+        two apps; traffic the router could not match to an app ("unknown", appid 0) is kept apart from the named ones.
+        available is False when this firmware has no app statistics, so the UI can leave the switch out."""
+        en = self.safe("admin/traffic?form=traffic_enable")
+        data = self.safe("admin/traffic?form=traffic_data", "get_app_traffic", appid="all", period_index="all", period_type=period)
+        top = self.safe("admin/traffic?form=top_list", "get_app_list", mac="all", period_index="all", period_type=period)
+        if en is None:
+            raise TplinkError("Could not read traffic statistics from the TP-Link Router - try again")
+        if not isinstance(data, dict) or "traffic_list" not in data:
+            return {"enabled": bool(en.get("enable")), "available": False, "period": period}
+        n = {"today": 24, "week": 7, "month": 30}.get(period, 24)
+        kib = lambda v: int(v or 0) * 1024  # noqa: E731
+        unknown = lambda name: str(name or "").lower() in ("unknown", "unknow", "")  # noqa: E731  ("unknow" = empty slot)
+        buckets = []
+        for b in (data.get("traffic_list") or [])[:n]:
+            slots = [(b.get("first_app_name"), kib(b.get("first_app_total"))), (b.get("second_app_name"), kib(b.get("second_app_total")))]
+            buckets.append({
+                "total": kib(b.get("total")),
+                "top": [{"name": nm, "bytes": v} for nm, v in slots if not unknown(nm) and v],
+                "unknown": sum(v for nm, v in slots if str(nm or "").lower() == "unknown"),
+                "other": kib(b.get("other_app_total")),
+            })
+        apps, unk = [], {"bytes": 0, "down": 0, "up": 0}
+        for a in ((top or {}).get("app_list") or []) if isinstance(top, dict) else []:
+            row = {"name": a.get("name", ""), "bytes": kib(a.get("total")), "down": kib(a.get("downs")), "up": kib(a.get("ups"))}
+            if a.get("appid") == 0 or unknown(row["name"]):
+                unk = {k: unk[k] + row[k] for k in unk}
+            elif row["bytes"]:
+                apps.append(row)
+        return {
+            "enabled": bool(en.get("enable")), "available": True, "period": period,
+            "total": kib(data.get("total_traffic")), "average": kib(data.get("average_traffic")),
+            "buckets": buckets, "top_apps": sorted(apps, key=lambda x: -x["bytes"]), "unknown": unk,
+        }
+
+    # ---- Diagnostics (System Tools > Diagnostics): ping / traceroute run on the router itself -------------
+    # Same requests as the router's page: start, then "continue" about once a second until finish == 1, then stop.
+    DIAG_PATH = "admin/diag?form=diag"
+
+    def diag(self, op: str, tool: str, target: str, count: int = 4, size: int = 64, ttl: int = 20) -> dict:
+        kind = {"ping": 0, "traceroute": 1}[tool]
+        fields: dict = {"type": kind, "ipaddr": target}
+        if op == "start":
+            fields.update({"ipaddr_ping": target, "count": count, "pktsize": size} if kind == 0
+                          else {"ipaddr_trace": target, "ttl": ttl})
+        r = self.call(self.DIAG_PATH, op, **fields) or {}
+        fin = r.get("finish")
+        return {"finish": str(fin) == "1", "result": r.get("result") or ""}
+
     def _traffic_or_none(self, period: str):
         try:
             return self.traffic(period)

@@ -6,7 +6,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const state = { summary: null, wg: null, logs: { source: "activity", entries: [], filter: "", level: "" },
-  traffic: { period: "today", data: null }, fwTab: "ipv4", lastConf: null, loading: false, tab: "overview" };
+  traffic: { period: "today", data: null, view: "devices", apps: null, appsAvail: null, appsT: 0 }, fwTab: "ipv4", lastConf: null, loading: false, tab: "overview" };
 
 // ---- icons (24px stroke) ----------------------------------------------------
 const P = {
@@ -24,6 +24,8 @@ const P = {
   info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
   plus: "M12 5v14M5 12h14", fwd: "M4 12h13M12 6l6 6-6 6M21 5v14", trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
   qr: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4h-4",
+  apps: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM17 14v6M14 17h6",
+  ack: "M22 11.1V12a10 10 0 1 1-5.9-9.1M22 4L12 14l-3-3",
   power: "M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10", chev: "M6 9l6 6 6-6", down: "M12 5v14M19 12l-7 7-7-7", up: "M12 19V5M5 12l7-7 7 7",
   wifi: "M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0M12 20h.01",
   disk: "M22 12H2M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6zM6 16h.01M10 16h.01",
@@ -34,7 +36,7 @@ const P = {
   copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   home: "M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", fiber: "M2 12h4l3-8 4 16 3-8h6",
-  activity: "M22 12h-4l-3 9L9 3l-3 9H2", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
+  activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
   sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
   toggleOn: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM16 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
@@ -52,10 +54,11 @@ const TABS = [
   { id: "security", label: "Security", icon: "lock", sub: "What other networks can reach, Wi-Fi, firmware and admin access - both routers", group: "Monitor" },
   { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
   { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
-  { id: "routing", label: "TP-Link LAN", icon: "route", sub: "TP-Link Router: routing, port forwarding and fixed addresses (192.168.0.0/24 · home network)", group: "Manage" },
-  { id: "routing-jio", label: "Jio LAN", icon: "route", sub: "Jio Gateway: routing and port forwarding (192.168.29.0/24 · main gateway)", group: "Manage" },
+  { id: "routing", label: "Home Network", icon: "route", sub: "TP-Link Router: routing, port forwarding and fixed addresses (192.168.0.0/24 · home network)", group: "Manage" },
+  { id: "routing-jio", label: "Gateway Network", icon: "route", sub: "Jio Gateway: routing and port forwarding (192.168.29.0/24 · main gateway)", group: "Manage" },
   { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
   { id: "vpn", label: "VPN Merge", icon: "link", sub: "Multi-VPN clients on the TP-Link Router: profiles and which devices use them", group: "Manage" },
+  { id: "diag", label: "Diagnostics", icon: "pulse", sub: "Ping, traceroute and route tables, run on the routers themselves - nothing is changed", group: "System" },
   { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity and the TP-Link system log", group: "System" },
   { id: "settings", label: "Settings", icon: "gear", sub: "Router addresses, logins and passwords", group: "System" },
 ];
@@ -159,7 +162,7 @@ function renderNav() {
   $("#nav").innerHTML = TABS.map((t) => {
     const head = t.group !== group ? `<div class="nav-group">${(group = t.group)}</div>` : "";
     const remote = state.remote || (typeof live !== "undefined" ? live.remote : null);
-    const secNeed = (state.security?.findings || []).filter((f) => f.level === "bad" || f.level === "warn").length;
+    const secNeed = (state.security?.findings || []).filter((f) => (f.level === "bad" || f.level === "warn") && !f.acked).length;
     const badge = t.id === "overview" && bad ? bad : t.id === "wireguard" && remote && remote.problems ? remote.problems
       : t.id === "security" ? secNeed : t.id === "activity" ? (state.alertCount || 0) : 0;
     const tone = t.id === "wireguard" && remote && remote.status === "warn" ? " warn" : "";
@@ -180,7 +183,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(),
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(),
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -817,13 +820,47 @@ function trafficChartCard(tr, cls = "", period = "today") {
   const data = tr.buckets.map((b, i) => ({ label: labels[i], value: b.total,
     range: period === "today" ? `${String(i).padStart(2, "0")}:00 – ${String((i + 1) % 24).padStart(2, "0")}:00` : labels[i],
     // stacked like the TP-Link page: other devices at the bottom, then the 2nd and the top device
-    segs: [{ name: "Other devices", bytes: b.other, cls: "s3" },
-           { name: named(b.top[1]) ? b.top[1].name : "", bytes: b.top[1]?.bytes || 0, cls: "s2" },
-           { name: named(b.top[0]) ? b.top[0].name : "", bytes: b.top[0]?.bytes || 0, cls: "s1" }] }));
-  const title = { today: "Today by hour", week: "This week by day", month: "This month by day" }[period];
+    segs: [{ name: "Other devices", label: "Other devices", group: true, bytes: b.other, cls: "s3" },
+           { name: named(b.top[1]) ? b.top[1].name : "", label: "2nd device", bytes: b.top[1]?.bytes || 0, cls: "s2" },
+           { name: named(b.top[0]) ? b.top[0].name : "", label: "Top device", bytes: b.top[0]?.bytes || 0, cls: "s1" }] }));
   const notes = (tr.notes || []).length ? `<p class="hint">${ico("info")} ${tr.notes.map(esc).join(" · ")}</p>` : "";
-  return card("chart", title, `<div class="chart" data-chart='${esc(JSON.stringify(data))}'></div>${notes}`,
-    `<span class="muted">${fmtBytes(tr.total)} total</span>`, cls);
+  return card("chart", trafficTitle(period), `<div class="chart" data-chart='${esc(JSON.stringify(data))}'></div>${notes}`,
+    `<div class="hacts">${trafficViewSwitch()}<span class="muted">${fmtBytes(tr.total)} total</span></div>`, cls);
+}
+const trafficTitle = (period) => ({ today: "Today by hour", week: "This week by day", month: "This month by day" }[period]);
+/* Devices | Apps - shown only once the TP-Link Router has answered with app statistics. */
+function trafficViewSwitch() {
+  if (!state.traffic.appsAvail) return "";
+  return `<div class="seg small" role="group" aria-label="Show usage by">${[["devices", "Devices"], ["apps", "Apps"]].map(([v, l]) =>
+    `<button data-act="tview" data-view="${v}" aria-pressed="${state.traffic.view === v}">${l}</button>`).join("")}</div>`;
+}
+/* The same history by app. Traffic the router couldn't name gets its own grey part instead of the "Top app" colour. */
+function appsChartCard(ap, cls = "", period = "today") {
+  const busy = state.traffic.appsLoading ? " stale" : "";
+  if (!ap) return card("chart", trafficTitle(period), `<p class="muted">Reading app statistics…</p>`, trafficViewSwitch(), cls + busy);
+  const labels = bucketLabels(period, ap.buckets.length);
+  const data = ap.buckets.map((b, i) => ({ label: labels[i], value: b.total,
+    range: period === "today" ? `${String(i).padStart(2, "0")}:00 – ${String((i + 1) % 24).padStart(2, "0")}:00` : labels[i],
+    segs: [{ name: "Other apps", label: "Other apps", group: true, bytes: b.other, cls: "s3" },
+           { name: "Not recognised", label: "Not recognised", group: true, bytes: b.unknown, cls: "su" },
+           { name: b.top[1]?.name || "", label: "2nd app", bytes: b.top[1]?.bytes || 0, cls: "s2" },
+           { name: b.top[0]?.name || "", label: "Top app", bytes: b.top[0]?.bytes || 0, cls: "s1" }] }));
+  return card("chart", trafficTitle(period), `<div class="chart" data-chart='${esc(JSON.stringify(data))}'></div>`,
+    `<div class="hacts">${trafficViewSwitch()}<span class="muted">${fmtBytes(ap.total)} total</span></div>`, cls + busy);
+}
+function topAppsCard(ap) {
+  if (!ap) return card("apps", "Top apps", `<p class="muted">Reading app statistics…</p>`, "", "stale");
+  const list = ap.top_apps || [], max = Math.max(1, ...list.map((a) => a.bytes)), unk = ap.unknown || { bytes: 0 };
+  const share = ap.total ? Math.round((unk.bytes / ap.total) * 100) : 0;
+  const key = `<span class="muted small"><i class="sw s1"></i> down <i class="sw s1 up"></i> up</span>`;
+  const rows = list.map((a) => `<div class="hbar app"><span class="name" title="${esc(a.name)}">${esc(a.name)}</span>
+    <div class="track"><div class="bar split" data-w="${(a.bytes / max) * 100}" title="${esc(`down ${fmtBytes(a.down)} · up ${fmtBytes(a.up)}`)}"><i class="dn" data-w="${a.bytes ? (a.down / a.bytes) * 100 : 0}"></i></div>
+    <span class="val">${fmtBytes(a.bytes)}</span></div></div>`).join("");
+  const unkRow = unk.bytes ? `<div class="unkrow"><span><i class="sw su"></i>Not recognised</span><span class="muted small">${share}% of the total</span><b>${fmtBytes(unk.bytes)}</b></div>
+    <p class="hint">The router couldn't name this traffic. It's often VPNs, QUIC or other encrypted connections.</p>` : "";
+  return card("apps", "Top apps", list.length || unk.bytes
+    ? `<div class="hbars">${rows}</div>${unkRow}<p class="hint">The router lists its top ${list.length + (unk.bytes ? 1 : 0)} only.</p>`
+    : `<div class="empty">No app data for this period yet</div>`, list.length ? key : "");
 }
 function topDevicesCard(tr) {
   const list = (tr?.top_devices || []).filter((d) => d.name && d.name !== "unknow");
@@ -835,6 +872,8 @@ function topDevicesCard(tr) {
 function attachCharts(root) {
   $$(".chart[data-chart]", root).forEach((el) => columnChart(el, JSON.parse(el.dataset.chart)));
   $$(".hbar .bar[data-w]", root).forEach((b) => { b.style.width = `calc(${b.dataset.w}% - 70px)`; });
+  $$(".hbar.app .bar[data-w]", root).forEach((b) => { b.style.width = `calc((100% - 70px) * ${b.dataset.w / 100})`; });   // scaled to the space beside the value
+  $$(".hbar .bar.split .dn[data-w]", root).forEach((s) => { s.style.width = `${s.dataset.w}%`; });
   $$(".bandbar .seg[data-w]", root).forEach((s) => { s.style.flexGrow = s.dataset.w; });
   $$(".glance-bar i[data-w]", root).forEach((s) => { s.style.flexGrow = s.dataset.w; });
 }
@@ -865,18 +904,19 @@ function columnChart(el, data) {
     });
     cols += `<rect class="hit" data-i="${i}" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>`;
   });
-  const legend = `<div class="chart-legend"><span><i class="sw s1"></i>Top device</span><span><i class="sw s2"></i>2nd device</span><span><i class="sw s3"></i>Other devices</span></div>`;
-  const part = (p) => (p.name ? `${p.name} · ${fmtBytes(p.bytes)}` : "");
+  const keys = (data[0]?.segs || []).slice().reverse();   // top of the stack first, as in the legend
+  const legend = `<div class="chart-legend">${keys.map((p) => `<span><i class="sw ${p.cls}"></i>${esc(p.label)}</span>`).join("")}</div>`;
+  const part = (p) => (p.group ? fmtBytes(p.bytes) : p.name ? `${p.name} · ${fmtBytes(p.bytes)}` : "");
   el.innerHTML = `${legend}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Traffic column chart">${g}${cols}</svg>
-    <details class="mt"><summary class="muted">Table view</summary>${table(["Period", "Total traffic", "Top device", "2nd device", "Other devices"],
-      data.map((d) => `<tr>${td(d.range)}${td(fmtBytes(d.value))}${td(part(d.segs[2]))}${td(part(d.segs[1]))}${td(fmtBytes(d.segs[0].bytes))}</tr>`))}</details>`;
+    <details class="mt"><summary class="muted">Table view</summary>${table(["Period", "Total traffic", ...keys.map((p) => p.label)],
+      data.map((d) => `<tr>${td(d.range)}${td(fmtBytes(d.value))}${d.segs.slice().reverse().map((p) => td(part(p))).join("")}</tr>`))}</details>`;
   const tip = $("#tooltip");
   $$(".hit", el).forEach((h) => {
     h.addEventListener("mousemove", (e) => {
       const d = data[h.dataset.i];
       const line = (p) => `<div class="tiprow"><span><i class="sw ${p.cls}"></i>${esc(p.name)}</span><b>${esc(fmtBytes(p.bytes))}</b></div>`;
       tip.innerHTML = `<div class="tiprow head"><span>Total Traffic</span><b>${esc(fmtBytes(d.value))}</b></div>
-        ${[d.segs[2], d.segs[1], d.segs[0]].filter((p) => p.name && p.bytes).map(line).join("")}<div class="tipfoot">${esc(d.range)}</div>`;
+        ${d.segs.slice().reverse().filter((p) => p.name && p.bytes).map(line).join("")}<div class="tipfoot">${esc(d.range)}</div>`;
       tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 270) + "px"; tip.style.top = e.clientY + 14 + "px";
     });
     h.addEventListener("mouseleave", () => (tip.hidden = true));
@@ -891,9 +931,24 @@ function niceScale(v) {
 }
 
 async function loadTraffic(period) {
-  state.traffic.period = period; renderTraffic(true);
+  state.traffic.period = period;
+  if (state.traffic.apps?.period !== period) state.traffic.apps = null;
+  renderTraffic(true);
+  if (state.traffic.view === "apps" || state.traffic.appsAvail === null) loadTrafficApps(period);
   try { state.traffic.data = await api(`/api/traffic?period=${period}`); } catch (e) { toast(e.message, true); }
   renderTraffic();
+}
+/* App statistics: read once to learn whether this firmware has them, then whenever the Apps view needs them. */
+async function loadTrafficApps(period = state.traffic.period) {
+  if (state.traffic.appsLoading) return;
+  state.traffic.appsLoading = true;
+  try {
+    const ap = await api(`/api/traffic?period=${period}&view=apps`);
+    state.traffic.appsAvail = !!(ap.available && ap.enabled);
+    if (!state.traffic.appsAvail) state.traffic.view = "devices";
+    if (period === state.traffic.period) { state.traffic.apps = ap; state.traffic.appsT = Date.now(); }
+  } catch (e) { if (state.traffic.view === "apps") toast(e.message, true); }
+  finally { state.traffic.appsLoading = false; if (state.tab === "traffic") renderTraffic(); }
 }
 function renderTraffic(loading = false) {
   const el = $("#tab-traffic"); const tr = state.traffic.data; const period = state.traffic.period; const j = state.summary?.jio;
@@ -920,7 +975,8 @@ function renderTraffic(loading = false) {
       ${tile({ icon: "up", label: "Peak", value: pk.v, unit: pk.u, meta: peak.i >= 0 ? `at ${esc(labels[peak.i])}` : "" })}
       ${wanHealthTile(wan)}
     </div>
-    <div class="g3 mt">${trafficChartCard(tr, "span2", period)}${topDevicesCard(tr)}</div>`;
+    <div class="g3 mt">${state.traffic.view === "apps" ? appsChartCard(state.traffic.apps, "span2", period) + topAppsCard(state.traffic.apps)
+      : trafficChartCard(tr, "span2", period) + topDevicesCard(tr)}</div>`;
   attachCharts(el); applyMeters(el); applyLive(); renderLiveClients();
 }
 
@@ -1273,6 +1329,82 @@ function renderActivity() {
   fillIcons(el); applyMeters(el);
 }
 
+// ---- Diagnostics (both routers) ----------------------------------------------------------------------
+/* One card per router. The TP-Link Router streams its output (start, then "continue" every second, then stop - as its
+   own page does); the Jio Gateway answers in one go. Targets are checked server-side (address or host name only). */
+const DIAG_TOOLS = {
+  tplink: [["ping", "Ping"], ["traceroute", "Traceroute"]],
+  jio: [["ping", "Ping"], ["route4", "IPv4 routes"], ["route6", "IPv6 routes"]],
+};
+function diagState(r) {
+  state.diag = state.diag || {
+    tplink: { tool: "ping", target: "google.com", count: 4, size: 64, ttl: 20, out: "", running: false },
+    jio: { tool: "ping", target: "", out: "", running: false },
+  };
+  return state.diag[r];
+}
+function diagPicks(r) {
+  const tpWan = state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
+  return r === "tplink"
+    ? [["Jio Gateway", "192.168.29.1"], ["1.1.1.1", "1.1.1.1"], ["google.com", "google.com"], ["Cloudflare IPv6", "2606:4700:4700::1111"]]
+    : [["TP-Link Router", tpWan], ["1.1.1.1", "1.1.1.1"], ["google.com", "google.com"]];
+}
+function diagCard(r) {
+  const d = diagState(r), tp = r === "tplink";
+  if (!tp && !d.target) d.target = diagPicks("jio")[0][1];
+  const needsTarget = tp || d.tool === "ping";
+  const tools = `<div class="seg small" role="group" aria-label="Tool">${DIAG_TOOLS[r].map(([v, l]) =>
+    `<button data-act="diag-tool" data-r="${r}" data-tool="${v}" aria-pressed="${d.tool === v}"${d.running ? " disabled" : ""}>${l}</button>`).join("")}</div>`;
+  const num = (k, label, lo, hi) => `<label class="diagnum">${label}<input id="diag-${r}-${k}" type="number" min="${lo}" max="${hi}" value="${esc(d[k])}"${d.running ? " disabled" : ""}></label>`;
+  const extra = tp ? (d.tool === "ping" ? num("count", "Count", 1, 50) + num("size", "Size", 4, 1472) : num("ttl", "Max hops", 1, 30)) : "";
+  const run = d.running
+    ? (tp ? `<button class="btn" data-act="diag-stop" data-r="${r}">${ico("x")}Stop</button>` : `<button class="btn spin" disabled>${ico("refresh")}Running…</button>`)
+    : `<button class="btn primary" data-act="diag-run" data-r="${r}">${ico("play")}Run</button>`;
+  const form = `<div class="diagform${tp ? "" : " short"}">${needsTarget ? `<label class="diagtarget">Target<input id="diag-${r}-target" value="${esc(d.target)}" placeholder="1.1.1.1 or google.com" spellcheck="false" autocomplete="off"${d.running ? " disabled" : ""}></label>` : `<span class="muted small diagtarget">Shows the gateway's ${d.tool === "route4" ? "IPv4" : "IPv6"} routing table.</span>`}${extra}${run}</div>`;
+  const picks = needsTarget ? `<div class="diagpicks">${diagPicks(r).map(([l, v]) => `<button class="pick" data-act="diag-pick" data-r="${r}" data-v="${esc(v)}"${d.running ? " disabled" : ""}>${esc(l)}</button>`).join("")}</div>` : "";
+  const note = tp ? "Output fills in while it runs - Stop at any time." : "The gateway answers in one go after a few seconds.";
+  return card(tp ? "router" : "fiber", tp ? "TP-Link Router" : "Jio Gateway",
+    `${tools}${form}${picks}<pre class="diagout" id="diag-${r}-out">${esc(d.out || "Results show here.")}</pre><p class="hint">${note}</p>`,
+    `<span class="src ${r}">from ${tp ? "192.168.0.1" : "192.168.29.1"}</span>`);
+}
+function renderDiag() {
+  const el = $("#tab-diag"); if (!el) return;
+  el.innerHTML = `<div class="g2">${diagCard("tplink")}${diagCard("jio")}</div>
+    <p class="hint">Each test runs on the router itself, so it shows what that router can reach. Only reads - no setting is changed.</p>`;
+}
+function diagOut(r, text) {
+  diagState(r).out = text;
+  const o = $(`#diag-${r}-out`); if (o) { o.textContent = text || "(no output)"; o.scrollTop = o.scrollHeight; }
+}
+function diagReadForm(r) {
+  const d = diagState(r);
+  for (const k of ["target", "count", "size", "ttl"]) { const i = $(`#diag-${r}-${k}`); if (i) d[k] = i.value.trim(); }
+  return d;
+}
+async function diagRun(r) {
+  const d = diagReadForm(r);
+  d.running = true; d.out = ""; renderDiag();
+  if (r === "jio") {
+    try { diagOut("jio", (await api("/api/diag/jio", { tool: d.tool, target: d.target })).result); }
+    catch (e) { diagOut("jio", e.message); }
+    finally { d.running = false; renderDiag(); }
+    return;
+  }
+  const body = { tool: d.tool, target: d.target, count: d.count, size: d.size, ttl: d.ttl };
+  try {
+    let res = await api("/api/diag/tplink/start", body); diagOut("tplink", res.result);
+    const t0 = Date.now();
+    while (!res.finish && d.running && Date.now() - t0 < 120000) {     // the router's page polls once a second
+      await new Promise((ok) => setTimeout(ok, 1000));
+      if (!d.running) break;
+      res = await api("/api/diag/tplink/continue", body); diagOut("tplink", res.result);
+    }
+    const end = await api("/api/diag/tplink/stop", body);
+    if (end.result) diagOut("tplink", end.result);
+  } catch (e) { diagOut("tplink", (diagState("tplink").out ? diagState("tplink").out + "\n\n" : "") + e.message); }
+  finally { d.running = false; renderDiag(); }
+}
+
 // ---- Security (both routers) -----------------------------------------------------------------------
 /* One list of findings from /api/security: what other networks can reach, Wi-Fi, firmware, admin access. Read-only;
    each finding says where in RouterDash (or on the router) to change it. Kept 2 minutes on the server. */
@@ -1295,8 +1427,8 @@ function renderSecurity() {
       : `<div class="g2 stale">${SEC_AREAS.map(([, icon, title]) => card(icon, title, `<p class="muted">Reading both routers…</p>`)).join("")}</div>`;
     fillIcons(el); return;
   }
-  const f = r.findings, count = (lv) => f.filter((x) => x.level === lv).length;
-  const bad = count("bad"), warn = count("warn"), good = count("ok");
+  const f = r.findings, count = (lv) => f.filter((x) => x.level === lv && !x.acked).length;
+  const bad = count("bad"), warn = count("warn"), good = count("ok"), acked = f.filter((x) => x.acked).length;
   const who = { tplink: ["router", "TP-Link"], jio: ["fiber", "Jio"] };
   const src = (x) => `<span class="src ${esc(x.router)}">${esc((who[x.router] || ["", x.router])[1])}</span>`;
   const action = (x) => x.fix ? `<button class="btn small${x.fix.undo ? " ghost" : " primary"}" data-act="sec-fix" data-fix="${esc(x.fix.id)}" data-label="${esc(x.fix.label)}" data-title="${esc(x.title)}" data-confirm="${esc(x.fix.confirm)}">${esc(x.fix.label)}</button>`
@@ -1306,15 +1438,23 @@ function renderSecurity() {
     const [tone, label] = SEC_LEVEL[x.level] || SEC_LEVEL.info;
     return `<div class="secrow${x.level === "bad" || x.level === "warn" ? " need" : ""}"><span class="sicon">${ico((who[x.router] || ["info"])[0])}</span>
       <div class="secmain"><div class="sectitle"><strong>${esc(x.title)}</strong>${src(x)}</div>${x.detail ? `<p>${esc(x.detail)}</p>` : ""}</div>
-      <span class="secstate">${chip(`${tone} fixed-state`, label)}</span><span class="secact">${action(x)}</span></div>`;
+      <span class="secstate">${chip(`${tone} fixed-state`, label)}</span><span class="secact">${ackBtn(x)}${action(x)}</span></div>`;
   };
+  // acknowledge: "I know, leave it" - stops counting until the finding changes; it then sits under All good with Undo
+  const ackBtn = (x) => `<button class="btn small ghost icon ackbtn" data-act="sec-ack" data-key="${esc(x.key)}" data-on="1" title="Acknowledge - stop flagging this until it changes" aria-label="Acknowledge ${esc(x.title)}">${ico("ack")}</button>`;
+  const ackItem = (x) => `<div class="ackitem" title="${esc(x.detail || "")}">${ico("ack")}
+    <div class="ackmain"><span class="ackname">${esc(x.title)}</span> ${src(x)}
+      <span class="ackbadge" title="Acknowledged ${esc(new Date(x.acked * 1000).toLocaleString())}">Acknowledged</span></div>
+    <button class="btn small ghost" data-act="sec-ack" data-key="${esc(x.key)}" data-on="0">Undo</button></div>`;
   // settings already as recommended: a compact two-column list, folded by default (undo buttons stay reachable)
-  const okItem = (x) => `<div class="okitem" title="${esc(x.detail || "")}">${ico("check")}<span class="okname">${esc(x.title)}</span>${src(x)}${x.fix ? action(x) : ""}</div>`;
+  const okItem = (x) => x.acked ? ackItem(x)
+    : `<div class="okitem" title="${esc(x.detail || "")}">${ico("check")}<span class="okname">${esc(x.title)}</span>${src(x)}${x.fix ? action(x) : ""}</div>`;
   state.secOkOpen = state.secOkOpen || {};
   const areaCard = ([area, icon, title]) => {
     const list = f.filter((x) => x.area === area).sort((a, b) => (SEC_LEVEL[a.level] || [, , 2])[2] - (SEC_LEVEL[b.level] || [, , 2])[2]);
-    const full = list.filter((x) => x.level !== "ok"), ok = list.filter((x) => x.level === "ok");
-    const need = list.filter((x) => x.level === "bad" || x.level === "warn").length;
+    // acknowledged items join All good (listed first, each with its badge and Undo)
+    const full = list.filter((x) => x.level !== "ok" && !x.acked), ok = [...list.filter((x) => x.acked), ...list.filter((x) => x.level === "ok")];
+    const need = full.filter((x) => x.level === "bad" || x.level === "warn").length;
     const open = state.secOkOpen[area] ?? !full.length;
     const okBlock = ok.length ? `<button class="okhead" data-act="sec-ok-toggle" data-area="${area}" aria-expanded="${open}">${ico("check")}<span class="oklabel">All good (${ok.length})</span>${ico("chev")}</button>
       ${open ? `<div class="oklist">${ok.map(okItem).join("")}</div>` : ""}` : "";
@@ -1324,7 +1464,7 @@ function renderSecurity() {
   const errs = [r.tp_error && `TP-Link Router: ${r.tp_error}`, r.jio_error && `Jio Gateway: ${r.jio_error}`].filter(Boolean);
   el.innerHTML = `<div class="g4${busy ? " stale" : ""}">
     ${tile({ icon: "alert", label: "Fix", value: bad, unit: bad === 1 ? "item" : "items", tone: bad ? "bad" : "ok", meta: bad ? "Open to other networks, or unsafe" : "Nothing critical" })}
-    ${tile({ icon: "info", label: "Check", value: warn, unit: warn === 1 ? "item" : "items", tone: warn ? "warn" : "ok", meta: warn ? "Worth a look" : "Nothing to check" })}
+    ${tile({ icon: "info", label: "Check", value: warn, unit: warn === 1 ? "item" : "items", tone: warn ? "warn" : "ok", meta: (warn ? "Worth a look" : "Nothing to check") + (acked ? ` · ${acked} acknowledged` : "") })}
     ${tile({ icon: "check", label: "As recommended", value: good, unit: `of ${f.length}`, tone: "ok", meta: "Both routers' settings" })}
     ${tile({ icon: "clock", label: "Checked", value: new Date(r.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), small: true, meta: `${timeAgo(r.t)} · read only, nothing changed`, extra: `<div class="mt">${reload}</div>` })}
   </div>
@@ -1642,6 +1782,8 @@ $("#content").addEventListener("click", async (e) => {
   switch (a) {
     case "fix": if (await confirmBox("Allow WireGuard in", "Add an inbound IPv6 allow rule for the WireGuard port on the Jio Gateway?", "Add rule")) run(async () => { await api(`/api/fix/${b.dataset.fix}`, {}); toast("Rule added"); await loadSummary(true); }); break;
     case "period": loadTraffic(b.dataset.period); break;
+    case "tview": state.traffic.view = b.dataset.view; renderTraffic();
+      if (b.dataset.view === "apps" && (!state.traffic.apps || Date.now() - state.traffic.appsT > 60000)) loadTrafficApps(); break;
     case "fwtab": state.fwTab = b.dataset.fw; renderFirewall(); break;
     case "fw-reload": run(reloadFirewall); break;
     case "rule-toggle": { const on = b.dataset.on === "true"; run(async () => { const r = await api(`/api/jio/rules/${state.fwTab}/${encodeURIComponent(b.dataset.id)}/${on ? "disable" : "enable"}`, { label: b.dataset.label }); toast(on ? "Rule disabled" : "Rule enabled"); await reloadFirewall(r); }); break; }
@@ -1656,8 +1798,18 @@ $("#content").addEventListener("click", async (e) => {
     case "svc-new": formDialog({ title: "New custom service", body: serviceForm(), ok: "Add service",
       onSubmit: async (d) => { const r = await api("/api/jio/services", d); await reloadFirewall(r); return "Service added"; } }); break;
     case "sec-reload": loadSecurity(true); break;
+    case "sec-ack": {
+      const on = b.dataset.on === "1";
+      run(async () => { state.security = await api("/api/security/ack", { key: b.dataset.key, on }); renderSecurity(); renderNav();
+        toast(on ? "Acknowledged - it comes back if it changes" : "Flagged again"); });
+      break;
+    }
     case "sec-ok-toggle": { const a = b.dataset.area; state.secOkOpen[a] = b.getAttribute("aria-expanded") !== "true"; renderSecurity(); break; }
     case "backup-now": run(async () => { const r = await api("/api/backup/tplink", {}); state.backups = r.backups; renderBackups(); toast("Backup saved"); }); break;
+    case "diag-tool": { const d = diagReadForm(b.dataset.r); d.tool = b.dataset.tool; d.out = ""; renderDiag(); break; }
+    case "diag-pick": { const i = $(`#diag-${b.dataset.r}-target`); if (i) { i.value = b.dataset.v; diagState(b.dataset.r).target = b.dataset.v; } break; }
+    case "diag-run": diagRun(b.dataset.r); break;
+    case "diag-stop": diagState(b.dataset.r).running = false; break;
     case "act-filter": state.activityFilter = b.dataset.f; renderActivity(); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;
     case "act-trust": run(async () => { const r = await api("/api/activity/ack", { mac: b.dataset.mac, trust: true }); state.alertCount = r.alerts.length; await loadActivity(); toast(b.dataset.mac ? "Device trusted" : "All marked as known"); }); break;
@@ -1998,6 +2150,8 @@ function applyLiveTraffic(tr) {
   const t = $("#live-traffic");
   if (t) { const v = splitBytes(tr.total); $(".value", t).innerHTML = tileValue(v.v, v.u); $(".meta", t).textContent = `avg ${fmtBytes(tr.average)}/h · top: ${(tr.top_devices || [])[0]?.name || "—"}`; }
   if (state.traffic.period === "today") { state.traffic.data = tr; if (state.tab === "traffic") renderTraffic(); }
+  // the Apps view of today keeps up too, but at most once a minute (it is a separate read)
+  if (state.tab === "traffic" && state.traffic.view === "apps" && state.traffic.period === "today" && Date.now() - state.traffic.appsT > 60000) loadTrafficApps("today");
 }
 const stat = (arr) => ({ avg: arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0, peak: arr.length ? Math.max(...arr) : 0 });
 function applyLive() {
@@ -2033,7 +2187,13 @@ function applyLive() {
     $(".meta", c).insertAdjacentHTML("beforebegin", bandBar(s.clients_5g, s.clients_24g, s.clients)); attachCharts(c);
   }
   const w = $("#live-wg");
-  if (w && state.summary?.tplink?.wireguard?.enabled) { $(".value", w).innerHTML = tileValue(`${s.wg_connected.length} online`); }
+  if (w && state.summary?.tplink?.wireguard?.enabled) {
+    $(".value", w).innerHTML = tileValue(`${s.wg_connected.length} online`);
+    // the device badges follow the same live list as the count (they were only drawn with the summary)
+    const names = new Set(s.wg_connected.map((c) => c.user));
+    $$(".peer", w).forEach((p) => p.classList.toggle("on", names.has(p.textContent.trim())));
+    state.summary.tplink.wireguard.connected = s.wg_connected;
+  }
   set("live-down", tileValue(fmtMbps(s.down_bps), "Mbps")); set("live-up", tileValue(fmtMbps(s.up_bps), "Mbps"));
   const cpu = $("#live-cpu"), mem = $("#live-mem");
   if (cpu) { cpu.style.width = `${s.cpu || 0}%`; $("#live-cpu-t").textContent = `CPU ${s.cpu ?? "?"}%`; }
