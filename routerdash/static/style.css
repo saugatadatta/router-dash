@@ -580,7 +580,7 @@ input::placeholder { color: var(--faint); }
 input:hover, select:hover { border-color: var(--line-strong); }
 input:focus, select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 input:disabled { background: var(--panel-2); color: var(--faint); }
-input:invalid:not(:placeholder-shown) { border-color: var(--bad); }
+input:user-invalid { border-color: var(--bad); }   /* only after the user has typed or tried to submit */
 .hint { color: var(--muted); font-size: 12.5px; margin: 0; line-height: 1.5; }
 .seg { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--panel-3); gap: 2px; border: 1px solid var(--line); }
 .seg button { border: 0; background: none; font: 500 13px/1 var(--font); height: 28px; padding: 0 13px; border-radius: 7px; color: var(--muted); cursor: pointer; white-space: nowrap; }
@@ -748,3 +748,45 @@ dialog .toast { position: fixed; }
 @container (max-width: 520px) { .diagform { grid-template-columns: repeat(3, minmax(0, 1fr)); } .diagform.short { grid-template-columns: minmax(0, 1fr) auto; }
   .diagform .diagtarget { grid-column: 1 / -1; } .diagform.short .diagtarget { grid-column: auto; } }
 @media (max-width: 720px) { .diagform { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .diagform .diagtarget { grid-column: 1 / -1; } }
+
+/* Password generator (Settings > Change router password) */
+.pwgen { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+.pwg-top { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); margin-bottom: 10px; }
+.pwg-top > .ico { color: var(--accent); }
+.pwg-pill { margin-left: auto; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: var(--ok-soft); color: var(--ok); }
+.pwg-disp { display: flex; align-items: center; gap: 6px; min-height: 52px; padding: 6px 6px 6px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+.pwg-empty { flex: 1; font-size: 13px; color: var(--muted); }
+.pwg-pw { flex: 1; min-width: 0; font: 500 18px/1.35 var(--mono); letter-spacing: .04em; color: var(--text); word-break: break-all; user-select: all; }
+.pwg-pw .d { color: var(--series-1); }
+.pwg-pw .s { color: var(--series-2); }
+.pwg-ib { position: relative; flex: none; width: 38px; height: 38px; display: inline-grid; place-items: center; padding: 0; border-radius: 10px;
+  border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text-2); cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.pwg-ib:hover { color: var(--text); border-color: var(--line-strong); }
+.pwg-ib .ico { width: 17px; height: 17px; }
+.pwg-fill { color: var(--accent); border-color: var(--accent-line); }
+.pwg-fill.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: var(--ok-soft); }
+/* custom tooltip: large, readable, immediate (not the system one) */
+.pwg-ib::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translate(-50%, 4px); white-space: nowrap;
+  background: var(--text); color: var(--bg); font: 600 12.5px/1 var(--font); padding: 8px 12px; border-radius: 8px; box-shadow: var(--shadow);
+  opacity: 0; pointer-events: none; transition: opacity .12s ease, transform .12s ease; z-index: 30; }
+.pwg-ib::before { content: ""; position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translate(-50%, 4px); border: 6px solid transparent; border-bottom: 0;
+  border-top-color: var(--text); opacity: 0; transition: opacity .12s ease, transform .12s ease; z-index: 30; }
+.pwg-ib:hover::after, .pwg-ib:hover::before, .pwg-ib:focus-visible::after, .pwg-ib:focus-visible::before { opacity: 1; transform: translate(-50%, 0); }
+.pwg-ib.pwg-fill:last-child::after { left: auto; right: 0; transform: translate(0, 4px); }
+.pwg-ib.pwg-fill:last-child:hover::after, .pwg-ib.pwg-fill:last-child:focus-visible::after { transform: translate(0, 0); }
+.pwg-len { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-size: 12px; color: var(--text-2); }
+.pwg-badge { min-width: 34px; text-align: center; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 7px;
+  background: var(--accent-soft); color: var(--accent); }
+.pwg-range { -webkit-appearance: none; appearance: none; flex: 1; height: 6px; border-radius: 99px; outline: none; padding: 0; border: 0; min-width: 0;
+  background: linear-gradient(to right, var(--accent) 0 var(--p, 20%), var(--sunken) var(--p, 20%) 100%); }
+.pwg-range::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--panel); border: 2px solid var(--accent); cursor: pointer; }
+.pwg-range::-moz-range-thumb { width: 15px; height: 15px; border-radius: 50%; background: var(--panel); border: 2px solid var(--accent); cursor: pointer; }
+.pwg-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--accent-soft); }
+.pwg-meter { display: flex; gap: 4px; margin-top: 12px; }
+.pwg-meter i { flex: 1; height: 5px; border-radius: 3px; background: var(--sunken); transition: background .25s; }
+.pwg-meter i.on { background: var(--ok); }
+.pwg-note { margin: 7px 0 0; font-size: 11.5px; color: var(--muted); }
+.pwg-note.done { color: var(--ok); }
+input.pwg-flash { animation: pwg-flash 1s ease; }
+@keyframes pwg-flash { 0%, 60% { border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); } 100% { box-shadow: none; } }
+.pwgen [hidden] { display: none !important; }

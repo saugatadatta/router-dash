@@ -34,7 +34,7 @@ It needs Python 3.10+ and a PC on the TP-Link network (it talks to both routers 
 | **Security: acknowledge** | Each finding that needs a look has an acknowledge button: it stops counting (card, tiles, menu badge) and moves to an *Acknowledged* fold with Undo. Kept in RouterDash's settings, keyed by router + title, so a finding that changes (a new password score, a new open port) shows again; an acknowledgement is dropped once its finding is gone. |
 | **Home Network** (TP-Link) / **Gateway Network** (Jio) | One menu item per router: **Routing** - live IPv4 (and Jio IPv6) tables, static routes add / delete; **Port forwarding** - TP-Link Virtual Servers (add, on / off, delete) and Jio Gateway port forwards (add with its custom service, delete). |
 | **Logs** | RouterDash's own activity log (every change it makes, every failure) and the TP-Link system log, with filter and level selector. |
-| **Settings** | Router addresses, username and password (saved), *Test login*, **Change router password** (changes it on the router, then saves the new one). |
+| **Settings** | Router addresses, username and password (saved), *Test login*, **Change router password** (changes it on the router, then saves the new one), with a **password generator**: 12-32 characters (slider), always upper + lower case, digits and a symbol the Jio Gateway accepts, no look-alike characters; made in the browser, shown colour-coded, and only used when you press *Copy & fill* (copies it and fills both boxes). |
 
 ### Live status
 

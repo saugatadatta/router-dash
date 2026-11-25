@@ -33,7 +33,10 @@ const P = {
   lock: "M5 11h14v10H5zM8 11V7a4 4 0 1 1 8 0v4", cpu: "M6 6h12v12H6zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4M10 10h4v4h-4z",
   clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2", download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
   edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
-  copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  wand: "M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5",
+  sparkle: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
+  clip: "M9 3h6v4H9zM9 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-3M9 13h6M9 17h4", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   home: "M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", fiber: "M2 12h4l3-8 4 16 3-8h6",
   activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
@@ -1821,11 +1824,78 @@ async function loadSettings() {
       <form class="form" data-form="password" data-router="${r}">
         <div class="two"><label>New password <input name="new" type="password" autocomplete="new-password" required></label>
         <label>Confirm <input name="confirm" type="password" autocomplete="new-password" required></label></div>
+        ${pwGenPanel(r)}
         <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
       <div class="mt">${card("info", "Where things are stored", kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
+    wirePwGen($("#tab-settings"));
   } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
+}
+
+/* Password generator in each "Change router password" form. Made in the browser (crypto.getRandomValues), shown only;
+   Copy & fill copies it and fills New password + Confirm. Always upper + lower + digit + one of the symbols the Jio
+   Gateway accepts (it needs one, and refuses spaces, quotes, | and ;); no look-alike characters (O 0 I l 1). */
+const PWG = { U: "ABCDEFGHJKLMNPQRSTUVWXYZ", L: "abcdefghijkmnpqrstuvwxyz", D: "23456789", S: "@#$!%*-_+=?" };
+function pwGenerate(len) {
+  const rnd = (k) => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0] % k; };
+  const pick = (s) => s[rnd(s.length)], all = PWG.U + PWG.L + PWG.D + PWG.S;
+  const c = [pick(PWG.U), pick(PWG.L), pick(PWG.D), pick(PWG.S)];
+  while (c.length < len) c.push(pick(all));
+  for (let i = c.length - 1; i > 0; i--) { const j = rnd(i + 1); [c[i], c[j]] = [c[j], c[i]]; }
+  return c.join("");
+}
+function pwGenPanel(r) {
+  return `<div class="pwgen" data-router="${r}">
+    <div class="pwg-top">${ico("sparkle")}<span>Password generator</span><span class="pwg-pill" hidden></span></div>
+    <div class="pwg-disp">
+      <span class="pwg-empty">Create a strong password for this router</span>
+      <span class="pwg-pw" hidden></span>
+      <button type="button" class="btn small pwg-go">${ico("wand")}Generate</button>
+      <button type="button" class="pwg-ib pwg-new" data-tip="New password" aria-label="New password" hidden>${ico("refresh")}</button>
+      <button type="button" class="pwg-ib pwg-fill" data-tip="Copy &amp; fill both boxes" aria-label="Copy and fill both boxes" hidden>${ico("clip")}</button>
+    </div>
+    <div class="pwg-len"><span>Length</span><input type="range" class="pwg-range" min="12" max="32" step="1" value="16" aria-label="Password length"><span class="pwg-badge">16</span></div>
+    <div class="pwg-meter"><i></i><i></i><i></i><i></i></div>
+    <p class="pwg-note">Upper and lower case, digits and symbols · no look-alike characters</p>
+  </div>`;
+}
+function wirePwGen(root) {
+  $$(".pwgen", root).forEach((g) => {
+    const form = g.closest("form"), range = $(".pwg-range", g), q = (c) => $(c, g);
+    let cur = "";
+    const n = () => Number(range.value);
+    const slider = () => { range.style.setProperty("--p", `${((n() - 12) / 20) * 100}%`); q(".pwg-badge").textContent = n(); };
+    const paint = (p) => [...p].map((ch) => PWG.D.includes(ch) ? `<span class="d">${ch}</span>` : PWG.S.includes(ch) ? `<span class="s">${esc(ch)}</span>` : ch).join("");
+    const strength = () => {
+      const s = n() >= 16 ? 4 : 3;
+      $$(".pwg-meter i", g).forEach((x, i) => x.classList.toggle("on", !!cur && i < s));
+      const pill = q(".pwg-pill"); pill.hidden = !cur; pill.textContent = n() >= 20 ? "Very strong" : n() >= 16 ? "Strong" : "Good";
+    };
+    const note = (text, done = false) => { const p = q(".pwg-note"); p.textContent = text; p.classList.toggle("done", done); };
+    const fillBtn = q(".pwg-fill");
+    const resetFill = () => { fillBtn.classList.remove("done"); fillBtn.dataset.tip = "Copy & fill both boxes"; fillBtn.innerHTML = ico("clip"); };
+    const run = () => {
+      cur = pwGenerate(n());
+      q(".pwg-pw").innerHTML = paint(cur);
+      q(".pwg-empty").hidden = q(".pwg-go").hidden = true;
+      q(".pwg-pw").hidden = q(".pwg-new").hidden = fillBtn.hidden = false;
+      resetFill(); strength(); note(`${n()} characters · upper and lower case, digits and symbols`);
+    };
+    range.addEventListener("input", () => { slider(); if (cur) run(); else strength(); });
+    q(".pwg-go").addEventListener("click", run);
+    q(".pwg-new").addEventListener("click", run);
+    fillBtn.addEventListener("click", async () => {
+      const boxes = [form.elements.new, form.elements.confirm];
+      boxes.forEach((x) => { x.value = cur; x.classList.remove("pwg-flash"); void x.offsetWidth; x.classList.add("pwg-flash"); });
+      let copied = true;
+      try { await navigator.clipboard.writeText(cur); } catch (_) { copied = false; }
+      fillBtn.classList.add("done"); fillBtn.innerHTML = ico("check");
+      fillBtn.dataset.tip = copied ? "Copied & filled" : "Filled - copy was blocked";
+      note(copied ? "Copied and filled in both boxes - keep it somewhere safe" : "Filled in both boxes - select the password above to copy it", copied);
+    });
+    slider(); strength();
+  });
 }
 
 // ---- actions (one delegated handler for every button) ----------------------------------------------
