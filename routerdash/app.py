@@ -73,18 +73,23 @@ NAMES = {"tplink": "TP-Link", "jio": "Jio"}
 _progress: dict = {r: {"state": "idle", "since": 0.0, "took": None} for r in ROUTERS}
 _last_timing: dict = {"tplink": 8.0, "jio": 28.0}  # seed estimates; replaced by real timings
 
-# Live TP-Link status: a background thread samples every LIVE_EVERY seconds while a browser has asked for /api/live
-# in the last LIVE_WATCH seconds (the dashboard is in view), and every SERVER_EVERY seconds otherwise.
+# Live TP-Link status: a background thread captures from start-up, page open or not - the full sample every
+# LIVE_EVERY seconds, and with the "2 s" pace (default) the two speed reads every 2 s in between. LIVE_WATCH: how long
+# after the last /api/live request a page counts as open (it only keeps the Jio session warm).
 LIVE_EVERY, LIVE_WATCH = 5, 30
 # While the app is open the Jio session is kept warm with one small page request a minute
 # (logging in again costs ~10 s). TP-Link stays warm through the 5 s live sampling.
 JIO_KEEPALIVE = 60
-_live: dict = {"samples": deque(maxlen=300), "last_req": 0.0, "error": None, "started": False,
-               "fast_req": 0.0, "last_full": None,
+# The live samples and each device's rates are kept for the last hour (by time): the Traffic page shows 10, 15, 30 or
+# 60 minutes of them. 2 s pace = 1800 points an hour, so the buffers are capped a little above that.
+LIVE_KEEP = 3660
+_live: dict = {"samples": deque(maxlen=2000), "last_req": 0.0, "error": None, "started": False,
+               "rate": 5 if (store.load().get("live_rate") == 5) else 2, "last_full": None,
                "jio_alive": None, "jio_last": 0.0, "traffic": None,
-               # latest per-client rates + a short per-client history (last 2 min) for row trend lines
+               # latest per-client rates + each client's history (last hour) for the row trend lines
                "clients": [], "clients_t": 0.0, "client_hist": {}}
-CLIENT_HIST = 90           # a device's last 2 minutes of rates (pruned by time; 60 points at the 2 s pace)
+CLIENT_HIST = 2000
+CLIENT_POINTS = 60         # a row's trend line: the chosen window averaged into this many points
 # A rename is held for 2 minutes so a live sample read just before the router applied it can't bring the old name back.
 RENAME_HOLD = 120
 _renamed: dict = {}   # normalised MAC -> (new name, time)
@@ -110,10 +115,7 @@ def _jio_keepalive() -> None:
         _live["jio_alive"], _live["jio_last"] = False, time.time()
 
 
-SERVER_EVERY = 30      # no page in view (minimised / closed): one TP-Link sample every 30 s - charts, history, tracking
-
-
-FAST_EVERY, FAST_WATCH = 2, 8   # Traffic page set to "2 s": speed reads every 2 s while it keeps asking
+FAST_EVERY = 2   # capture pace "2 s": the two speed reads every 2 s (the full sample stays at LIVE_EVERY = 5 s)
 
 
 def _live_loop() -> None:
@@ -123,8 +125,8 @@ def _live_loop() -> None:
         time.sleep(0.25)       # fine enough for the 2 s pace without drifting
         if paused():           # Stop pressed: no router contact at all (sessions were logged out when it was pressed)
             continue
-        # The TP-Link samples (live charts, 24 h history, device tracking) never stop while RouterDash runs - page in
-        # view: every 5 s; minimised, in another tab or closed: every 30 s. Stop (the round button) frees the routers.
+        # Capture never depends on a page being open: from start-up, at the chosen pace (2 s speeds + 5 s full
+        # sample, or 5 s), in both versions. Stop (the power button) is the only thing that pauses it.
         watching = time.time() - _live["last_req"] <= LIVE_WATCH
         if watching and time.time() >= next_jio:
             next_jio = time.time() + JIO_KEEPALIVE
@@ -136,10 +138,10 @@ def _live_loop() -> None:
             threading.Thread(target=run_remote_check, kwargs={"auto_fix": True}, name="routerdash-remote-check", daemon=True).start()
         if time.time() < next_at:
             continue
-        # The Traffic page can ask for 2 s updates: then only the two speed reads run every 2 s, and the full sample
-        # (CPU, memory, tracking, WireGuard ...) keeps its 5 s pace.
-        fast = watching and time.time() - _live["fast_req"] <= FAST_WATCH
-        every = FAST_EVERY if fast else LIVE_EVERY if watching else SERVER_EVERY
+        # pace "2 s": only the two speed reads every 2 s, the full sample (CPU, memory, tracking, WireGuard ...)
+        # every 5 s; pace "5 s": the full sample every 5 s
+        fast = _live["rate"] == FAST_EVERY
+        every = FAST_EVERY if fast else LIVE_EVERY
         next_at = time.time() + every
         full = not fast or time.time() - last_full >= LIVE_EVERY - 0.5
         try:
@@ -155,12 +157,14 @@ def _live_loop() -> None:
                 if full:
                     _track_tplink(rates, sample)
                 _live["samples"].append(sample)
+                while _live["samples"] and sample["t"] - _live["samples"][0]["t"] > LIVE_KEEP:
+                    _live["samples"].popleft()
                 _live["clients"], _live["clients_t"] = rates, sample["t"]
                 hist, now = _live["client_hist"], sample["t"]
-                for c in rates:                          # each device's last 2 minutes, at whatever pace
+                for c in rates:                          # each device's last hour, at whatever pace
                     h = hist.setdefault(c["mac"], deque(maxlen=CLIENT_HIST))
                     h.append((c["down_bps"], c["up_bps"], now))
-                    while h and now - h[0][2] > 120:
+                    while h and now - h[0][2] > LIVE_KEEP:
                         h.popleft()
                 for mac in [m for m in hist if m not in {c["mac"] for c in rates}]:
                     del hist[mac]
@@ -228,6 +232,25 @@ def refresh_summary(fresh: bool = True, asked: float | None = None) -> dict:
         return data
 
 
+def _client_trend(h, window: float) -> list:
+    """A device's rates over the last `window` seconds, averaged into CLIENT_POINTS even time slots (oldest first);
+    a slot with no reading is skipped. Keeps the poll small whatever the pace."""
+    if not h:
+        return []
+    end = h[-1][2]
+    start, size = end - window, window / CLIENT_POINTS
+    slots: dict = {}
+    for d, u, t in h:
+        if t < start:
+            continue
+        k = min(CLIENT_POINTS - 1, int((t - start) / size))
+        s = slots.setdefault(k, [0, 0, 0])
+        s[0] += d or 0
+        s[1] += u or 0
+        s[2] += 1
+    return [[round(s[0] / s[2]), round(s[1] / s[2]), round(start + (k + .5) * size, 1)] for k, s in sorted(slots.items())]
+
+
 def _track_tplink(rates: list, sample: dict) -> None:
     try:
         tracker.observe("tplink", rates)
@@ -261,8 +284,9 @@ def start_live() -> None:
         _live["started"] = True
         threading.Thread(target=_live_loop, name="routerdash-live", daemon=True).start()
         threading.Thread(target=_wg_watchdog_loop, name="routerdash-wg-watchdog", daemon=True).start()
-        if runtime.SERVER:
-            threading.Thread(target=_server_collector, name="routerdash-collector", daemon=True).start()
+        # both versions: read both routers at start-up and every 5 min (summary, Jio clients, Jio CPU / memory), so
+        # the dashboard opens at once from what is already collected
+        threading.Thread(target=_server_collector, name="routerdash-collector", daemon=True).start()
 
 
 # ---- WireGuard watchdog --------------------------------------------------------------------------------------
@@ -478,7 +502,17 @@ def create_app(port: int) -> Flask:
     def summary():
         if paused():
             raise RoutersPaused(PAUSED_MSG)
-        return jsonify(refresh_summary(fresh=request.args.get("fresh") == "1"))
+        fresh = request.args.get("fresh") == "1"
+        # RouterDash has been reading in the background since start-up: answer at once from what it has, and refresh
+        # behind the scenes when it is over a minute old. A real read waits only the first time, on Refresh, and
+        # right after a change (which empties the cache).
+        with _cache_lock:
+            d, t = _cache["data"], _cache["t"]
+        if d and t > 0 and not fresh:
+            if time.time() - t >= CACHE_SECONDS and not _collect_lock.locked():
+                threading.Thread(target=refresh_summary, name="routerdash-summary", daemon=True).start()
+            return jsonify(d)
+        return jsonify(refresh_summary(fresh=fresh))
 
     # ---- Stop / Start (the round button in the header), history, health ---------------------------------------
     @app.get("/api/collect")
@@ -508,18 +542,26 @@ def create_app(port: int) -> Flask:
         last = _live["samples"][-1]["t"] if _live["samples"] else None
         return jsonify(ok=True, paused=paused(), server=runtime.SERVER, last_sample=last, live_error=_live["error"])
 
+    @app.post("/api/live/rate")
+    def live_rate():
+        """Capture pace: 2 (speeds every 2 s, full sample every 5 s) or 5 - a RouterDash setting, kept across restarts."""
+        rate = 5 if int((request.get_json() or {}).get("rate") or 2) == 5 else 2
+        _live["rate"] = rate
+        store.set_value("live_rate", rate)
+        activity.info("app", "Live capture pace", f"every {rate} s")
+        return jsonify(rate=rate)
+
     @app.get("/api/live")
     def live():
-        _live["last_req"] = time.time()  # keeps the background sampler running
-        if request.args.get("fast") == "1":   # the Traffic page, set to 2 s
-            _live["fast_req"] = time.time()
+        _live["last_req"] = time.time()  # a page is open (keeps the Jio session warm)
         since = float(request.args.get("since", 0) or 0)
         samples = [s for s in list(_live["samples"]) if s["t"] > since]
         tr = _live["traffic"]
         clients = None
         if request.args.get("clients") == "1":  # only the Traffic tab asks for per-client rates
-            clients = [c | {"hist": list(_live["client_hist"].get(c["mac"], []))} for c in _live["clients"]]
-        return jsonify(samples=samples, error=_live["error"], every=LIVE_EVERY,
+            window = min(60, max(10, int(request.args.get("window", 30) or 30))) * 60
+            clients = [c | {"hist": _client_trend(_live["client_hist"].get(c["mac"], []), window)} for c in _live["clients"]]
+        return jsonify(samples=samples, error=_live["error"], every=LIVE_EVERY, rate=_live["rate"],
                        clients=clients, clients_t=_live["clients_t"],
                        traffic=tr if tr and tr["t"] > float(request.args.get("traffic_since", 0) or 0) else None,
                        jio={"alive": _live["jio_alive"], "last": _live["jio_last"], "session": jio_mod._SHARED["s"] is not None},

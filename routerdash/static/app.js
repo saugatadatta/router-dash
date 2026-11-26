@@ -313,7 +313,7 @@ function mergedLoad(k) {
   const h = state.jioLoad?.history || [], key = k === "cpu" ? "cpu" : "mem";
   if (!h.length) return null;
   let j = 0;
-  return live.samples.map((s) => {
+  return recent(10).map((s) => {
     while (j + 1 < h.length && h[j + 1].t <= s.t) j++;
     return { ...s, ["j" + key]: h[j][key] };
   });
@@ -322,7 +322,7 @@ function drawLoadSparks() {
   for (const k of ["cpu", "mem"]) {
     const el = $(`#spark-${k}`); if (!el) continue;
     const m = mergedLoad(k);
-    sparkline(el, m || live.samples, m ? k + "2" : k);
+    sparkline(el, m || recent(10), m ? k + "2" : k);
   }
 }
 function renderOverview(s) {
@@ -1068,12 +1068,15 @@ function renderTraffic(loading = false) {
   const el = $("#tab-traffic"); const tr = state.traffic.data; const period = state.traffic.period; const j = state.summary?.jio;
   const seg = `<div class="seg" role="group">${["today", "week", "month"].map((p) => `<button data-act="period" data-period="${p}" aria-pressed="${p === period}">${p[0].toUpperCase() + p.slice(1)}</button>`).join("")}</div>`;
   // live sections first, then the usage history with its Today / Week / Month selector
-  const liveBadge = `<span class="rchip done live"><span class="dot"></span>live · every ${liveEvery()} s</span>`;
-  // how often the Traffic page updates: 2 s (default - only the two speed reads) or 5 s; remembered in this browser
-  const rateSeg = `<div class="seg small" role="group" aria-label="Update every">${[2, 5].map((s) =>
+  const liveBadge = `<span class="rchip done live"><span class="dot"></span>live · every ${liveRate()} s</span>`;
+  // capture pace: 2 s (default - the two speed reads; the full sample stays at 5 s) or 5 s - a RouterDash setting,
+  // it runs whether or not a page is open. Time window: 10 / 15 / 30 (default) / 60 min, remembered in this browser.
+  const rateSeg = `<div class="seg small" role="group" aria-label="Capture every">${[2, 5].map((s) =>
     `<button data-act="live-rate" data-s="${s}" aria-pressed="${liveRate() === s}">${s} s</button>`).join("")}</div>`;
+  const winSeg = `<div class="seg small" role="group" aria-label="Show the last">${[10, 15, 30, 60].map((m) =>
+    `<button data-act="live-window" data-m="${m}" aria-pressed="${liveWindow() === m}">${m} min</button>`).join("")}</div>`;
   const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="live-now" id="live-thru-now"></div><div class="spark tall" id="spark-traffic"></div>`,
-    `<div class="hacts">${rateSeg}${liveBadge}</div>`)}
+    `<div class="hacts">${winSeg}${rateSeg}${liveBadge}</div>`)}
     <div class="mt">${card("users", "Live Traffic by Client", `<div id="live-clients-body">${liveClientsTable()}</div>`, liveBadge)}</div>`;
   const historyBar = (note) => `<h2>Usage History</h2><div class="toolbar">${seg}<span class="muted">${esc(note)}</span></div>`;
   if (!tr) {
@@ -2088,8 +2091,10 @@ $("#content").addEventListener("click", async (e) => {
   switch (a) {
     case "fix": if (await confirmBox("Allow WireGuard in", "Add an inbound IPv6 allow rule for the WireGuard port on the Jio Gateway?", "Add rule")) run(async () => { await api(`/api/fix/${b.dataset.fix}`, {}); toast("Rule added"); await loadSummary(true); }); break;
     case "period": loadTraffic(b.dataset.period); break;
-    case "live-rate": try { localStorage.setItem("rd-live-rate", b.dataset.s); } catch (_) { /* this visit only */ }
-      renderTraffic(); live.lastPoll = 0; toast(`Live traffic: every ${b.dataset.s} s`); break;
+    case "live-rate": run(async () => { const r = await api("/api/live/rate", { rate: Number(b.dataset.s) }); live.rate = r.rate;
+      renderTraffic(); live.lastPoll = 0; toast(`Capturing every ${r.rate} s`); }); break;
+    case "live-window": try { localStorage.setItem("rd-live-window", b.dataset.m); } catch (_) { /* this visit only */ }
+      renderTraffic(); live.lastPoll = 0; break;
     case "tview": state.traffic.view = b.dataset.view; renderTraffic();
       if (b.dataset.view === "apps" && (!state.traffic.apps || Date.now() - state.traffic.appsT > 60000)) loadTrafficApps(); break;
     case "fwtab": state.fwTab = b.dataset.fw; renderFirewall(); break;
@@ -2382,8 +2387,8 @@ $("#content").addEventListener("submit", async (e) => {
 // ---- live TP-Link status ---------------------------------------------------------------------------------
 // The server samples the TP-Link every 5 s in the background while this page keeps asking.
 const live = { samples: [], since: 0, timer: null, error: null, trafficT: 0 };
-/* Traffic page update pace: 2 s (default) or 5 s, kept per browser. Other pages always 5 s. */
-function liveRate() { let v = 2; try { v = Number(localStorage.getItem("rd-live-rate")) || 2; } catch (_) { /* default */ } return v === 5 ? 5 : 2; }
+/* RouterDash's capture pace (a server setting, 2 s by default); the page polls at it on the Traffic page, else 5 s. */
+function liveRate() { return live.rate === 5 ? 5 : 2; }
 function liveEvery() { return state.tab === "traffic" && liveRate() === 2 ? 2 : 5; }
 async function pollLive() {
   // one poll at a time: coming back to the page fires one from visibilitychange while the timer's may be running,
@@ -2392,7 +2397,8 @@ async function pollLive() {
   live.polling = true; live.lastPoll = Date.now();
   try {
     const wantClients = state.tab === "traffic";
-    const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? "&clients=1" : ""}${liveEvery() === 2 ? "&fast=1" : ""}`);
+    const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? `&clients=1&window=${liveWindow()}` : ""}`);
+    if (r.rate && r.rate !== live.rate) { live.rate = r.rate; if (state.tab === "traffic") renderTraffic(); }
     live.error = r.error; live.jio = r.jio; live.tp = r.tplink;
     if (r.remote && r.remote.t !== live.remote?.t) {   // a background Remote Access check finished
       live.remote = r.remote;
@@ -2402,7 +2408,9 @@ async function pollLive() {
     if (r.clients) { live.clients = r.clients; renderLiveClients(); }
     const newer = r.samples.filter((s) => s.t > live.since);       // never a sample we already have
     if (newer.length) {
-      live.samples.push(...newer); live.samples = live.samples.slice(-300);
+      live.samples.push(...newer);
+      const keepFrom = live.samples[live.samples.length - 1].t - 3660;            // the last hour (Traffic shows up to 60 min)
+      live.samples = live.samples.filter((x) => x.t >= keepFrom).slice(-2000);
       live.since = live.samples[live.samples.length - 1].t;
     }
     if (r.traffic) applyLiveTraffic(r.traffic);
@@ -2425,27 +2433,39 @@ const LIVE_CHARTS = {
   mem2: { series: [{ key: "mem", label: "TP-Link", cls: "s1" }, { key: "jmem", label: "Jio Gateway", cls: "s2" }],
           val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
 };
-const liveMins = () => { const s = live.samples; return s.length > 1 ? Math.max(1, Math.round((s[s.length - 1].t - s[0].t) / 60)) : 1; };
-function sparkline(el, samples, kind = "thru") {
+const liveMins = (s = live.samples) => (s.length > 1 ? Math.max(1, Math.round((s[s.length - 1].t - s[0].t) / 60)) : 1);
+/* The samples of the last `mins` minutes. Overview charts use 10; the Traffic page uses its 10 / 15 / 30 / 60 switch. */
+function recent(mins) {
+  const s = live.samples; if (!s.length) return s;
+  const from = s[s.length - 1].t - mins * 60;
+  return s.filter((x) => x.t >= from);
+}
+function liveWindow() { let v = 30; try { v = Number(localStorage.getItem("rd-live-window")) || 30; } catch (_) { /* default */ } return [10, 15, 30, 60].includes(v) ? v : 30; }
+/* windowSec > 0: a fixed time axis of that many seconds ending at the newest sample (Traffic page: 10 / 15 / 30 /
+   60 min) - data fills in from the right; otherwise the axis spans the data there is. */
+function sparkline(el, samples, kind = "thru", windowSec = 0) {
   if (!el) return;
   // "nolegend": the tile names its series itself (swatch next to each router's value)
   const C = LIVE_CHARTS[kind], tall = el.classList.contains("tall"), mini = el.classList.contains("mini"),
     multi = C.series.length > 1 && !mini && !el.classList.contains("nolegend");
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
   const W = 300, H = tall ? 84 : mini ? 24 : 40, top = mini ? 2 : 4, bottom = mini ? 2 : 3;
-  const max = C.fixed || Math.max(C.min || 1, ...samples.flatMap((s) => C.series.map((t) => C.val(s, t.key))));
   // Placed by time (samples come every 5 s while the page is in view, every 30 s otherwise) and kept inside the plot:
   // only points later than the one before are drawn. Samples without a time (a device's own short history) are
   // spaced evenly, as they are taken at a steady rate.
   const timed = samples.every((s) => typeof s.t === "number");
   if (timed) samples = samples.filter((s, i, a) => i === 0 || s.t > Math.max(...a.slice(0, i).map((p) => p.t)));
+  const fixedAxis = timed && windowSec > 0 && samples.length > 0;
+  if (fixedAxis) { const end = samples[samples.length - 1].t; samples = samples.filter((s) => s.t >= end - windowSec); }
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
-  const last = samples[samples.length - 1], t0 = timed ? samples[0].t : 0, span = timed ? Math.max(1, last.t - t0) : 1;
+  const max = C.fixed || Math.max(C.min || 1, ...samples.flatMap((s) => C.series.map((t) => C.val(s, t.key))));   // of what is shown
+  const last = samples[samples.length - 1];
+  const t0 = fixedAxis ? last.t - windowSec : timed ? samples[0].t : 0, span = fixedAxis ? windowSec : timed ? Math.max(1, last.t - t0) : 1;
   const x = (i) => Math.min(W, Math.max(0, timed ? ((samples[i].t - t0) / span) * W : (i / (samples.length - 1)) * W));
   const y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
   const paths = C.series.map((t) => {
     const line = samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(C.val(s, t.key)).toFixed(1)}`).join(" ");
-    return `${t.cls === "s1" ? `<path class="spark-area" d="${line} L${W},${H} L0,${H} Z"/>` : ""}<path class="spark-line ${t.cls}" d="${line}"/>
+    return `${t.cls === "s1" ? `<path class="spark-area" d="${line} L${x(samples.length - 1).toFixed(1)},${H} L${x(0).toFixed(1)},${H} Z"/>` : ""}<path class="spark-line ${t.cls}" d="${line}"/>
       <circle class="spark-dot ${t.cls}" cx="${W}" cy="${y(C.val(last, t.key)).toFixed(1)}" r="3"/>`;
   }).join("");
   const mins = Math.max(1, Math.round(span / 60));
@@ -2496,7 +2516,7 @@ function liveClientsTable() {
   const totDown = rows.reduce((a, c) => a + c.down_bps, 0), totUp = rows.reduce((a, c) => a + c.up_bps, 0);
   const bar = (v, cls) => `<div class="rate"><span>${esc(fmtRate(v))}</span><i class="rbar ${cls}" data-w="${(v / max) * 100}"></i></div>`;
   return `<p class="hint">${rows.length} online · ${active} moving data · total ${esc(fmtRate(totDown))} ↓ / ${esc(fmtRate(totUp))} ↑ · bars share one scale (0–${esc(fmtRate(max))})</p>
-    <div class="tablewrap"><table class="clients-live"><thead><tr><th>Device</th><th>Band</th><th><i class="sw s1"></i> Download</th><th><i class="sw s2"></i> Upload</th><th>Last 2 min</th><th>Link</th><th>Online</th><th>Used</th></tr></thead><tbody>
+    <div class="tablewrap"><table class="clients-live"><thead><tr><th>Device</th><th>Band</th><th><i class="sw s1"></i> Download</th><th><i class="sw s2"></i> Upload</th><th>Last ${liveWindow()} min</th><th>Link</th><th>Online</th><th>Used</th></tr></thead><tbody>
     ${rows.map((c, i) => `<tr class="${c.down_bps + c.up_bps ? "" : "idle"}">
       <td><div class="devname"><div class="dev"><strong>${esc(c.name)}</strong><span class="muted small">${esc([c.type, c.ip].filter(Boolean).join(" · "))}${c.guest ? " · guest" : ""}</span></div>
         <button class="btn small ghost icon" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}" title="Rename ${esc(c.name)}" aria-label="Rename ${esc(c.name)}">${ico("edit")}</button></div></td>
@@ -2513,7 +2533,7 @@ function renderLiveClients() {
   $$(".rbar[data-w]", box).forEach((b) => { b.style.width = `${Math.max(b.dataset.w > 0 ? 2 : 0, b.dataset.w)}%`; });
   $$(".spark.mini[data-ci]", box).forEach((el) => {
     const c = live.clients[el.dataset.ci];
-    sparkline(el, (c.hist || []).map(([d, u]) => ({ down_bps: d, up_bps: u })), "thru");
+    sparkline(el, (c.hist || []).map(([d, u, t]) => ({ down_bps: d, up_bps: u, t })), "thru", liveWindow() * 60);
   });
 }
 /* Today's traffic arrives every 30 s with the live samples (same TP-Link session). */
@@ -2536,17 +2556,19 @@ function applyLive() {
     : live.jio?.alive === false ? "Jio Gateway keep-alive failed - next action logs in again" : "Jio Gateway: connecting";
   badge.title = (live.error || (s ? `TP-Link sampled every 5 s - last ${new Date(s.t * 1000).toLocaleTimeString()}` : "Waiting for the first TP-Link sample")) + "\n" + jioState;
   if (!s) return;
-  const down = live.samples.map((x) => (x.down_bps || 0) / 1048576);
+  const ov = recent(10);                       // Overview tiles: the last 10 minutes
+  const down = ov.map((x) => (x.down_bps || 0) / 1048576);
   const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
   const t = $("#live-tput");
-  if (t) { $(".value", t).innerHTML = tileValue(fmtMbps(s.down_bps), "Mbps ↓"); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down in the last ${liveMins()} min`; }
-  sparkline($("#spark"), live.samples); sparkline($("#spark-tp"), live.samples); sparkline($("#spark-traffic"), live.samples);
-  sparkline($("#spark-load"), live.samples, "load");
+  if (t) { $(".value", t).innerHTML = tileValue(fmtMbps(s.down_bps), "Mbps ↓"); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down in the last ${liveMins(ov)} min`; }
+  sparkline($("#spark"), ov); sparkline($("#spark-tp"), ov);
+  sparkline($("#spark-traffic"), recent(liveWindow()), "thru", liveWindow() * 60);   // Traffic: the chosen 10 / 15 / 30 / 60 minutes
+  sparkline($("#spark-load"), ov, "load");
   for (const k of ["cpu", "mem"]) {
     const el = $(`#live-${k}-tile`); if (!el) continue;
-    const st = stat(live.samples.map((x) => x[k] || 0));
+    const st = stat(ov.map((x) => x[k] || 0));
     setLoadHalf(`live-${k}-tp`, s[k]);        // only the TP-Link half: the Jio half changes when its reading does
-    $(".meta", el).textContent = `TP-Link avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${liveMins()} min`;
+    $(".meta", el).textContent = `TP-Link avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${liveMins(ov)} min`;
   }
   drawLoadSparks();
   const set2 = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
@@ -2600,6 +2622,8 @@ new MutationObserver(syncThemeButton).observe(document.documentElement, { attrib
   loadCollect();
   loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security && !state.collect?.paused) loadSecurity(); }, 4000); });   // Security badge in the menu
   setInterval(() => { if (state.tab === "overview" && !document.hidden) loadMetrics(); }, 60000);   // the 24 h chart keeps up
+  // the summary the server keeps reading in the background: picked up every minute on the read-only pages
+  setInterval(() => { if (["overview", "tplink", "jio"].includes(state.tab) && !document.hidden && !state.loading && !state.collect?.paused) loadSummary(false); }, 60000);
   // the poll pace follows the page: 2 s on the Traffic page when set to 2 s, else 5 s
   pollLive(); live.timer = setInterval(() => { if (Date.now() - (live.lastPoll || 0) >= liveEvery() * 1000 - 250) pollLive(); }, 500);
   try { showTab(tab); } catch (e) { console.error(e); try { showTab("overview"); } catch (_) { /* renderAll redraws it */ } }
