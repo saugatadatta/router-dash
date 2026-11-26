@@ -30,6 +30,9 @@ DEFAULTS = {
 
 
 def _config_dir() -> Path:
+    from . import runtime
+    if runtime.SERVER:
+        return runtime.DATA_DIR
     base = os.environ.get("APPDATA")
     if base:
         return Path(base) / "RouterDash"

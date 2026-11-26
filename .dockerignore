@@ -1,0 +1,6 @@
+# Only requirements.txt and routerdash/ go into the image
+*
+!requirements.txt
+!routerdash/
+routerdash/__pycache__/
+**/*.pyc

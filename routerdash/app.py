@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import os
 import re
 import secrets
 import socket
@@ -24,14 +25,44 @@ from .activity import ActivityLog
 from .events import Tracker, norm_mac
 from . import jio as jio_mod
 from .jio import Jio, JioError, jio_password_problem
+from . import metrics
+from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
 from . import tplink as tplink_mod
 from .tplink import TpLink, TplinkError, rewrite_endpoint
 
-store = Store()
-activity = ActivityLog(store.path.parent / "activity.jsonl")
-tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
+if runtime.SERVER:       # Docker: everything in the SQLite database, router passwords in the encrypted vault
+    from .serverstore import DbActivityLog, DbStore, DbTracker
+    store = DbStore()
+    activity = DbActivityLog()
+    tracker = DbTracker()
+else:
+    store = Store()
+    activity = ActivityLog(store.path.parent / "activity.jsonl")
+    tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
+
+
+# ---- Stop / Start: RouterDash can be told to leave both routers alone (the red button in the header) -------------
+class RoutersPaused(Exception):
+    """Raised instead of contacting a router while collection is stopped."""
+
+
+_pause: dict = {"since": (store.load().get("collect_paused") or {}).get("since")}
+
+
+def paused() -> bool:
+    return bool(_pause["since"])
+
+
+def set_paused(on: bool) -> None:
+    _pause["since"] = time.time() if on else None
+    store.set_value("collect_paused", {"since": _pause["since"]} if on else None)
+    if on:                                   # log out of both routers now, so their own pages and apps are free
+        tplink_mod.forget_session()
+        jio_mod.forget_session()
+
+
 TOKEN = secrets.token_urlsafe(32)
 _cache: dict = {"t": 0.0, "data": None}
 _cache_lock = threading.Lock()
@@ -42,8 +73,8 @@ NAMES = {"tplink": "TP-Link", "jio": "Jio"}
 _progress: dict = {r: {"state": "idle", "since": 0.0, "took": None} for r in ROUTERS}
 _last_timing: dict = {"tplink": 8.0, "jio": 28.0}  # seed estimates; replaced by real timings
 
-# Live TP-Link status: a background thread samples every LIVE_EVERY seconds, but only while a
-# browser has asked for /api/live in the last LIVE_WATCH seconds (i.e. the dashboard is open).
+# Live TP-Link status: a background thread samples every LIVE_EVERY seconds while a browser has asked for /api/live
+# in the last LIVE_WATCH seconds (the dashboard is in view), and every SERVER_EVERY seconds otherwise.
 LIVE_EVERY, LIVE_WATCH = 5, 30
 # While the app is open the Jio session is kept warm with one small page request a minute
 # (logging in again costs ~10 s). TP-Link stays warm through the 5 s live sampling.
@@ -78,25 +109,31 @@ def _jio_keepalive() -> None:
         _live["jio_alive"], _live["jio_last"] = False, time.time()
 
 
+SERVER_EVERY = 30      # no page in view (minimised / closed): one TP-Link sample every 30 s - charts, history, tracking
+
+
 def _live_loop() -> None:
     next_at = next_jio = 0.0
-    n = 0
+    n = fails = 0
     while True:
         time.sleep(1)
-        watching = time.time() - _live["last_req"] <= LIVE_WATCH
-        if not watching:  # app closed: let both sessions idle out and free the routers' admin slot
-            tplink_mod.reap_idle()
-            jio_mod.reap_idle()
+        if paused():           # Stop pressed: no router contact at all (sessions were logged out when it was pressed)
             continue
-        if time.time() >= next_jio:
+        # The TP-Link samples (live charts, 24 h history, device tracking) never stop while RouterDash runs - page in
+        # view: every 5 s; minimised, in another tab or closed: every 30 s. Stop (the round button) frees the routers.
+        watching = time.time() - _live["last_req"] <= LIVE_WATCH
+        if watching and time.time() >= next_jio:
             next_jio = time.time() + JIO_KEEPALIVE
             threading.Thread(target=_jio_keepalive, name="routerdash-jio-keepalive", daemon=True).start()
+        if not watching:
+            jio_mod.reap_idle()                  # no page in view: the Jio session is not kept warm
         if time.time() - _remote["t"] >= REMOTE_EVERY and not _remote["running"]:
             _remote["t"] = time.time()   # claim the slot so the check isn't started twice
             threading.Thread(target=run_remote_check, kwargs={"auto_fix": True}, name="routerdash-remote-check", daemon=True).start()
         if time.time() < next_at:
             continue
-        next_at = time.time() + LIVE_EVERY
+        every = LIVE_EVERY if watching else SERVER_EVERY
+        next_at = time.time() + every
         try:
             with tplink_client().session() as t:
                 sample = t.live()
@@ -117,8 +154,60 @@ def _live_loop() -> None:
                         pass
             n += 1
             _live["error"] = None
+            metrics.add("tplink", sample.get("cpu"), sample.get("mem"), every=60)   # one history point a minute
+            if fails:
+                activity.ok("tplink", "Connection restored", f"reading again after {fails} failed attempt(s)")
+            fails = 0
+        except RoutersPaused:
+            pass
         except Exception as e:  # noqa: BLE001
             _live["error"] = str(e)[:200]
+            fails += 1
+            if fails == 1:
+                activity.error("tplink", "Live read failed", _live["error"])
+            # self-healing: start over with a fresh login, and back off (5 s, 10 s ... up to 5 min) while it keeps failing
+            tplink_mod.forget_session()
+            next_at = time.time() + min(300, every * 2 ** min(fails - 1, 6))
+
+
+# ---- Server mode: keep everything current with no page open (summary, Jio clients, Jio CPU / memory) ----------------
+SERVER_SUMMARY_EVERY = 300
+
+
+def _server_collector() -> None:
+    time.sleep(5)                                    # let the web server come up first
+    wait = 0.0
+    while True:
+        if not paused():
+            ok = True
+            try:
+                refresh_summary()                        # both routers: clients, WAN, tracking (+ Jio details)
+                d = _cache["data"] or {}
+                ok = not any("error" in (d.get(r) or {"error": 1}) for r in ROUTERS)
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                activity.error("app", "Background read", str(e)[:200])
+            if not paused() and not _jio_load["running"]:
+                _jio_load["running"] = True
+                _refresh_jio_load()                      # Jio CPU / memory for the 24 h history
+            wait = SERVER_SUMMARY_EVERY if ok else min(SERVER_SUMMARY_EVERY, max(60.0, wait * 2 or 60.0))
+        else:
+            wait = 15
+        time.sleep(wait)
+
+
+def refresh_summary(fresh: bool = True, asked: float | None = None) -> dict:
+    """Read both routers into the summary cache (one read at a time; a caller that waited reuses a newer result)."""
+    asked = asked or time.time()
+    with _collect_lock:
+        with _cache_lock:
+            d, t = _cache["data"], _cache["t"]
+        if d and (t >= asked or (not fresh and time.time() - t < CACHE_SECONDS)):
+            return d
+        data = collect()
+        with _cache_lock:
+            _cache.update(t=time.time(), data=data)
+        return data
 
 
 def _track_tplink(rates: list, sample: dict) -> None:
@@ -154,6 +243,8 @@ def start_live() -> None:
         _live["started"] = True
         threading.Thread(target=_live_loop, name="routerdash-live", daemon=True).start()
         threading.Thread(target=_wg_watchdog_loop, name="routerdash-wg-watchdog", daemon=True).start()
+        if runtime.SERVER:
+            threading.Thread(target=_server_collector, name="routerdash-collector", daemon=True).start()
 
 
 # ---- WireGuard watchdog --------------------------------------------------------------------------------------
@@ -278,7 +369,7 @@ def _wg_watchdog_loop() -> None:
         try:
             st = wd_status()
             now = time.time()
-            if not st["enabled"] or _wd["busy"] or now < st["next"] or now < _wd["next_check"]:
+            if paused() or not st["enabled"] or _wd["busy"] or now < st["next"] or now < _wd["next_check"]:
                 continue
             with tplink_client().session() as t:
                 on = bool((t.call("admin/wireguard?form=config") or {}).get("enable"))
@@ -325,7 +416,14 @@ def create_app(port: int) -> Flask:
 
     @app.before_request
     def guard():
-        if request.host not in allowed_hosts:
+        # desktop: only the local address (stops DNS-rebinding from other sites). Server: reached by its LAN name / IP
+        # or through Cloudflare Access - ROUTERDASH_HOSTS can still pin the allowed Host names (comma-separated).
+        pinned = {h.strip().lower() for h in os.environ.get("ROUTERDASH_HOSTS", "").split(",") if h.strip()}
+        if runtime.SERVER:
+            name = request.host.split(":")[0].lower()
+            if pinned and request.host.lower() not in pinned and name not in pinned and name not in ("127.0.0.1", "localhost"):
+                abort(403)
+        elif request.host not in allowed_hosts:
             abort(403)
         if request.method != "GET":
             if request.headers.get("X-RouterDash-Token") != TOKEN or not request.is_json:
@@ -342,6 +440,8 @@ def create_app(port: int) -> Flask:
 
     @app.errorhandler(Exception)
     def on_error(e):
+        if isinstance(e, RoutersPaused):
+            return jsonify(error=str(e), paused=True), 423
         code = getattr(e, "code", 500)
         if isinstance(code, int) and code < 500:
             return jsonify(error=getattr(e, "description", str(e))), code
@@ -358,17 +458,37 @@ def create_app(port: int) -> Flask:
     # ---- summary ------------------------------------------------------------------
     @app.get("/api/summary")
     def summary():
-        fresh = request.args.get("fresh") == "1"
-        asked = time.time()
-        with _collect_lock:  # one read at a time; later callers reuse its result
-            with _cache_lock:
-                d, t = _cache["data"], _cache["t"]
-            if d and (t >= asked or (not fresh and time.time() - t < CACHE_SECONDS)):
-                return jsonify(d)
-            data = collect()
-            with _cache_lock:
-                _cache.update(t=time.time(), data=data)
-        return jsonify(data)
+        if paused():
+            raise RoutersPaused(PAUSED_MSG)
+        return jsonify(refresh_summary(fresh=request.args.get("fresh") == "1"))
+
+    # ---- Stop / Start (the round button in the header), history, health ---------------------------------------
+    @app.get("/api/collect")
+    def collect_state():
+        return jsonify(paused=paused(), since=_pause["since"], server=runtime.SERVER)
+
+    @app.post("/api/collect")
+    def collect_set():
+        on = bool((request.get_json() or {}).get("paused"))
+        if on != paused():
+            set_paused(on)
+            activity.info("app", "Collection stopped" if on else "Collection started",
+                          "logged out of both routers; no router is contacted until Start" if on else "reading both routers again")
+            if not on:
+                _cache.update(t=0.0)
+        return jsonify(paused=paused(), since=_pause["since"], server=runtime.SERVER)
+
+    @app.get("/api/metrics")
+    def metrics_history():
+        hours = min(24.0, max(1.0, float(request.args.get("hours", 24) or 24)))
+        return jsonify(metrics.history(hours) | {"hours": hours, "now": time.time()})
+
+    @app.get("/api/health")
+    def health():
+        """For the Docker health check: the web app answers. Router problems are reported, not failed on (the
+        collector heals those itself; restarting the container would not help)."""
+        last = _live["samples"][-1]["t"] if _live["samples"] else None
+        return jsonify(ok=True, paused=paused(), server=runtime.SERVER, last_sample=last, live_error=_live["error"])
 
     @app.get("/api/live")
     def live():
@@ -405,10 +525,13 @@ def create_app(port: int) -> Flask:
     @app.get("/api/settings")
     def get_settings():
         cfg = store.load()
-        return jsonify({
-            r: {"host": cfg[r]["host"], "username": cfg[r]["username"], "has_password": store.has_password(r)}
-            for r in ROUTERS
-        } | {"config_path": str(store.path), "activity_path": str(activity.path)})
+        changed = cfg.get("password_set") or {}
+        out = {r: {"host": cfg[r]["host"], "username": cfg[r]["username"], "has_password": store.has_password(r),
+                   "password_set": changed.get(r)} for r in ROUTERS}
+        if runtime.SERVER:
+            return jsonify(out | {"server": True, "config_path": f"{store.path} (SQLite)", "activity_path": f"{store.path} (SQLite)",
+                                  "vault": f"{store.vault.key_file} (AES-256-GCM master key, its own volume)"})
+        return jsonify(out | {"server": False, "config_path": str(store.path), "activity_path": str(activity.path)})
 
     @app.post("/api/settings")
     def save_settings():
@@ -1399,12 +1522,19 @@ def create_app(port: int) -> Flask:
 
 
 # ---- helpers ------------------------------------------------------------------------------
+PAUSED_MSG = "RouterDash is stopped - press the green Start button (top right) to read the routers again"
+
+
 def tplink_client() -> TpLink:
+    if paused():
+        raise RoutersPaused(PAUSED_MSG)
     r = store.router("tplink")
     return TpLink(r["host"], r["password"], r["username"])
 
 
 def jio_client() -> Jio:
+    if paused():
+        raise RoutersPaused(PAUSED_MSG)
     r = store.router("jio")
     return Jio(r["host"], r["username"], r["password"])
 
@@ -1509,6 +1639,7 @@ def _refresh_jio_load() -> None:
         now = time.time()
         _jio_load.update(t=now, data=data, error=None)
         _jio_load["history"].append({"t": now, "cpu": data["cpu"], "mem": data["mem_used"]})
+        metrics.add("jio", data.get("cpu"), data.get("mem_used"), every=240)   # 24 h history: a point every ~5 min
     except Exception as e:   # never surfaces as a page error - the card just keeps the last reading
         _jio_load.update(error=str(e)[:200], t_err=time.time())
     finally:

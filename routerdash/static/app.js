@@ -41,7 +41,7 @@ const P = {
   hourglass: "M6 2h12M6 22h12M7 2v4a5 5 0 0 0 5 5 5 5 0 0 0 5-5V2M7 22v-4a5 5 0 0 1 5-5 5 5 0 0 1 5 5v4", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   home: "M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", fiber: "M2 12h4l3-8 4 16 3-8h6",
-  activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
+  activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", stop: "M6 6h12v12H6z", pause: "M7 5h3v14H7zM14 5h3v14h-3z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
   sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
   toggleOn: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM16 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
@@ -73,12 +73,17 @@ async function api(path, body) {
   const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-RouterDash-Token": TOKEN }, body: JSON.stringify(body) };
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
+  if (r.status === 423 && data.paused) {          // collection is stopped: show it once, don't toast every poll
+    if (!state.collect?.paused) { state.collect = { ...(state.collect || {}), paused: true }; loadCollect(); }
+    const e = new Error(data.error); e.paused = true; throw e;
+  }
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
 }
 /* A modal dialog puts everything else under its blurred backdrop, so while one is open the notice
    is moved inside it (same layer as the dialog); it moves back to the page when the dialog closes. */
 function toast(msg, isError = false) {
+  if (isError && state.collect?.paused && /RouterDash is stopped/.test(msg)) return;   // the red banner already says it
   const t = $("#toast");
   const host = $$("dialog[open]").pop() || document.body;
   if (t.parentElement !== host) host.appendChild(t);
@@ -213,9 +218,35 @@ function renderChips(p) {
 }
 /* A failed read (e.g. this PC's network dropped for a moment) is retried by itself every 30 s while the page is open,
    instead of leaving error cards until Refresh. Jio login pauses after a refused password still apply on the server. */
+/* Stop / Start: the round button in the header. Stopped = RouterDash logs out of both routers and contacts neither
+   until Start (so their own pages and apps are free); the red bar says since when. Kept across restarts. */
+async function loadCollect() {
+  try { state.collect = await api("/api/collect"); } catch (_) { return; }
+  renderPause();
+}
+function renderPause() {
+  const c = state.collect || {}, btn = $("#pause-btn"), bar = $("#pause-bar"); if (!btn || !bar) return;
+  btn.className = `pausebtn ${c.paused ? "start" : "stop"}`;
+  btn.dataset.tip = c.paused ? "Start collecting again" : "Stop collecting - frees both routers";
+  btn.setAttribute("aria-label", c.paused ? "Start collecting" : "Stop collecting");
+  btn.innerHTML = `<span class="core"></span>`;
+  bar.hidden = !c.paused;
+  bar.innerHTML = c.paused ? `${ico("pause")}<span><strong>Collection stopped</strong>${c.since ? ` since ${esc(new Date(c.since * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}` : ""} ·
+    RouterDash has logged out of both routers and doesn't contact them, so their own pages and apps are free. Press the green button to start again.</span>` : "";
+  document.body.classList.toggle("is-paused", !!c.paused);
+}
+$("#pause-btn").addEventListener("click", async () => {
+  const stop = !state.collect?.paused;
+  if (stop && !(await confirmBox("Stop collecting", "RouterDash logs out of both routers and stops reading them (no history, no tracking, no watchdog) until you press Start. Use it while you work in a router's own page or app.", "Stop", true))) return;
+  try {
+    state.collect = await api("/api/collect", { paused: stop }); renderPause();
+    toast(stop ? "Stopped - both routers are free" : "Started - reading both routers");
+    if (!stop) { loadSummary(true); loadMetrics(true); }
+  } catch (e) { toast(e.message, true); }
+});
 function scheduleSummaryRetry(failed) {
   clearTimeout(state.summaryRetry); state.summaryRetry = null;
-  if (!failed) return;
+  if (!failed || state.collect?.paused) return;
   state.summaryRetry = setTimeout(() => { if (document.hidden) return scheduleSummaryRetry(true); loadSummary(true); }, 30000);
 }
 async function loadSummary(fresh = false, first = false) {
@@ -233,7 +264,7 @@ async function loadSummary(fresh = false, first = false) {
     renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.error ? "error" : "done", took: s.timing?.jio } });
     if (fresh && !first) toast("Both routers refreshed");
     scheduleSummaryRetry(Boolean(s.tplink?.error || s.jio?.error));
-  } catch (e) { toast("Refresh failed: " + e.message, true); scheduleSummaryRetry(true); }
+  } catch (e) { if (!e.paused) { toast("Refresh failed: " + e.message, true); scheduleSummaryRetry(true); } }
   finally {
     clearInterval(poll); state.loading = false;
     $("#busybar").hidden = true; $("#refresh").classList.remove("spin"); $("#refresh").disabled = false;
@@ -332,8 +363,67 @@ function renderOverview(s) {
   $("#tab-overview").innerHTML = `
     ${flow}
     <div class="g4 mt">${tiles.join("")}</div>
+    <div class="mt" id="metrics-card">${metricsCard()}</div>
     <div class="mt">${glanceBoard(s.checks || [])}</div>`;
   attachCharts($("#tab-overview"));
+  drawMetrics(); loadMetrics();
+}
+
+/* CPU and memory, last 24 h (stored by RouterDash: TP-Link a point a minute, Jio every ~5 min). Small multiples, one
+   chart per router, CPU = series 1, memory = series 2, one 0-100 % axis; hover shows both values. */
+async function loadMetrics(force = false) {
+  if (!force && state.metrics && Date.now() / 1000 - state.metrics.now < 60) return drawMetrics();
+  try { state.metrics = await api("/api/metrics?hours=24"); } catch (_) { return; }
+  drawMetrics();
+}
+function metricsCard() {
+  return card("cpu", "CPU and memory · last 24 hours", `<div class="chart-legend"><span><i class="sw s1"></i>CPU</span><span><i class="sw s2"></i>Memory</span></div>
+    <div class="metrics2"><div class="mchart" data-r="tplink"></div><div class="mchart" data-r="jio"></div></div>`,
+    `<span class="muted small">TP-Link every minute · Jio every 5 min</span>`);
+}
+function drawMetrics() {
+  const m = state.metrics; if (!m) return;
+  $$("#metrics-card .mchart").forEach((el) => metricsChart(el, el.dataset.r, m[el.dataset.r] || [], m.now));
+}
+function metricsChart(el, router, pts, now) {
+  const W = 520, H = 150, L = 34, R = 8, T = 8, B = 20, span = 24 * 3600, start = now - span;
+  const x = (t) => L + ((W - L - R) * (t - start)) / span, y = (v) => T + (H - T - B) * (1 - Math.max(0, Math.min(100, v)) / 100);
+  const gapAfter = router === "jio" ? 20 * 60 : 5 * 60;              // a missing stretch breaks the line, not bridges it
+  const line = (i) => { let d = "", prev = null;
+    for (const p of pts) { if (p[i] == null) { prev = null; continue; }
+      d += `${prev && p[0] - prev <= gapAfter ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[i]).toFixed(1)}`; prev = p[0]; }
+    return d; };
+  let g = `<g class="grid">`;
+  [0, 50, 100].forEach((v) => { g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`; });
+  g += `</g><g class="axis">`;
+  [0, 50, 100].forEach((v) => { g += `<text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}%</text>`; });
+  [0, 6, 12, 18, 24].forEach((h) => { const t = start + h * 3600;
+    g += `<text x="${x(t)}" y="${H - 5}" text-anchor="${h === 0 ? "start" : h === 24 ? "end" : "middle"}">${h === 24 ? "now" : new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>`; });
+  g += `</g>`;
+  const last = [...pts].reverse().find((p) => p[1] != null || p[2] != null);
+  const head = `<div class="mhead"><strong>${router === "tplink" ? "TP-Link Router" : "Jio Gateway"}</strong>
+    <span class="muted small">${last ? `CPU ${Math.round(last[1] ?? 0)}% · memory ${Math.round(last[2] ?? 0)}%` : "no readings yet"}</span></div>`;
+  el.innerHTML = `${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${router === "tplink" ? "TP-Link Router" : "Jio Gateway"} CPU and memory over the last 24 hours">${g}
+    <path class="mline s2" d="${line(2)}"/><path class="mline s1" d="${line(1)}"/>
+    ${last ? [[2, "s2"], [1, "s1"]].filter(([i]) => last[i] != null).map(([i, c]) => `<circle class="mend ${c}" r="4" cx="${x(last[0])}" cy="${y(last[i])}"/>`).join("") : ""}
+    <line class="mcross" y1="${T}" y2="${H - B}" hidden/><circle class="mdot s1" r="4" hidden/><circle class="mdot s2" r="4" hidden/>
+    <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></svg>
+    ${pts.length ? "" : `<p class="muted small">RouterDash adds a point ${router === "tplink" ? "every minute" : "every few minutes"} while it runs.</p>`}`;
+  const svg = $("svg", el), hit = $(".hit", el), tip = $("#tooltip");
+  if (!pts.length) return;
+  hit.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), tx = start + (((e.clientX - r.left) * W) / r.width - L) / (W - L - R) * span;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(p[0] - tx) < Math.abs(best[0] - tx)) best = p;
+    const cx = x(best[0]); const cross = $(".mcross", el); cross.removeAttribute("hidden"); cross.setAttribute("x1", cx); cross.setAttribute("x2", cx);
+    [[".mdot.s1", 1], [".mdot.s2", 2]].forEach(([sel, i]) => { const c = $(sel, el); if (best[i] == null) return c.setAttribute("hidden", "");
+      c.removeAttribute("hidden"); c.setAttribute("cx", cx); c.setAttribute("cy", y(best[i])); });
+    tip.innerHTML = `<div class="tiprow head"><span>${new Date(best[0] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><b></b></div>
+      <div class="tiprow"><span><i class="sw s1"></i>CPU</span><b>${best[1] == null ? "—" : Math.round(best[1]) + "%"}</b></div>
+      <div class="tiprow"><span><i class="sw s2"></i>Memory</span><b>${best[2] == null ? "—" : Math.round(best[2]) + "%"}</b></div>`;
+    tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 200) + "px"; tip.style.top = e.clientY + 14 + "px";
+  });
+  hit.addEventListener("mouseleave", () => { tip.hidden = true; $(".mcross", el).setAttribute("hidden", ""); $$(".mdot", el).forEach((c) => c.setAttribute("hidden", "")); });
 }
 
 /* At a Glance: one board - a health bar, then each topic as a short list; problems open up in place. */
@@ -1860,6 +1950,16 @@ $("#tab-logs").addEventListener("input", (e) => {
 
 // ---- Settings ------------------------------------------------------------------------------------
 const NAMES = { tplink: "TP-Link Router", jio: "Jio Gateway" };
+/* "Password last changed" - recorded whenever a password is saved or changed in RouterDash (never the password). */
+function pwAgeLine(s, r) {
+  const t = s[r].password_set;
+  const where = s.server ? "RouterDash's encrypted vault" : "Windows Credential Manager";
+  if (!s[r].has_password) return `<p class="pwage muted small">${ico("lock")}No password saved yet</p>`;
+  if (!t) return `<p class="pwage muted small">${ico("lock")}Saved in ${where} · last change not recorded yet (it is from the next change on)</p>`;
+  const days = Math.floor((Date.now() / 1000 - t) / 86400);
+  const ago = days < 1 ? "today" : days === 1 ? "1 day ago" : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`;
+  return `<p class="pwage small">${ico("lock")}<span>Saved in ${where} · <strong>last changed ${esc(new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong> <span class="muted">(${ago})</span></span></p>`;
+}
 async function loadSettings() {
   try {
     const s = await api("/api/settings");
@@ -1870,6 +1970,7 @@ async function loadSettings() {
         <label>Password <input name="password" type="password" autocomplete="off" placeholder="${s[r].has_password ? "•••••••• (leave blank to keep)" : "router admin password"}"></label>
         <div class="row"><button class="btn primary" type="submit">${ico("check")}Save &amp; test</button><button class="btn" type="button" data-act="test" data-router="${r}">${ico("power")}Test login</button></div>
       </form>
+      ${pwAgeLine(s, r)}
       <h3 class="mt">Change router password</h3>
       <form class="form" data-form="password" data-router="${r}">
         <div class="two"><label>New password <input name="new" type="password" autocomplete="new-password" required></label>
@@ -1878,7 +1979,10 @@ async function loadSettings() {
         <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
-      <div class="mt">${card("info", "Where things are stored", kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
+      <div class="mt">${card("info", "Where things are stored", s.server
+        ? kv([["Database", s.config_path, 1], ["Passwords", "RouterDash's encrypted vault (AES-256-GCM)"], ["Vault key", s.vault, 1],
+              ["Collects", "around the clock, from start-up - the round button at the top stops and starts it"]])
+        : kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
     wirePwGen($("#tab-settings"));
   } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
 }
@@ -2282,6 +2386,7 @@ const LIVE_CHARTS = {
   mem2: { series: [{ key: "mem", label: "TP-Link", cls: "s1" }, { key: "jmem", label: "Jio Gateway", cls: "s2" }],
           val: (s, k) => s[k] || 0, fmt: (v) => Math.round(v), unit: "%", fixed: 100 },
 };
+const liveMins = () => { const s = live.samples; return s.length > 1 ? Math.max(1, Math.round((s[s.length - 1].t - s[0].t) / 60)) : 1; };
 function sparkline(el, samples, kind = "thru") {
   if (!el) return;
   // "nolegend": the tile names its series itself (swatch next to each router's value)
@@ -2290,14 +2395,15 @@ function sparkline(el, samples, kind = "thru") {
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
   const W = 300, H = tall ? 84 : mini ? 24 : 40, top = mini ? 2 : 4, bottom = mini ? 2 : 3;
   const max = C.fixed || Math.max(C.min || 1, ...samples.flatMap((s) => C.series.map((t) => C.val(s, t.key))));
-  const x = (i) => (i / (samples.length - 1)) * W, y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
-  const last = samples[samples.length - 1];
+  // placed by time, not by index: samples come every 5 s while the page is in view and every 30 s otherwise
+  const last = samples[samples.length - 1], t0 = samples[0].t, span = Math.max(1, last.t - t0);
+  const x = (i) => ((samples[i].t - t0) / span) * W, y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
   const paths = C.series.map((t) => {
     const line = samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(C.val(s, t.key)).toFixed(1)}`).join(" ");
     return `${t.cls === "s1" ? `<path class="spark-area" d="${line} L${W},${H} L0,${H} Z"/>` : ""}<path class="spark-line ${t.cls}" d="${line}"/>
       <circle class="spark-dot ${t.cls}" cx="${W}" cy="${y(C.val(last, t.key)).toFixed(1)}" r="3"/>`;
   }).join("");
-  const mins = Math.max(1, Math.round((samples.length * 5) / 60));
+  const mins = Math.max(1, Math.round(span / 60));
   // a legend only when there is more than one series (a single series is named by its tile)
   const legend = multi ? `<div class="legend">${C.series.map((t) => `<span><i class="sw ${t.cls}"></i>${t.label} <b>${C.fmt(C.val(last, t.key))}</b> ${C.unit}</span>`).join("")}
     ${tall ? `<span class="muted">${C.fixed ? `0–${C.fixed}${C.unit}` : `scale 0–${C.fmt(max)} ${C.unit}`} · last ${mins} min</span>` : ""}</div>` : "";
@@ -2306,7 +2412,8 @@ function sparkline(el, samples, kind = "thru") {
   if (!tall) return;
   const plot = $(".spark-plot", el), cross = $(".spark-x", el), tip = $("#tooltip");
   plot.onmousemove = (e) => {
-    const r = plot.getBoundingClientRect(); const i = Math.max(0, Math.min(samples.length - 1, Math.round(((e.clientX - r.left) / r.width) * (samples.length - 1))));
+    const r = plot.getBoundingClientRect(), tx = t0 + ((e.clientX - r.left) / r.width) * span;
+    let i = 0; samples.forEach((s, k) => { if (Math.abs(s.t - tx) < Math.abs(samples[i].t - tx)) i = k; });
     const s = samples[i]; cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.removeAttribute("hidden");
     tip.innerHTML = `<b>${new Date(s.t * 1000).toLocaleTimeString()}</b>${C.series.map((t) => `<div><i class="sw ${t.cls}"></i>${t.label}: ${C.fmt(C.val(s, t.key))} ${C.unit}</div>`).join("")}`;
     tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 220) + "px"; tip.style.top = e.clientY + 14 + "px";
@@ -2387,14 +2494,14 @@ function applyLive() {
   const down = live.samples.map((x) => (x.down_bps || 0) / 1048576);
   const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
   const t = $("#live-tput");
-  if (t) { $(".value", t).innerHTML = tileValue(fmtMbps(s.down_bps), "Mbps ↓"); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down in the last ${Math.max(1, Math.round((live.samples.length * 5) / 60))} min`; }
+  if (t) { $(".value", t).innerHTML = tileValue(fmtMbps(s.down_bps), "Mbps ↓"); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down in the last ${liveMins()} min`; }
   sparkline($("#spark"), live.samples); sparkline($("#spark-tp"), live.samples); sparkline($("#spark-traffic"), live.samples);
   sparkline($("#spark-load"), live.samples, "load");
   for (const k of ["cpu", "mem"]) {
     const el = $(`#live-${k}-tile`); if (!el) continue;
     const st = stat(live.samples.map((x) => x[k] || 0));
     setLoadHalf(`live-${k}-tp`, s[k]);        // only the TP-Link half: the Jio half changes when its reading does
-    $(".meta", el).textContent = `TP-Link avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${Math.max(1, Math.round((live.samples.length * 5) / 60))} min`;
+    $(".meta", el).textContent = `TP-Link avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${liveMins()} min`;
   }
   drawLoadSparks();
   const set2 = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
@@ -2445,7 +2552,9 @@ new MutationObserver(syncThemeButton).observe(document.documentElement, { attrib
   if (!TABS.some((t) => t.id === tab)) tab = "overview";
   $("#splash-steps").innerHTML = progressMarkup(null); applyMeters($("#splash-steps"));
   // start reading first, so nothing in the last-opened tab can stop the dashboard from loading
-  loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security) loadSecurity(); }, 4000); });   // Security badge in the menu
+  loadCollect();
+  loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security && !state.collect?.paused) loadSecurity(); }, 4000); });   // Security badge in the menu
+  setInterval(() => { if (state.tab === "overview" && !document.hidden) loadMetrics(); }, 60000);   // the 24 h chart keeps up
   pollLive(); live.timer = setInterval(pollLive, 5000);
   try { showTab(tab); } catch (e) { console.error(e); try { showTab("overview"); } catch (_) { /* renderAll redraws it */ } }
   window.__rdStarted = true;   // theme.js stops watching for a failed start

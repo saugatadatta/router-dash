@@ -1,0 +1,29 @@
+# RouterDash - paste this into Portainer: Stacks > Add stack > Web editor.
+# Before the first deploy, add the registry once: Registries > Add registry > Custom registry
+#   URL ghcr.io, username = your GitHub user, password = a GitHub token with "read:packages".
+# Then open http://<docker-host>:8765 and enter the two router passwords under Settings (kept in the encrypted vault).
+
+services:
+  routerdash:
+    image: ghcr.io/saugatadatta/router-dash:latest
+    container_name: routerdash
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      TZ: Asia/Kolkata
+      # Optional: only answer for these Host names (comma-separated), e.g. when published through Cloudflare Access.
+      # ROUTERDASH_HOSTS: "routerdash.example.com,192.168.0.14:8765"
+    volumes:
+      - routerdash-data:/data      # SQLite database: settings, history, activity log, devices, backups
+      - routerdash-vault:/vault    # the vault's master key - keep it apart from the data (back up both)
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  routerdash-data:
+  routerdash-vault:

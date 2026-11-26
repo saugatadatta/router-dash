@@ -44,9 +44,11 @@
         <span class="rchip reading" id="live-badge" title="Live TP-Link status"><span class="dot"></span>Live…</span>
         <div class="router-chips" id="router-chips"></div>
         <button class="btn" id="refresh" type="button"><span class="ico" data-icon="refresh"></span><span>Refresh</span></button>
+        <button class="pausebtn stop" id="pause-btn" type="button" data-tip="Stop collecting - frees both routers" aria-label="Stop collecting"><span class="core"></span></button>
         <button class="btn icon theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><span class="ico" id="theme-icon"></span></button>
       </div>
     </header>
+    <div class="pausebar" id="pause-bar" hidden></div>
 
     <main id="content">
       <section class="tab" id="tab-overview"></section>

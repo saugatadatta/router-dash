@@ -14,11 +14,20 @@ The first run creates `.venv` and installs the packages in `requirements.txt`, t
 <http://127.0.0.1:8765/>. Use `.\run.ps1 --port 9000` for another port, or `--no-browser` to skip opening the browser.
 It needs Python 3.10+ and a PC on the TP-Link network (it talks to both routers directly).
 
+**Docker / Portainer (server mode):** the same dashboard running around the clock - its own SQLite database, router
+passwords in its own encrypted vault, collects and heals itself from start-up. See [`docker/README.md`](docker/README.md);
+the compose file to paste into Portainer is [`docker/docker-compose.yml`](docker/docker-compose.yml).
+
+**Both versions:** the TP-Link samples (live charts, device tracking, 24 h history) keep coming while RouterDash runs -
+every 5 s with the page in view, every 30 s when it is minimised or closed. The round button at the top right
+**stops** all collection (RouterDash logs out of both routers, so their own pages and apps are free) and starts it again;
+a red bar shows since when it is stopped.
+
 ## What's on it
 
 | Section | Shows / does |
 |---|---|
-| **Overview** | Network path (internet → Jio → TP-Link → home), tiles (internet, router IPv6, **CPU and Memory for both routers** side by side - TP-Link every 5 s, Jio Gateway every 15 s, one trend line per router -, **live throughput**, traffic today, WireGuard, NAS, clients, secure DNS), *At a glance* health checks (one-click **Fix** if the Jio WireGuard rule is missing), today's traffic chart and top devices. |
+| **Overview** | Network path (internet → Jio → TP-Link → home), tiles (internet, router IPv6, **CPU and Memory for both routers** side by side - TP-Link every 5 s, Jio Gateway every 15 s, one trend line per router -, **live throughput**, traffic today, WireGuard, NAS, clients, secure DNS), *At a glance* health checks (one-click **Fix** if the Jio WireGuard rule is missing), today's traffic chart and top devices. **CPU and memory · last 24 hours**: one chart per router (TP-Link a point a minute, Jio every ~5 min), kept in RouterDash's database, hover for the values. |
 | **Jio Gateway** (main gateway) | Top row: **CPU and Memory** (the gateway's own dashboard reading - it takes ~9 s, so RouterDash reads it in the background every 15 s while the Jio page or Overview is open and redraws only those tiles, only when a new reading arrives), WAN link, clients (Wi-Fi + wired). Then Internet (WAN IPv4 with CGNAT flag, WAN IPv6, LAN IPv6), Gateway (firmware/serial, system & time, LAN & DHCP), Wi-Fi networks and port counters; a **Clients** card with its own Refresh, titled with its Wi-Fi / wired split (DHCP leases + Wi-Fi associations matched by MAC: SSID and band, IPv4 / IPv6, time connected, private-MAC hint, recent joins highlighted; the gateway has no device names, so you can name devices - kept by RouterDash, by MAC); plus *Gateway details* (9 more gateway pages, ~15 s) read in the background right after each start-up / Refresh read, in the same session, so they are usually ready before you open the tab (cached 5 min; an incomplete read - e.g. another admin session took over - is retried once and never replaces good data): system uptime & hardware, router time / time zone / NTP, LAN & DHCP range/lease, security (DMZ v4/v6, UPnP, WAN ping, DoS protections). |
 | **TP-Link** | System (live CPU / memory), WAN, IPv6, **secure DNS (DoT/DoH, strict mode, servers)**, **Wi-Fi networks with on/off switches** (MLO, 2.4 / 5 GHz, guest, IoT: name, band, security, channel; switching off a main network asks first and warns when this PC uses it; each switch writes only `enable` and is read back - verified live 22 Nov 2026), USB storage + sharing services, shared folders, VPN client, live throughput (download and upload lines), client list. |
 | **Traffic** | TP-Link traffic statistics for today (hourly), the last 7 days or the last 30 days: total, average, peak, chart with tooltips + table view, top devices; plus the Jio WAN counters. A **Devices / Apps** switch (shown only when the router keeps app statistics) gives the same history by app - top app, 2nd app, other apps, and traffic the router could not name kept apart as *Not recognised* - with the router's top apps (download / upload). |
@@ -35,7 +44,7 @@ It needs Python 3.10+ and a PC on the TP-Link network (it talks to both routers 
 | **Security: acknowledge** | Each finding that needs a look has an acknowledge button: it stops counting (card, tiles, menu badge) and moves to an *Acknowledged* fold with Undo. Kept in RouterDash's settings, keyed by router + title, so a finding that changes (a new password score, a new open port) shows again; an acknowledgement is dropped once its finding is gone. |
 | **Home Network** (TP-Link) / **Gateway Network** (Jio) | One menu item per router: **Routing** - live IPv4 (and Jio IPv6) tables, static routes add / delete; **Port forwarding** - TP-Link Virtual Servers (add, on / off, delete) and Jio Gateway port forwards (add with its custom service, delete). |
 | **Logs** | RouterDash's own activity log (every change it makes, every failure) and the TP-Link system log, with filter and level selector. |
-| **Settings** | Router addresses, username and password (saved), *Test login*, **Change router password** (changes it on the router, then saves the new one), with a **password generator**: 12-32 characters (slider), always upper + lower case, digits and a symbol the Jio Gateway accepts, no look-alike characters; made in the browser, shown colour-coded, and only used when you press *Copy & fill* (copies it and fills both boxes). |
+| **Settings** | Router addresses, username and password (saved), *Test login*, **when each password was last changed** (recorded whenever it is saved or changed in RouterDash - never the password), **Change router password** (changes it on the router, then saves the new one), with a **password generator**: 12-32 characters (slider), always upper + lower case, digits and a symbol the Jio Gateway accepts, no look-alike characters; made in the browser, shown colour-coded, and only used when you press *Copy & fill* (copies it and fills both boxes). |
 
 ### Live status
 
@@ -58,6 +67,9 @@ Measured: Jio part of a full read ~28 s cold → ~15 s warm; a Jio firewall read
 - Activity log: `%APPDATA%\RouterDash\activity.jsonl` (newest 5000 entries; no passwords or keys)
 - Router passwords: **Windows Credential Manager**, service `RouterDash` (entries `tplink`, `jio`). Never written to disk by the app, never sent to the browser.
 - WireGuard private keys live on the router; the app only fetches a device's config when you click *QR / config*.
+- CPU / memory history (24 h): `%APPDATA%\RouterDash\routerdash.db` (SQLite).
+- **Docker (server mode):** everything in `/data/routerdash.db` (SQLite) and `/data/backups`; router passwords in the
+  vault table, encrypted with AES-256-GCM under the master key in `/vault/master.key` (its own volume).
 
 ## Security model
 
@@ -103,6 +115,16 @@ routerdash/
   jio.py              Jio Centrum client (session, HTML parsing, firewall, services, statistics, password)
   activity.py         RouterDash activity log
   store.py            config file + Credential Manager
+  runtime.py          desktop or server mode (ROUTERDASH_SERVER)
+  db.py               SQLite database (server: everything; desktop: the 24 h CPU / memory history)
+  serverstore.py      server-mode settings, activity log and device timeline in the database
+  vault.py            AES-256-GCM vault for the router passwords (server mode)
+  metrics.py          24 h CPU / memory history
   templates/index.html
   static/app.js, static/style.css
+docker/
+  Dockerfile          the server image (linux/amd64 + arm64)
+  docker-compose.yml  paste into Portainer
+  README.md           set-up, updating, backing up
+.github/workflows/docker-image.yml   builds and pushes ghcr.io/saugatadatta/router-dash
 ```

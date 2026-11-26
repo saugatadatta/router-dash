@@ -50,11 +50,21 @@ def _pw_id(pw: str) -> str:
     return hashlib.sha256(("routerdash-jio:" + (pw or "")).encode()).hexdigest()[:16]
 
 
+def _block_read() -> dict | None:
+    from . import runtime
+    if runtime.SERVER:                     # server mode keeps it in the database with everything else
+        from . import db
+        return db.get().kv_get("jio_login_block")
+    try:
+        return json.loads(_block_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def login_block(host: str, user: str, pw: str) -> str:
     """Why Jio logins are paused right now; "" = go ahead."""
-    try:
-        b = json.loads(_block_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    b = _block_read()
+    if not b:
         return ""
     left = int(b.get("until", 0) - time.time())
     if b.get("host") != host or left <= 0:
@@ -67,18 +77,28 @@ def login_block(host: str, user: str, pw: str) -> str:
 
 
 def _set_login_block(host: str, user: str, pw: str, scope: str, seconds: int, reason: str) -> None:
+    b = {"host": host, "user": user, "pw": _pw_id(pw), "scope": scope, "until": time.time() + seconds, "reason": reason}
+    from . import runtime
+    if runtime.SERVER:
+        from . import db
+        db.get().kv_set("jio_login_block", b)
+        return
     f = _block_file()
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"host": host, "user": user, "pw": _pw_id(pw), "scope": scope,
-                                   "until": time.time() + seconds, "reason": reason}), encoding="utf-8")
+        tmp.write_text(json.dumps(b), encoding="utf-8")
         tmp.replace(f)
     except OSError:
         pass
 
 
 def clear_login_block() -> None:
+    from . import runtime
+    if runtime.SERVER:
+        from . import db
+        db.get().kv_del("jio_login_block")
+        return
     try:
         _block_file().unlink()
     except OSError:
