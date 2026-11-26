@@ -301,7 +301,7 @@ function dualLoadTile(k, tp) {
     <span class="lval">${tileValue(v == null ? "—" : Math.round(v), "%")}</span><div class="meter${loadTone(v)}"><i data-w="${v || 0}"></i></div></div>`;
   return tile({ icon: k === "cpu" ? "cpu" : "disk", label: k === "cpu" ? "CPU" : "Memory", id: `live-${k}-tile`, cls: "dual",
     valueHtml: `<div class="lduo">${half("s1", "TP-Link", tp[k], `live-${k}-tp`)}${half("s2", "Jio Gateway", jv, `live-${k}-jio`)}</div>`,
-    meta: "TP-Link every 5 s · Jio Gateway every 15 s", extra: `<div class="spark nolegend" id="spark-${k}"></div>` });
+    meta: "TP-Link every 5 s · Jio Gateway every 15 s" });   // current values only - the history is in the CPU and memory card
 }
 function setLoadHalf(id, v) {
   const el = document.getElementById(id); if (!el) return;
@@ -373,24 +373,31 @@ function renderOverview(s) {
 
 /* CPU and memory, last 24 h (stored by RouterDash: TP-Link a point a minute, Jio every ~5 min). Small multiples, one
    chart per router, CPU = series 1, memory = series 2, one 0-100 % axis; hover shows both values. */
+/* The one place for CPU / memory history (the tiles above show the current values): 1 h, 6 h or 24 h (default),
+   remembered per browser. */
+function metricsHours() { let v = 24; try { v = Number(localStorage.getItem("rd-metrics-hours")) || 24; } catch (_) { /* default */ } return [1, 6, 24].includes(v) ? v : 24; }
 async function loadMetrics(force = false) {
-  if (!force && state.metrics && Date.now() / 1000 - state.metrics.now < 60) return drawMetrics();
-  try { state.metrics = await api("/api/metrics?hours=24"); } catch (_) { return; }
+  const hours = metricsHours();
+  if (!force && state.metrics && state.metrics.hours === hours && Date.now() / 1000 - state.metrics.now < 60) return drawMetrics();
+  try { state.metrics = await api(`/api/metrics?hours=${hours}`); } catch (_) { return; }
   drawMetrics();
 }
 function metricsCard() {
-  return card("cpu", "CPU and memory · last 24 hours", `<div class="chart-legend"><span><i class="sw s1"></i>CPU</span><span><i class="sw s2"></i>Memory</span></div>
-    <div class="metrics2"><div class="mchart" data-r="tplink"></div><div class="mchart" data-r="jio"></div></div>`,
-    `<span class="muted small">TP-Link every minute · Jio every 5 min</span>`);
+  const h = metricsHours();
+  const seg = `<div class="seg small" role="group" aria-label="Show the last">${[1, 6, 24].map((v) =>
+    `<button data-act="metrics-hours" data-h="${v}" aria-pressed="${h === v}">${v} h</button>`).join("")}</div>`;
+  return card("cpu", "CPU and memory", `<div class="chart-legend"><span><i class="sw s1"></i>CPU</span><span><i class="sw s2"></i>Memory</span>
+      <span class="muted small mright">TP-Link a point a minute · Jio a minute while you watch, every 5 min otherwise</span></div>
+    <div class="metrics2"><div class="mchart" data-r="tplink"></div><div class="mchart" data-r="jio"></div></div>`, seg);
 }
 function drawMetrics() {
   const m = state.metrics; if (!m) return;
-  $$("#metrics-card .mchart").forEach((el) => metricsChart(el, el.dataset.r, m[el.dataset.r] || [], m.now));
+  $$("#metrics-card .mchart").forEach((el) => metricsChart(el, el.dataset.r, m[el.dataset.r] || [], m.now, m.hours || 24));
 }
-function metricsChart(el, router, pts, now) {
-  const W = 520, H = 150, L = 34, R = 8, T = 8, B = 20, span = 24 * 3600, start = now - span;
+function metricsChart(el, router, pts, now, hours = 24) {
+  const W = 520, H = 150, L = 34, R = 8, T = 8, B = 20, span = hours * 3600, start = now - span;
   const x = (t) => L + ((W - L - R) * (t - start)) / span, y = (v) => T + (H - T - B) * (1 - Math.max(0, Math.min(100, v)) / 100);
-  const gapAfter = router === "jio" ? 20 * 60 : 5 * 60;              // a missing stretch breaks the line, not bridges it
+  const gapAfter = router === "jio" ? 12 * 60 : 5 * 60;              // a missing stretch breaks the line, not bridges it
   const line = (i) => { let d = "", prev = null;
     for (const p of pts) { if (p[i] == null) { prev = null; continue; }
       d += `${prev && p[0] - prev <= gapAfter ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[i]).toFixed(1)}`; prev = p[0]; }
@@ -399,13 +406,13 @@ function metricsChart(el, router, pts, now) {
   [0, 50, 100].forEach((v) => { g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`; });
   g += `</g><g class="axis">`;
   [0, 50, 100].forEach((v) => { g += `<text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}%</text>`; });
-  [0, 6, 12, 18, 24].forEach((h) => { const t = start + h * 3600;
-    g += `<text x="${x(t)}" y="${H - 5}" text-anchor="${h === 0 ? "start" : h === 24 ? "end" : "middle"}">${h === 24 ? "now" : new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>`; });
+  [0, 1, 2, 3, 4].forEach((k) => { const t = start + (span * k) / 4;
+    g += `<text x="${x(t)}" y="${H - 5}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}">${k === 4 ? "now" : new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>`; });
   g += `</g>`;
   const last = [...pts].reverse().find((p) => p[1] != null || p[2] != null);
   const head = `<div class="mhead"><strong>${router === "tplink" ? "TP-Link Router" : "Jio Gateway"}</strong>
     <span class="muted small">${last ? `CPU ${Math.round(last[1] ?? 0)}% · memory ${Math.round(last[2] ?? 0)}%` : "no readings yet"}</span></div>`;
-  el.innerHTML = `${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${router === "tplink" ? "TP-Link Router" : "Jio Gateway"} CPU and memory over the last 24 hours">${g}
+  el.innerHTML = `${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${router === "tplink" ? "TP-Link Router" : "Jio Gateway"} CPU and memory over the last ${hours === 1 ? "hour" : hours + " hours"}">${g}
     <path class="mline s2" d="${line(2)}"/><path class="mline s1" d="${line(1)}"/>
     ${last ? [[2, "s2"], [1, "s1"]].filter(([i]) => last[i] != null).map(([i, c]) => `<circle class="mend ${c}" r="4" cx="${x(last[0])}" cy="${y(last[i])}"/>`).join("") : ""}
     <line class="mcross" y1="${T}" y2="${H - B}" hidden/><circle class="mdot s1" r="4" hidden/><circle class="mdot s2" r="4" hidden/>
@@ -2093,6 +2100,8 @@ $("#content").addEventListener("click", async (e) => {
     case "period": loadTraffic(b.dataset.period); break;
     case "live-rate": run(async () => { const r = await api("/api/live/rate", { rate: Number(b.dataset.s) }); live.rate = r.rate;
       renderTraffic(); live.lastPoll = 0; toast(`Capturing every ${r.rate} s`); }); break;
+    case "metrics-hours": try { localStorage.setItem("rd-metrics-hours", b.dataset.h); } catch (_) { /* this visit only */ }
+      { const el = $("#metrics-card"); if (el) el.innerHTML = metricsCard(); } loadMetrics(true); break;
     case "live-window": try { localStorage.setItem("rd-live-window", b.dataset.m); } catch (_) { /* this visit only */ }
       renderTraffic(); live.lastPoll = 0; break;
     case "tview": state.traffic.view = b.dataset.view; renderTraffic();

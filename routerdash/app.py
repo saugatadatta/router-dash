@@ -1701,7 +1701,8 @@ def _refresh_jio_load() -> None:
         now = time.time()
         _jio_load.update(t=now, data=data, error=None)
         _jio_load["history"].append({"t": now, "cpu": data["cpu"], "mem": data["mem_used"]})
-        metrics.add("jio", data.get("cpu"), data.get("mem_used"), every=240)   # 24 h history: a point every ~5 min
+        # history: a point a minute while the Overview / Jio page reads every 15 s, else one per 5-min background read
+        metrics.add("jio", data.get("cpu"), data.get("mem_used"), every=60)
     except Exception as e:   # never surfaces as a page error - the card just keeps the last reading
         _jio_load.update(error=str(e)[:200], t_err=time.time())
     finally:

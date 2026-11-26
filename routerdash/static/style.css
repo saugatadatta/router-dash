@@ -878,3 +878,4 @@ body.is-paused #router-chips, body.is-paused #live-badge { opacity: .45; filter:
 .pnum .ico { width: 14px; height: 14px; transform: rotate(90deg); }
 .pnum.next .ico { transform: rotate(-90deg); }
 .pgap { color: var(--muted); padding: 0 2px; }
+.chart-legend .mright { margin-left: auto; }
