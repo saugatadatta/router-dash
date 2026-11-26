@@ -157,6 +157,17 @@ class TpLink:
             "client_rates": rates,
         }
 
+    def speeds(self) -> dict:
+        """Only the two speed reads (WAN + per-client, ~0.4 s): the fast 2 s updates on the Traffic page."""
+        speed = self.safe("admin/status?form=wan_speed") or {}
+        rates = self.client_rates()
+        if not speed or rates is None:
+            drop_shared()
+            raise TplinkError("TP-Link session lost during sampling - reconnecting")
+        return {"t": time.time(), "down_bps": _bps(speed.get("down_speed")), "up_bps": _bps(speed.get("up_speed")),
+                "clients": len(rates), "clients_5g": sum(1 for c in rates if c["band"].startswith("5")),
+                "clients_24g": sum(1 for c in rates if c["band"].startswith("2.4")), "client_rates": rates}
+
     def client_rates(self) -> list | None:
         """Real-time per-client rates - the same call the TP-Link app's client list uses.
         Speeds come as bytes/s (they sum to the WAN speed); trafficUsage is bytes;

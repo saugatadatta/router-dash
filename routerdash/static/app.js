@@ -1068,8 +1068,12 @@ function renderTraffic(loading = false) {
   const el = $("#tab-traffic"); const tr = state.traffic.data; const period = state.traffic.period; const j = state.summary?.jio;
   const seg = `<div class="seg" role="group">${["today", "week", "month"].map((p) => `<button data-act="period" data-period="${p}" aria-pressed="${p === period}">${p[0].toUpperCase() + p.slice(1)}</button>`).join("")}</div>`;
   // live sections first, then the usage history with its Today / Week / Month selector
-  const liveBadge = `<span class="rchip done live"><span class="dot"></span>live · every 5 s</span>`;
-  const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="live-now" id="live-thru-now"></div><div class="spark tall" id="spark-traffic"></div>`, liveBadge)}
+  const liveBadge = `<span class="rchip done live"><span class="dot"></span>live · every ${liveEvery()} s</span>`;
+  // how often the Traffic page updates: 2 s (default - only the two speed reads) or 5 s; remembered in this browser
+  const rateSeg = `<div class="seg small" role="group" aria-label="Update every">${[2, 5].map((s) =>
+    `<button data-act="live-rate" data-s="${s}" aria-pressed="${liveRate() === s}">${s} s</button>`).join("")}</div>`;
+  const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="live-now" id="live-thru-now"></div><div class="spark tall" id="spark-traffic"></div>`,
+    `<div class="hacts">${rateSeg}${liveBadge}</div>`)}
     <div class="mt">${card("users", "Live Traffic by Client", `<div id="live-clients-body">${liveClientsTable()}</div>`, liveBadge)}</div>`;
   const historyBar = (note) => `<h2>Usage History</h2><div class="toolbar">${seg}<span class="muted">${esc(note)}</span></div>`;
   if (!tr) {
@@ -2084,6 +2088,8 @@ $("#content").addEventListener("click", async (e) => {
   switch (a) {
     case "fix": if (await confirmBox("Allow WireGuard in", "Add an inbound IPv6 allow rule for the WireGuard port on the Jio Gateway?", "Add rule")) run(async () => { await api(`/api/fix/${b.dataset.fix}`, {}); toast("Rule added"); await loadSummary(true); }); break;
     case "period": loadTraffic(b.dataset.period); break;
+    case "live-rate": try { localStorage.setItem("rd-live-rate", b.dataset.s); } catch (_) { /* this visit only */ }
+      renderTraffic(); live.lastPoll = 0; toast(`Live traffic: every ${b.dataset.s} s`); break;
     case "tview": state.traffic.view = b.dataset.view; renderTraffic();
       if (b.dataset.view === "apps" && (!state.traffic.apps || Date.now() - state.traffic.appsT > 60000)) loadTrafficApps(); break;
     case "fwtab": state.fwTab = b.dataset.fw; renderFirewall(); break;
@@ -2376,14 +2382,17 @@ $("#content").addEventListener("submit", async (e) => {
 // ---- live TP-Link status ---------------------------------------------------------------------------------
 // The server samples the TP-Link every 5 s in the background while this page keeps asking.
 const live = { samples: [], since: 0, timer: null, error: null, trafficT: 0 };
+/* Traffic page update pace: 2 s (default) or 5 s, kept per browser. Other pages always 5 s. */
+function liveRate() { let v = 2; try { v = Number(localStorage.getItem("rd-live-rate")) || 2; } catch (_) { /* default */ } return v === 5 ? 5 : 2; }
+function liveEvery() { return state.tab === "traffic" && liveRate() === 2 ? 2 : 5; }
 async function pollLive() {
   // one poll at a time: coming back to the page fires one from visibilitychange while the timer's may be running,
   // and two polls with the same "since" used to add the same samples twice (the chart then went back in time)
   if (document.visibilityState !== "visible" || live.polling) return;
-  live.polling = true;
+  live.polling = true; live.lastPoll = Date.now();
   try {
     const wantClients = state.tab === "traffic";
-    const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? "&clients=1" : ""}`);
+    const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? "&clients=1" : ""}${liveEvery() === 2 ? "&fast=1" : ""}`);
     live.error = r.error; live.jio = r.jio; live.tp = r.tplink;
     if (r.remote && r.remote.t !== live.remote?.t) {   // a background Remote Access check finished
       live.remote = r.remote;
@@ -2393,7 +2402,7 @@ async function pollLive() {
     if (r.clients) { live.clients = r.clients; renderLiveClients(); }
     const newer = r.samples.filter((s) => s.t > live.since);       // never a sample we already have
     if (newer.length) {
-      live.samples.push(...newer); live.samples = live.samples.slice(-120);
+      live.samples.push(...newer); live.samples = live.samples.slice(-300);
       live.since = live.samples[live.samples.length - 1].t;
     }
     if (r.traffic) applyLiveTraffic(r.traffic);
@@ -2591,7 +2600,8 @@ new MutationObserver(syncThemeButton).observe(document.documentElement, { attrib
   loadCollect();
   loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security && !state.collect?.paused) loadSecurity(); }, 4000); });   // Security badge in the menu
   setInterval(() => { if (state.tab === "overview" && !document.hidden) loadMetrics(); }, 60000);   // the 24 h chart keeps up
-  pollLive(); live.timer = setInterval(pollLive, 5000);
+  // the poll pace follows the page: 2 s on the Traffic page when set to 2 s, else 5 s
+  pollLive(); live.timer = setInterval(() => { if (Date.now() - (live.lastPoll || 0) >= liveEvery() * 1000 - 250) pollLive(); }, 500);
   try { showTab(tab); } catch (e) { console.error(e); try { showTab("overview"); } catch (_) { /* renderAll redraws it */ } }
   window.__rdStarted = true;   // theme.js stops watching for a failed start
 })();

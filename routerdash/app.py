@@ -79,11 +79,12 @@ LIVE_EVERY, LIVE_WATCH = 5, 30
 # While the app is open the Jio session is kept warm with one small page request a minute
 # (logging in again costs ~10 s). TP-Link stays warm through the 5 s live sampling.
 JIO_KEEPALIVE = 60
-_live: dict = {"samples": deque(maxlen=120), "last_req": 0.0, "error": None, "started": False,
+_live: dict = {"samples": deque(maxlen=300), "last_req": 0.0, "error": None, "started": False,
+               "fast_req": 0.0, "last_full": None,
                "jio_alive": None, "jio_last": 0.0, "traffic": None,
                # latest per-client rates + a short per-client history (last 2 min) for row trend lines
                "clients": [], "clients_t": 0.0, "client_hist": {}}
-CLIENT_HIST = 24
+CLIENT_HIST = 90           # a device's last 2 minutes of rates (pruned by time; 60 points at the 2 s pace)
 # A rename is held for 2 minutes so a live sample read just before the router applied it can't bring the old name back.
 RENAME_HOLD = 120
 _renamed: dict = {}   # normalised MAC -> (new name, time)
@@ -112,11 +113,14 @@ def _jio_keepalive() -> None:
 SERVER_EVERY = 30      # no page in view (minimised / closed): one TP-Link sample every 30 s - charts, history, tracking
 
 
+FAST_EVERY, FAST_WATCH = 2, 8   # Traffic page set to "2 s": speed reads every 2 s while it keeps asking
+
+
 def _live_loop() -> None:
-    next_at = next_jio = 0.0
+    next_at = next_jio = last_full = 0.0
     n = fails = 0
     while True:
-        time.sleep(1)
+        time.sleep(0.25)       # fine enough for the 2 s pace without drifting
         if paused():           # Stop pressed: no router contact at all (sessions were logged out when it was pressed)
             continue
         # The TP-Link samples (live charts, 24 h history, device tracking) never stop while RouterDash runs - page in
@@ -132,29 +136,43 @@ def _live_loop() -> None:
             threading.Thread(target=run_remote_check, kwargs={"auto_fix": True}, name="routerdash-remote-check", daemon=True).start()
         if time.time() < next_at:
             continue
-        every = LIVE_EVERY if watching else SERVER_EVERY
+        # The Traffic page can ask for 2 s updates: then only the two speed reads run every 2 s, and the full sample
+        # (CPU, memory, tracking, WireGuard ...) keeps its 5 s pace.
+        fast = watching and time.time() - _live["fast_req"] <= FAST_WATCH
+        every = FAST_EVERY if fast else LIVE_EVERY if watching else SERVER_EVERY
         next_at = time.time() + every
+        full = not fast or time.time() - last_full >= LIVE_EVERY - 0.5
         try:
             with tplink_client().session() as t:
-                sample = t.live()
-                rates = sample.pop("client_rates", [])   # kept apart so the 10-min sample history stays small
+                if full:
+                    sample = t.live()
+                    last_full = time.time()
+                    _live["last_full"] = {k: v for k, v in sample.items() if k != "client_rates"}
+                else:
+                    sample = {**(_live["last_full"] or {}), **t.speeds()}   # CPU / memory etc. from the last full sample
+                rates = sample.pop("client_rates", [])   # kept apart so the sample history stays small
                 _apply_renames(rates)
-                _track_tplink(rates, sample)
+                if full:
+                    _track_tplink(rates, sample)
                 _live["samples"].append(sample)
                 _live["clients"], _live["clients_t"] = rates, sample["t"]
-                hist = _live["client_hist"]
-                for c in rates:
-                    hist.setdefault(c["mac"], deque(maxlen=CLIENT_HIST)).append((c["down_bps"], c["up_bps"]))
+                hist, now = _live["client_hist"], sample["t"]
+                for c in rates:                          # each device's last 2 minutes, at whatever pace
+                    h = hist.setdefault(c["mac"], deque(maxlen=CLIENT_HIST))
+                    h.append((c["down_bps"], c["up_bps"], now))
+                    while h and now - h[0][2] > 120:
+                        h.popleft()
                 for mac in [m for m in hist if m not in {c["mac"] for c in rates}]:
                     del hist[mac]
-                if n % TRAFFIC_EVERY == 0:
+                if full and n % TRAFFIC_EVERY == 0:
                     try:   # keep the last good traffic data if this read fails
                         _live["traffic"] = t.traffic("today") | {"t": time.time()}
                     except TplinkError:
                         pass
-            n += 1
+            if full:
+                n += 1
+                metrics.add("tplink", sample.get("cpu"), sample.get("mem"), every=60)   # one history point a minute
             _live["error"] = None
-            metrics.add("tplink", sample.get("cpu"), sample.get("mem"), every=60)   # one history point a minute
             if fails:
                 activity.ok("tplink", "Connection restored", f"reading again after {fails} failed attempt(s)")
             fails = 0
@@ -493,6 +511,8 @@ def create_app(port: int) -> Flask:
     @app.get("/api/live")
     def live():
         _live["last_req"] = time.time()  # keeps the background sampler running
+        if request.args.get("fast") == "1":   # the Traffic page, set to 2 s
+            _live["fast_req"] = time.time()
         since = float(request.args.get("since", 0) or 0)
         samples = [s for s in list(_live["samples"]) if s["t"] > since]
         tr = _live["traffic"]
