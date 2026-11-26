@@ -220,19 +220,21 @@ function renderChips(p) {
    instead of leaving error cards until Refresh. Jio login pauses after a refused password still apply on the server. */
 /* Stop / Start: the round button in the header. Stopped = RouterDash logs out of both routers and contacts neither
    until Start (so their own pages and apps are free); the red bar says since when. Kept across restarts. */
+const POWER_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.1 6.6a7.5 7.5 0 1 0 9.8 0"/><path d="M12 3.2v8.3"/></svg>`;
 async function loadCollect() {
   try { state.collect = await api("/api/collect"); } catch (_) { return; }
   renderPause();
 }
 function renderPause() {
   const c = state.collect || {}, btn = $("#pause-btn"), bar = $("#pause-bar"); if (!btn || !bar) return;
-  btn.className = `pausebtn ${c.paused ? "start" : "stop"}`;
-  btn.dataset.tip = c.paused ? "Start collecting again" : "Stop collecting - frees both routers";
+  // a power button: green = collecting (power on), red = stopped; the tooltip says what a press does
+  btn.className = `pausebtn ${c.paused ? "off" : "on"}`;
+  btn.dataset.tip = c.paused ? "Stopped - press to start collecting" : "Collecting - press to stop (frees both routers)";
   btn.setAttribute("aria-label", c.paused ? "Start collecting" : "Stop collecting");
-  btn.innerHTML = `<span class="core"></span>`;
+  btn.innerHTML = POWER_SVG;
   bar.hidden = !c.paused;
   bar.innerHTML = c.paused ? `${ico("pause")}<span><strong>Collection stopped</strong>${c.since ? ` since ${esc(new Date(c.since * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}` : ""} ·
-    RouterDash has logged out of both routers and doesn't contact them, so their own pages and apps are free. Press the green button to start again.</span>` : "";
+    RouterDash has logged out of both routers and doesn't contact them, so their own pages and apps are free. Press the power button (top right) to start again.</span>` : "";
   document.body.classList.toggle("is-paused", !!c.paused);
 }
 $("#pause-btn").addEventListener("click", async () => {

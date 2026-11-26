@@ -1522,7 +1522,7 @@ def create_app(port: int) -> Flask:
 
 
 # ---- helpers ------------------------------------------------------------------------------
-PAUSED_MSG = "RouterDash is stopped - press the green Start button (top right) to read the routers again"
+PAUSED_MSG = "RouterDash is stopped - press the power button (top right) to read the routers again"
 
 
 def tplink_client() -> TpLink:
