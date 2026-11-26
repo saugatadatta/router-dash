@@ -89,6 +89,19 @@ class Store:
         if router in ROUTERS and password != old:     # for the Security page's "admin password age" (never the password)
             self.set_value("password_set", {**(self.load().get("password_set") or {}), router: time.time()})
 
+    # other secrets (AdGuard Home passwords): same store, their own names ("adguard:<id>")
+    def get_secret(self, name: str) -> str | None:
+        return keyring.get_password(SERVICE, name)
+
+    def set_secret(self, name: str, secret: str) -> None:
+        keyring.set_password(SERVICE, name, secret)
+
+    def delete_secret(self, name: str) -> None:
+        try:
+            keyring.delete_password(SERVICE, name)
+        except keyring.errors.PasswordDeleteError:
+            pass
+
     def has_password(self, router: str) -> bool:
         return bool(self.get_password(router))
 

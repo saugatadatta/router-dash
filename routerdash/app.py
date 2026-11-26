@@ -21,6 +21,7 @@ import qrcode
 import qrcode.image.svg
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
+from . import adguard as adguard_mod
 from .activity import ActivityLog
 from .events import Tracker, norm_mac
 from . import jio as jio_mod
@@ -897,6 +898,92 @@ def create_app(port: int) -> Flask:
             out = j.diagnose(tool, target)
         activity.add("info", "jio", f"Diagnostics: {tool}", target)
         return jsonify(result=out, finish=True)
+
+    # ---- SecureDNS: AdGuard Home servers (read live; nothing from AdGuard is stored; protection on/off on request) ---------------------
+    @app.get("/api/adguard/servers")
+    def adguard_servers():
+        return jsonify(servers=[{**_ag_public(s), "has_password": bool(store.get_secret(f"adguard:{s['id']}"))} for s in ag_servers()])
+
+    @app.post("/api/adguard/test")
+    def adguard_test():
+        b = request.get_json() or {}
+        client = _ag_from_body(b)
+        return jsonify(ok=True, status=client.status())
+
+    @app.post("/api/adguard/servers")
+    def adguard_save():
+        b = request.get_json() or {}
+        client = _ag_from_body(b)
+        st = client.status()                              # saved only once it answers with these details
+        servers, sid = ag_servers(), str(b.get("id") or "")
+        if not sid:
+            sid = secrets.token_hex(4)
+        entry = {"id": sid, "name": client.name, "url": client.url, "username": (b.get("username") or "").strip()}
+        servers = [entry if s["id"] == sid else s for s in servers] if any(s["id"] == sid for s in servers) else servers + [entry]
+        store.set_value("adguard", servers)
+        if b.get("password"):
+            store.set_secret(f"adguard:{sid}", b["password"])
+        activity.ok("app", "AdGuard Home: server saved", f"{client.name} · {client.url} · v{str(st['version']).lstrip('v')}")
+        return jsonify(ok=True, status=st, servers=[_ag_public(s) for s in servers])
+
+    @app.post("/api/adguard/servers/delete")
+    def adguard_delete():
+        sid = str((request.get_json() or {}).get("id") or "")
+        servers = ag_servers()
+        gone = next((s for s in servers if s["id"] == sid), None)
+        if not gone:
+            abort(404, "That AdGuard Home server is not in the list")
+        store.set_value("adguard", [s for s in servers if s["id"] != sid])
+        store.delete_secret(f"adguard:{sid}")
+        activity.info("app", "AdGuard Home: server removed", gone["name"])
+        return jsonify(ok=True)
+
+    @app.get("/api/adguard/overview")
+    def adguard_overview():
+        # Every server is read (the page lists them all, with their protection switches); the statistics are added
+        # up for the chosen one(s) only.
+        chosen = {s["id"] for s in _ag_pick(request.args.get("server", "all"))}
+        results = _ag_each(ag_servers(), lambda c: {"status": c.status(), "stats": c.stats()})
+        servers, parts = [], []
+        for s, r, err in results:
+            row = {"id": s["id"], "name": s["name"], "error": err, "selected": s["id"] in chosen}
+            if r:
+                st = r["stats"]
+                q = int(st.get("num_dns_queries") or 0)
+                row |= {**r["status"], "queries": q, "blocked": int(st.get("num_blocked_filtering") or 0),
+                        "avg_ms": round(float(st.get("avg_processing_time") or 0) * 1000, 1)}
+                if s["id"] in chosen:
+                    parts.append(st)
+            servers.append(row)
+        return jsonify(servers=servers, stats=adguard_mod.merge_stats(parts) if parts else None, t=time.time())
+
+    @app.post("/api/adguard/protection")
+    def adguard_protection():
+        """Protection on, or off for a while (minutes; 0 = until turned on again), on one server or all of them."""
+        b = request.get_json() or {}
+        on = bool(b.get("enabled"))
+        minutes = int(b.get("minutes") or 0)
+        if not on and minutes not in AG_PAUSES:
+            abort(400, "Choose how long protection stays off")
+        results = _ag_each(_ag_pick(str(b.get("server") or "all")), lambda c: c.set_protection(on, minutes))
+        done = [s["name"] for s, _, e in results if not e]
+        errors = [e for _, _, e in results if e]
+        if done:
+            how = ("on" if on else "off until turned on" if not minutes
+                   else f"off for {minutes} min" if minutes < 60 else f"off for {minutes // 60} h")
+            (activity.ok if on else activity.info)("app", f"DNS protection {how}", " · ".join(done))
+        if errors and not done:
+            raise ValueError(" · ".join(errors))
+        return jsonify(ok=True, done=done, errors=errors)
+
+    @app.get("/api/adguard/querylog")
+    def adguard_querylog():
+        a = request.args
+        limit = min(200, max(10, int(a.get("limit", 60) or 60)))
+        search, reason, status = (a.get("search") or "").strip()[:200], a.get("reason", "all"), a.get("status", "all")
+        results = _ag_each(_ag_pick(a.get("server", "all")), lambda c: c.querylog(limit, search, reason, status))
+        items = sorted((i for _, r, _ in results for i in (r or [])), key=lambda i: -i["t"])[:limit]
+        return jsonify(items=items, errors=[{"name": s["name"], "error": e} for s, _, e in results if e], t=time.time())
 
     @app.post("/api/security/ack")
     def security_ack():
@@ -1784,6 +1871,59 @@ def diag_target(v: str) -> str:
     if re.fullmatch(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", v):
         return v.lower()
     abort(400, "Enter an IP address or a host name, such as 1.1.1.1 or google.com")
+
+
+AG_PAUSES = (0, 1, 5, 10, 30, 60, 480, 1440)     # minutes protection can be turned off for; 0 = until turned on
+
+
+def ag_servers() -> list:
+    return list(store.load().get("adguard") or [])
+
+
+def _ag_public(s: dict) -> dict:
+    return {k: s.get(k, "") for k in ("id", "name", "url", "username")}
+
+
+def _ag_client(s: dict) -> adguard_mod.AdGuard:
+    return adguard_mod.AdGuard(s["name"], s["url"], s.get("username", ""), store.get_secret(f"adguard:{s['id']}") or "")
+
+
+def _ag_from_body(b: dict) -> adguard_mod.AdGuard:
+    """A client from the Settings form: the typed password, or the saved one when editing and left blank."""
+    name, url = " ".join((b.get("name") or "").split())[:40], (b.get("url") or "").strip().rstrip("/")
+    if not name:
+        raise ValueError("Give the server a name, e.g. Cloud server")
+    if not re.fullmatch(r"https?://[A-Za-z0-9.\-\[\]:]+(:\d+)?(/[\w.\-/]*)?", url):
+        raise ValueError("Address: http:// or https:// followed by the AdGuard Home host (and port), e.g. https://dns.example.com")
+    pw = b.get("password") or (store.get_secret(f"adguard:{b['id']}") if b.get("id") else "") or ""
+    return adguard_mod.AdGuard(name, url, (b.get("username") or "").strip(), pw)
+
+
+def _ag_pick(sel: str) -> list:
+    servers = ag_servers()
+    if not servers:
+        raise ValueError("No AdGuard Home server yet - add one under Settings")
+    return servers if sel in ("", "all") else [s for s in servers if s["id"] == sel] or servers
+
+
+def _ag_each(servers: list, fn) -> list:
+    """fn(client) on every chosen server at the same time; [(server, result or None, error or None)]."""
+    out: list = [None] * len(servers)
+
+    def one(i, s):
+        try:
+            out[i] = (s, fn(_ag_client(s)), None)
+        except adguard_mod.AdGuardError as e:
+            out[i] = (s, None, str(e))
+        except Exception as e:  # noqa: BLE001
+            out[i] = (s, None, f"{s['name']}: {type(e).__name__}: {str(e)[:120]}")
+
+    threads = [threading.Thread(target=one, args=(i, s)) for i, s in enumerate(servers)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    return out
 
 
 def with_acks(data: dict) -> dict:

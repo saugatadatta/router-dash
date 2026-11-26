@@ -41,9 +41,13 @@ const P = {
   hourglass: "M6 2h12M6 22h12M7 2v4a5 5 0 0 0 5 5 5 5 0 0 0 5-5V2M7 22v-4a5 5 0 0 1 5-5 5 5 0 0 1 5 5v4", eye: "M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
   home: "M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", fiber: "M2 12h4l3-8 4 16 3-8h6",
-  activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", stop: "M6 6h12v12H6z", pause: "M7 5h3v14H7zM14 5h3v14h-3z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
+  activity: "M22 12h-4l-3 9L9 3l-3 9H2", pulse: "M3 12h4l2-5 4 10 2-5h6M3 5h18M3 19h18", play: "M7 4v16l13-8z", dns: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4", search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5", stop: "M6 6h12v12H6z", pause: "M7 5h3v14H7zM14 5h3v14h-3z", unplug: "M18 6l-4 4M6 18l4-4M8 8l8 8M14 4l6 6M4 14l6 6",
   sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  calendar: "M4 5h16v16H4zM4 10h16M8 3v4M16 3v4", tag: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01", server: "M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.01M7 16.5h.01",
+  pin: "M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5", building: "M4 21V3h11v18M15 9h5v12M2 21h20M8 7h3M8 11h3M8 15h3",
+  target: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4",
+  zap: "M13 2L4 14h7l-1 8 9-12h-7z", hash: "M4 9h16M4 15h16M10 3L8 21M16 3l-2 18", layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5", reply: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 6 6v5",
   toggleOn: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM16 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   toggleOff: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM8 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
 };
@@ -55,6 +59,7 @@ const TABS = [
   { id: "jio", label: "Jio Gateway", icon: "fiber", sub: "Main gateway · ISP fibre connection", group: "Monitor" },
   { id: "tplink", label: "TP-Link Router", icon: "router", sub: "Home router behind the Jio Gateway", group: "Monitor" },
   { id: "traffic", label: "Traffic", icon: "chart", sub: "Usage history from both routers", group: "Monitor" },
+  { id: "dns", label: "SecureDNS", icon: "dns", sub: "AdGuard Home on your own servers - live query log, statistics and protection", group: "Monitor" },
   { id: "activity", label: "Activity", icon: "activity", sub: "New devices, who came and went, and network changes - both routers", group: "Monitor" },
   { id: "security", label: "Security", icon: "lock", sub: "What other networks can reach, Wi-Fi, firmware and admin access - both routers", group: "Monitor" },
   { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
@@ -192,7 +197,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(),
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -1527,6 +1532,337 @@ function renderActivity() {
   fillIcons(el); applyMeters(el);
 }
 
+// ---- SecureDNS: AdGuard Home (read live through RouterDash; nothing stored) ---------------------------------------
+// Status and Reason, as AdGuard Home's own query log has them; together they narrow each other
+const AG_STATUSES = [["all", "All statuses"], ["processed", "Processed"], ["allowed", "Allowed"], ["blocked", "Blocked"], ["rewritten", "Rewritten"]];
+const AG_REASONS = [["all", "All reasons"], ["filtered", "Blocked by filter"], ["services", "Blocked services"], ["threats", "Blocked threats"],
+  ["parental", "Blocked by parental control"], ["rewritten", "DNS rewrites"], ["safesearch", "Safe search"]];
+// AdGuard's filtering reason -> label and chip tone
+const AG_REASON_LABEL = {
+  FilteredBlackList: ["Blocked by filter", "bad"], FilteredInvalid: ["Blocked (invalid)", "bad"], FilteredBlockedService: ["Blocked service", "bad"],
+  FilteredSafeBrowsing: ["Blocked threat", "bad"], FilteredParental: ["Parental control", "bad"], NotFilteredWhiteList: ["Allowed by rule", "ok"],
+  Rewrite: ["DNS rewrite", "info"], RewriteEtcHosts: ["Rewrite (hosts)", "info"], RewriteRule: ["DNS rewrite", "info"],
+  FilteredSafeSearch: ["Safe search", "info"], NotFilteredNotFound: ["Processed", "ok"], NotFilteredError: ["Error", "warn"],
+};
+const AG_PROTO = { dot: "DNS-over-TLS", doh: "DNS-over-HTTPS", doq: "DNS-over-QUIC", dnscrypt: "DNSCrypt", "": "Plain DNS" };
+// how long "off" lasts; 5 minutes unless another is picked for this visit
+const AG_OFF_FOR = [[1, "1 minute"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"], [480, "8 hours"], [1440, "24 hours"], [0, "Until I turn it on"]];
+const agOpt = (key, def) => { try { return localStorage.getItem(key) || def; } catch (_) { return def; } };
+const agSave = (key, v) => { try { localStorage.setItem(key, v); } catch (_) { /* this visit only */ } };
+function agState() {
+  state.ag = state.ag || { server: "all", search: "", reason: "all", status: "all", offFor: 5, paused: false, open: null, items: null, overview: null, errors: [] };
+  return state.ag;
+}
+const AG_EVERY = [1, 2, 3, 5];
+const agEvery = () => { const v = Number(agOpt("rd-ag-every", "1")); return AG_EVERY.includes(v) ? v : 1; };
+function dnsOpen() {
+  const a = agState();
+  renderDnsShell();
+  loadAgOverview();
+  a.items = null; agPoll(true);
+}
+/* The page frame is drawn once per visit; the live parts (protection, tiles, rows, top lists) redraw in place, so typing
+   in the search box is never interrupted. */
+function renderDnsShell() {
+  const el = $("#tab-dns"); if (!el) return;
+  const a = agState(), servers = a.overview?.servers || [];
+  if (a.overview && !servers.length) {
+    el.innerHTML = card("dns", "SecureDNS", `<div class="empty">No AdGuard Home server yet.<br>
+      <button class="btn primary mt" data-act="ag-settings">${ico("plus")}Add one in Settings</button></div>`);
+    return;
+  }
+  if (!AG_REASONS.some(([v]) => v === a.reason)) a.reason = "all";
+  const seg = (act, items, cur) => `<div class="seg small" role="group">${items.map(([v, l]) =>
+    `<button data-act="${act}" data-v="${esc(v)}" aria-pressed="${String(cur) === String(v)}">${esc(l)}</button>`).join("")}</div>`;
+  const pick = (id, label, items, cur) => `<select id="${id}" aria-label="${label}">${items.map(([v, l]) => `<option value="${v}"${cur === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+  el.innerHTML = `<div class="agprotbar">
+      <div class="agprots" id="ag-chips"></div>
+      <label class="agofffor">${ico("clock")}<span>Turning off lasts</span>
+        <select id="ag-offfor" aria-label="Turning protection off lasts">${AG_OFF_FOR.map(([v, l]) => `<option value="${v}"${a.offFor === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+    </div>
+    <div class="g4" id="ag-tiles">${["DNS queries", "Blocked by filters", "Blocked threats", "Average processing"].map((l) =>
+      tile({ icon: "dns", label: l, value: "…", meta: "reading…", cls: "stale" })).join("")}</div>
+    <div class="mt">${card("logs", "Query log", `
+      <div class="agtool">
+        <span id="ag-srvseg">${seg("ag-server", [["all", "Both"]], a.server)}</span>
+        <div class="agsearch">${ico("search")}<input id="ag-search" placeholder="Domain or client" value="${esc(a.search)}" autocomplete="off" spellcheck="false"></div>
+        ${pick("ag-status", "Status", AG_STATUSES, a.status)}${pick("ag-reason", "Reason", AG_REASONS, a.reason)}
+        <button class="btn small ghost" data-act="ag-clear" id="ag-clear"${a.status === "all" && a.reason === "all" && !a.search ? " hidden" : ""}>${ico("x")}Clear</button>
+        <span class="aglabel muted small">Every</span>${seg("ag-every", AG_EVERY.map((v) => [v, `${v} s`]), agEvery())}
+      </div>
+      <div class="tablewrap aglogwrap"><table class="aglog"><thead><tr><th>Time</th><th>Domain</th><th>Client</th><th>Status</th></tr></thead><tbody id="ag-rows">
+        <tr><td colspan="4" class="muted">Reading the query logs…</td></tr></tbody></table></div>
+      <p class="hint" id="ag-note">Newest first. Click a query for its details.</p>`,
+      `<div class="hacts"><span class="rchip done live" id="ag-live"><span class="dot"></span>live · every ${agEvery()} s</span>
+        <button class="btn small" data-act="ag-pause">${ico(a.paused ? "play" : "pause")}${a.paused ? "Resume" : "Pause"}</button></div>`)}</div>
+    <div class="g2 mt" id="ag-tops"></div>`;
+  fillIcons(el); drawAgOverview(); drawAgRows();
+}
+async function loadAgOverview() {
+  const a = agState();
+  try {
+    a.overview = await api(`/api/adguard/overview?server=${encodeURIComponent(a.server)}`); a.ovError = null;
+    // a timed "off" counts down here; AdGuard Home turns protection back on by itself when it ends
+    for (const s of a.overview.servers) s.until = !s.error && !s.protection && s.paused_ms ? Date.now() + s.paused_ms : 0;
+  } catch (e) { a.ovError = e.message; if (/No AdGuard Home server/.test(e.message)) a.overview = { servers: [] }; }
+  if (state.tab !== "dns") return;
+  if (!$("#ag-tiles") || (a.overview && !a.overview.servers.length)) renderDnsShell(); else drawAgOverview();
+}
+const agLeft = (ms) => { const m = Math.floor(ms / 60000), sec = Math.floor((ms % 60000) / 1000);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m}:${String(sec).padStart(2, "0")}`; };
+function agProtState(s) {
+  if (s.protection) return "Protection on";
+  return s.until ? `Off · back on in ${agLeft(Math.max(0, s.until - Date.now()))}` : "Off until turned on";
+}
+// One per server: name, version, state and its on/off switch
+function agProtChip(s) {
+  const why = s.error && s.error.startsWith(`${s.name}: `) ? s.error.slice(s.name.length + 2) : s.error;
+  if (s.error) return `<div class="agprot err"><span class="dot"></span><b>${esc(s.name)}</b>
+    <span class="agst" tabindex="0" data-tip="${esc(why)}">not reachable</span>
+    <button class="agretry" data-act="ag-retry" data-id="${esc(s.id)}" data-name="${esc(s.name)}" aria-label="Try ${esc(s.name)} again" data-tip="Try ${esc(s.name)} again">${ico("refresh")}</button></div>`;
+  const on = !!s.protection;
+  return `<div class="agprot ${on ? "on" : "off"}"><span class="dot"></span><b>${esc(s.name)}</b>
+    <span class="agver">v${esc(String(s.version || "").replace(/^v/, ""))}</span>
+    <span class="agst" data-id="${esc(s.id)}">${esc(agProtState(s))}</span>
+    <button class="switch${on ? " on" : ""}" data-act="ag-prot" data-id="${esc(s.id)}" data-name="${esc(s.name)}" data-on="${on ? "0" : "1"}" aria-pressed="${on}"
+      aria-label="Protection on ${esc(s.name)}" data-tip="${on ? "Turn protection off" : "Turn protection on"}"><i></i></button></div>`;
+}
+// the countdown, once a second while the page is open
+setInterval(() => {
+  if (state.tab !== "dns") return;
+  const a = agState(); let ended = false;
+  for (const s of a.overview?.servers || []) {
+    if (!s.until) continue;
+    const el = $(`#ag-chips .agst[data-id="${CSS.escape(s.id)}"]`);
+    if (el) el.textContent = agProtState(s);
+    if (s.until <= Date.now()) ended = true;
+  }
+  if (ended && !a.ending) { a.ending = true; setTimeout(() => { a.ending = false; loadAgOverview(); }, 1500); }
+}, 1000);
+/* A 24-hour tile graph in RouterDash's own style (2px line, soft fill, end dot) with an hour-by-hour readout on hover.
+   tone: ok (green) or bad (red). AdGuard Home's arrays hold one value per hour, the current hour last. */
+function agSpark(arr, tone, label) {
+  if (!arr || arr.length < 2) return "";
+  const n = arr.length, max = Math.max(1, ...arr), W = 300, H = 40, top = 4, bottom = 3;
+  const x = (i) => (i / (n - 1)) * W, y = (v) => top + (H - top - bottom) * (1 - v / max);
+  const line = arr.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  return `<div class="spark agspark ${tone}" data-vals="${arr.join(",")}" data-label="${esc(label)}"><div class="spark-plot">
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}, hour by hour, last 24 hours">
+      <path class="spark-area" d="${line} L${W},${H} L0,${H} Z"/><path class="spark-line" d="${line}"/>
+      <line class="spark-x" x1="0" x2="0" y1="0" y2="${H}" hidden/><circle class="spark-dot" cx="${W}" cy="${y(arr[n - 1]).toFixed(1)}" r="3"/></svg></div></div>`;
+}
+document.addEventListener("mousemove", (e) => {
+  const plot = e.target.closest?.(".agspark .spark-plot"), tip = $("#tooltip");
+  document.querySelectorAll(".agspark .spark-x:not([hidden])").forEach((l) => { if (!plot || !plot.contains(l)) l.setAttribute("hidden", ""); });
+  if (!plot) { if (tip?.dataset.ag) { tip.hidden = true; delete tip.dataset.ag; } return; }
+  const box = plot.closest(".agspark"), vals = box.dataset.vals.split(",").map(Number), n = vals.length;
+  const r = plot.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))));
+  const cross = $(".spark-x", plot), cx = (i / (n - 1)) * 300;
+  cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.removeAttribute("hidden");
+  const from = new Date(); from.setMinutes(0, 0, 0); from.setHours(from.getHours() - (n - 1 - i));
+  const hh = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  tip.innerHTML = `<div class="tiprow head"><span>${i === n - 1 ? "This hour" : `${n - 1 - i} h ago`}</span><span class="muted">${hh(from)}–${hh(new Date(from.getTime() + 3600e3))}</span></div>
+    <div class="tiprow"><span><i class="sw ${box.classList.contains("bad") ? "bad" : "ok"}"></i>${esc(box.dataset.label)}</span><b>${vals[i].toLocaleString()}</b></div>`;
+  tip.dataset.ag = "1"; tip.hidden = false;
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 240) + "px"; tip.style.top = e.clientY + 14 + "px";
+});
+const agSegPressed = () => $$("#ag-srvseg [data-act=ag-server]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === agState().server)));
+function drawAgOverview() {
+  const a = agState(), o = a.overview; if (!o || !$("#ag-tiles")) return;
+  const servers = o.servers || [];
+  $("#ag-chips").innerHTML = servers.map(agProtChip).join("");
+  // the server switch always lists every server; it is redrawn only when the list itself changes
+  const segEl = $("#ag-srvseg"), segSig = servers.map((s) => `${s.id}:${s.name}`).join("|");
+  if (segEl && segEl.dataset.sig !== segSig) {
+    segEl.dataset.sig = segSig;
+    segEl.innerHTML = `<div class="seg small" role="group">${[["all", servers.length > 2 ? "All" : "Both"], ...servers.map((s) => [s.id, s.name])].map(([v, l]) =>
+      `<button data-act="ag-server" data-v="${esc(v)}" aria-pressed="${a.server === v}">${esc(l)}</button>`).join("")}</div>`;
+  }
+  agSegPressed();
+  $("#ag-tiles").classList.remove("stale");
+  const picked = servers.filter((s) => s.selected !== false);
+  const st = o.stats;
+  if (!st) { $("#ag-tiles").innerHTML = errCard(a.ovError || picked.map((s) => s.error).filter(Boolean).join(" · ") || "No statistics"); fillIcons($("#tab-dns")); return; }
+  const q = st.num_dns_queries || 0, pct = (n) => (q ? `${((n / q) * 100).toFixed(n / q < 0.1 ? 1 : 0)}%` : "0%");
+  const fmt = (n) => Number(n || 0).toLocaleString();
+  const per = picked.filter((s) => !s.error).map((s) => `${esc(s.name)} ${s.avg_ms} ms`).join(" · ");
+  $("#ag-tiles").innerHTML = [
+    tile({ icon: "dns", label: "DNS queries", value: fmt(q), tone: "ok", meta: `last 24 hours · ${a.server === "all" ? "all servers" : esc(picked.map((s) => s.name).join(", "))}`, extra: agSpark(st.dns_queries, "ok", "DNS queries") }),
+    tile({ icon: "x", label: "Blocked by filters", value: fmt(st.num_blocked_filtering), unit: pct(st.num_blocked_filtering), tone: "bad", meta: "ads and trackers", extra: agSpark(st.blocked_filtering, "bad", "Blocked by filters") }),
+    tile({ icon: "alert", label: "Blocked threats", value: fmt(st.num_replaced_safebrowsing), unit: pct(st.num_replaced_safebrowsing), tone: "bad",
+      meta: `malware and phishing${st.num_replaced_parental ? ` · parental ${fmt(st.num_replaced_parental)}` : ""}`, extra: agSpark(st.replaced_safebrowsing, "bad", "Blocked threats") }),
+    tile({ icon: "activity", label: "Average processing", value: String(st.avg_processing_ms), unit: "ms", tone: "violet", meta: per || "per query" }),
+  ].join("");
+  // ranked lists: count and share of the total on the right, a thin bar against a full-width track below
+  const rank = (list, total, tone, kind) => list.length ? `<ol class="agrank ${tone}">${list.map(([n, v], k) => {
+    const nm = agClientName(n, kind), [main, sub] = kind === "client" && nm !== n ? nm.split(" · ") : [n, ""];
+    return `<li><span class="rk">${k + 1}</span><div class="rbody"><div class="rline"><span class="nm" title="${esc(n)}">${esc(main)}${sub ? `<span class="ip">${esc(sub)}</span>` : ""}</span>
+      <span class="ct">${fmt(v)}<span class="pc">${total ? `${((v / total) * 100).toFixed(v / total < 0.1 ? 1 : 0)}%` : ""}</span></span></div>
+      <div class="agbar"><i data-w="${Math.max(1.5, (v / list[0][1]) * 100)}"></i></div></div></li>`; }).join("")}</ol>` : `<div class="empty">Nothing yet</div>`;
+  $("#ag-tops").innerHTML = card("x", "Top blocked domains", rank(st.top_blocked_domains || [], st.num_blocked_filtering, "bad", "domain"), `<span class="muted small">24 h · share of blocked</span>`)
+    + card("users", "Top clients", rank(st.top_clients || [], q, "acc", "client"), `<span class="muted small">24 h · share of queries</span>`);
+  $$("#ag-tops .agbar i[data-w]").forEach((i) => { i.style.width = i.dataset.w + "%"; i.removeAttribute("data-w"); });
+  fillIcons($("#tab-dns"));
+}
+// a client IP with its name: AdGuard's own client name from the log, else the device RouterDash knows on that address
+function agClientName(v, kind) {
+  if (kind !== "client") return v;
+  const seen = (agState().items || []).find((i) => i.client === v && i.client_name);
+  if (seen) return `${seen.client_name} · ${v}`;
+  const dev = (state.summary?.tplink?.clients || []).find((c) => c.ip === v);
+  return dev?.name ? `${dev.name} · ${v}` : v;
+}
+async function agPoll(now = false) {
+  const a = agState();
+  clearTimeout(a.timer);
+  if (state.tab !== "dns") return;
+  if (!now && (a.paused || document.hidden)) { a.timer = setTimeout(agPoll, 1000); return; }
+  const qs = `server=${encodeURIComponent(a.server)}&status=${a.status}&reason=${a.reason}&search=${encodeURIComponent(a.search)}&limit=60`;
+  const seq = a.seq = (a.seq || 0) + 1;            // only the newest request is drawn (filters may change while one is out)
+  try { const r = await api(`/api/adguard/querylog?${qs}`); if (seq !== a.seq) return; a.items = r.items; a.errors = r.errors; a.logError = null; }
+  catch (e) { if (seq !== a.seq) return; a.logError = e.message; }
+  if (state.tab !== "dns") return;
+  drawAgRows();
+  if (!a.ovT || Date.now() - a.ovT > 30000) { a.ovT = Date.now(); loadAgOverview(); }
+  a.timer = setTimeout(agPoll, agEvery() * 1000);
+}
+function agKey(i) { return `${i.server}|${i.t}|${i.domain}|${i.client}`; }
+// Processed / Allowed / Blocked / Rewritten, as AdGuard Home's own page sums up a query
+function agOutcome(i) {
+  if (i.blocked) return ["Blocked", "bad"];
+  if (i.reason === "NotFilteredWhiteList") return ["Allowed", "ok"];
+  if (/^Rewrite|SafeSearch/.test(i.reason)) return ["Rewritten", "info"];
+  return ["Processed", "neutral"];
+}
+// the details of one query: plain columns (Query, Response, Client, Tracker), each line a tiny icon, label and value
+function agDetails(i) {
+  const [label] = AG_REASON_LABEL[i.reason] || [i.reason || "—"];
+  const d = new Date(i.t * 1000);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    .replace(/(:\d\d)(?!.*:\d\d)/, `$1.${String(d.getMilliseconds()).padStart(3, "0")}`);
+  const f = (icon, k, v, cls = "") => v === "" || v == null ? "" : `<dt>${ico(icon)}${k}</dt><dd class="${cls}">${v}</dd>`;
+  const ans = (list) => list.map((x) => `${esc(x.type)} ${esc(x.value)}${x.ttl != null ? ` <span class="dim">ttl ${esc(x.ttl)}</span>` : ""}`).join("<br>");
+  const col = (title, body) => body ? `<div class="agcol"><h4>${title}</h4><dl>${body}</dl></div>` : "";
+  const name = i.client_name || (agClientName(i.client, "client") !== i.client ? agClientName(i.client, "client").split(" · ")[0] : "");
+  const where = [i.whois?.city, i.whois?.country].filter(Boolean).join(", ");
+  const rules = i.rules.map((r) => `<span class="mono">${esc(r.text)}</span>${r.list ? `<br><span class="dim">${esc(r.list)}</span>` : ""}`).join("<br>");
+  return `<div class="agdetail">
+    ${col("Query", f("clock", "Time", esc(time), "num")
+      + f("calendar", "Date", esc(d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })))
+      + f("tag", "Type", esc(i.type) + (i.qclass ? ` <span class="dim">${esc(i.qclass)}</span>` : ""))
+      + f("lock", "Protocol", esc(AG_PROTO[i.proto] ?? i.proto))
+      + f("globe", "Punycode", i.puny ? esc(i.puny) : "", "mono")
+      + f("id", "Client ID", i.client_id ? esc(i.client_id) : "", "mono")
+      + f("route", "Client subnet", i.ecs ? esc(i.ecs) : "", "mono")
+      + f("server", "Server", esc(i.server)))}
+    ${col("Response", f("info", "Reason", esc(i.service ? `${label}: ${i.service}` : label), i.blocked ? "bad" : "")
+      + f("shield", "Rule", rules)
+      + f("reply", "Answer", ans(i.answer) || (i.blocked ? "none (blocked)" : ""), "mono")
+      + f("reply", "Original", ans(i.original || []), "mono")
+      + f("hash", "Code", esc(i.status || "—"))
+      + f("zap", "Elapsed", `${esc(i.elapsed)} ms`, "num")
+      + f("layers", "Cache", i.cached ? "Served from cache" : "No")
+      + f("check", "DNSSEC", i.dnssec ? "Validated" : "")
+      + f("fwd", "Upstream", esc(i.upstream || (i.blocked ? "not sent upstream" : "")), "mono"))}
+    ${col("Client", f("pin", "Address", esc(i.client), "mono")
+      + f("users", "Name", esc(name))
+      + f("building", "Organisation", esc(i.whois?.orgname || ""))
+      + f("globe", "Location", esc(where))
+      + f("lock", "Access", i.disallowed ? `blocked${i.disallowed_rule ? ` (${esc(i.disallowed_rule)})` : ""}` : "", "bad"))}
+    ${i.tracker ? col("Known tracker", f("target", "Name", esc(i.tracker.name)) + f("tag", "Category", esc(i.tracker.category))) : ""}
+  </div>`;
+}
+function agRowHtml(i, open) {
+  const [label, tone] = AG_REASON_LABEL[i.reason] || [i.reason || "—", "neutral"];
+  const time = new Date(i.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const row = `<tr class="agrow${open ? " open" : ""}" data-act="ag-row" data-k="${esc(agKey(i))}"><td class="mono nowrap">${esc(time)}</td>
+    <td><div class="dev"><strong>${esc(i.domain)}</strong><span class="muted small">${esc(i.type)}${i.cached ? " · cached" : ""} · ${esc(i.server)}${i.tracker ? ` · <span class="agtrk">${ico("target")}${esc(i.tracker.name)}</span>` : ""}</span></div></td>
+    <td><div class="dev"><span>${esc(i.client_name || agClientName(i.client, "client").split(" · ")[0])}</span><span class="mono muted small">${esc(i.client)}</span></div></td>
+    <td>${chip(tone, i.service ? `${label}: ${i.service}` : label)}</td></tr>`;
+  return open ? row + `<tr class="agdet"><td colspan="4">${agDetails(i)}</td></tr>` : row;
+}
+function drawAgRows() {
+  const a = agState(), tb = $("#ag-rows"); if (!tb) return;
+  const clear = $("#ag-clear"); if (clear) clear.hidden = a.status === "all" && a.reason === "all" && !a.search;
+  const live = $("#ag-live");
+  if (live) { live.className = `rchip ${a.paused ? "" : "done live"}`; live.innerHTML = `<span class="dot"></span>${a.paused ? "paused" : `live · every ${agEvery()} s`}`; }
+  if (a.logError && !a.items) { tb.innerHTML = `<tr><td colspan="4" class="err">${esc(a.logError)}</td></tr>`; return; }
+  if (!a.items) return;
+  const shown = a.items.slice(0, 40);
+  tb.innerHTML = shown.length ? shown.map((i) => agRowHtml(i, a.open === agKey(i))).join("") : `<tr><td colspan="4" class="muted">No queries match these filters.</td></tr>`;
+  fillIcons(tb);
+  const note = $("#ag-note");
+  if (note) note.textContent = a.errors?.length ? `Not reachable: ${a.errors.map((e) => e.error).join(" · ")}` : `Newest first, ${shown.length} shown. Click a query for its details.`;
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id === "ag-search") {
+    const a = agState(); a.search = e.target.value.trim(); a.open = null;
+    clearTimeout(a.searchT); a.searchT = setTimeout(() => agPoll(true), 300);
+  }
+  if (e.target.id === "ag-reason" || e.target.id === "ag-status") {
+    const a = agState(); a[e.target.id === "ag-reason" ? "reason" : "status"] = e.target.value; a.open = null; a.items = null; agPoll(true);
+  }
+  if (e.target.id === "ag-offfor") agState().offFor = Number(e.target.value);
+});
+// Try one server that could not be reached; when it answers, the page reads everything again
+async function agRetry(b) {
+  b.disabled = true; b.classList.add("spin");
+  let back = false;
+  try {
+    const s = (await api(`/api/adguard/overview?server=${encodeURIComponent(b.dataset.id)}`)).servers.find((x) => x.id === b.dataset.id);
+    back = !!s && !s.error;
+    toast(back ? `${b.dataset.name} is reachable again` : (s?.error || `${b.dataset.name}: still not reachable`), !back);
+    if (!back && s) { const tip = b.parentElement.querySelector(".agst"); if (tip) tip.dataset.tip = s.error.replace(`${s.name}: `, ""); }
+  } catch (e) { toast(e.message, true); }
+  if (back) { const a = agState(); a.ovT = Date.now(); await loadAgOverview(); agPoll(true); }
+  else if (b.isConnected) { b.disabled = false; b.classList.remove("spin"); }
+}
+// Protection on, or off for the time picked next to the switches
+async function agProtect(b) {
+  const a = agState(), on = b.dataset.on === "1", name = b.dataset.name;
+  b.disabled = true;
+  try {
+    const r = await api("/api/adguard/protection", { server: b.dataset.id, enabled: on, minutes: on ? 0 : a.offFor });
+    const how = on ? "on" : a.offFor ? `off - back on in ${AG_OFF_FOR.find(([m]) => m === a.offFor)[1]}` : "off until you turn it on";
+    toast(r.errors?.length ? r.errors.join(" · ") : `${name}: protection ${how}`, !!r.errors?.length);
+  } catch (e) { toast(e.message, true); }
+  await loadAgOverview();
+}
+
+/* Settings > AdGuard Home servers */
+async function loadAgSettings() {
+  const el = $("#ag-settings"); if (!el) return;
+  let list = [], ov = {};
+  try { list = (await api("/api/adguard/servers")).servers; } catch (e) { el.innerHTML = errCard(e.message); return; }
+  if (list.length) { try { for (const s of (await api("/api/adguard/overview")).servers) ov[s.id] = s; } catch (_) { /* shown as unknown */ } }
+  const st = (s) => { const o = ov[s.id]; if (!o) return chip("neutral", "not checked");
+    return o.error ? chip("bad", "not reachable") : chip("ok", `connected · v${String(o.version || "").replace(/^v/, "")}`); };
+  const rows = list.map((s) => `<div class="agsrv"><strong>${esc(s.name)}</strong><span class="mono small">${esc(s.url)}</span>${st(s)}
+    <span class="row"><button class="btn small" data-act="ag-edit" data-id="${esc(s.id)}">${ico("edit")}Edit</button>
+    <button class="btn small icon danger" data-act="ag-del" data-id="${esc(s.id)}" data-name="${esc(s.name)}" aria-label="Remove ${esc(s.name)}">${ico("trash")}</button></span></div>`).join("");
+  const e = state.agEdit || {};
+  el.innerHTML = card("dns", "AdGuard Home servers", `${rows || `<p class="muted">None yet. Add each AdGuard Home server you run - the SecureDNS page shows them together.</p>`}
+    <form class="form agform" data-form="ag-save">
+      <input type="hidden" name="id" value="${esc(e.id || "")}">
+      <div class="agfields"><label>Name <input name="name" required maxlength="40" value="${esc(e.name || "")}" placeholder="e.g. Cloud server"></label>
+      <label>Address <input name="url" required value="${esc(e.url || "")}" placeholder="https://dns.example.com"></label>
+      <label>Username <input name="username" value="${esc(e.username || "")}" placeholder="admin" autocomplete="off"></label>
+      <label>Password <input name="password" type="password" autocomplete="new-password" placeholder="${e.id ? "•••••••• (leave blank to keep)" : "kept in the vault"}"></label></div>
+      <div class="row"><button class="btn primary" type="submit">${ico("check")}${e.id ? "Save changes" : "Test and add"}</button>
+        <button class="btn" type="button" data-act="ag-test">${ico("power")}Test connection</button>
+        ${e.id ? `<button class="btn ghost" type="button" data-act="ag-cancel">Cancel</button>` : ""}</div>
+      <p class="hint">RouterDash reads status, statistics and the query log, and saves a server only once it answers. The one change it makes is turning protection off and on, from the SecureDNS page, when you ask. The password is kept like the router passwords (${state.collect?.server ? "RouterDash's encrypted vault" : "Windows Credential Manager"}).</p>
+    </form>`, list.length ? `<span class="muted small">${list.length} server${list.length > 1 ? "s" : ""}</span>` : "");
+  fillIcons(el);
+}
+async function agSaveForm(f) {
+  const d = Object.fromEntries(new FormData(f));
+  const r = await api("/api/adguard/servers", d);
+  state.agEdit = null; state.ag = null;
+  toast(`${d.name} saved · AdGuard Home v${String(r.status.version || "").replace(/^v/, "")}`);
+  loadAgSettings();
+}
+
 // ---- Diagnostics (both routers) ----------------------------------------------------------------------
 /* One card per router. The TP-Link Router streams its output (start, then "continue" every second, then stop - as its
    own page does); the Jio Gateway answers in one go. Targets are checked server-side (address or host name only). */
@@ -2017,11 +2353,13 @@ async function loadSettings() {
         <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
+      <div class="mt" id="ag-settings"></div>
       <div class="mt">${card("info", "Where things are stored", s.server
         ? kv([["Database", s.config_path, 1], ["Passwords", "RouterDash's encrypted vault (AES-256-GCM)"], ["Vault key", s.vault, 1],
               ["Collects", "around the clock, from start-up - the round button at the top stops and starts it"]])
         : kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
     wirePwGen($("#tab-settings"));
+    loadAgSettings();
   } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
 }
 
@@ -2156,6 +2494,23 @@ $("#content").addEventListener("click", async (e) => {
       if (await confirmBox("Restart WireGuard server", "Switch the WireGuard server off and on now? It takes a few seconds and changes no settings.", "Restart")) go(false);
       break;
     }
+    case "ag-server": { const a = agState(); if (a.server === b.dataset.v) break;
+      a.server = b.dataset.v; a.open = null; a.items = null; agSegPressed(); b.blur();
+      $("#ag-tiles")?.classList.add("stale"); drawAgRows(); loadAgOverview(); agPoll(true); break; }
+    case "ag-every": agSave("rd-ag-every", b.dataset.v); renderDnsShell(); agPoll(true); break;
+    case "ag-pause": { const a = agState(); a.paused = !a.paused; renderDnsShell(); if (!a.paused) agPoll(true); break; }
+    case "ag-prot": agProtect(b); break;
+    case "ag-retry": agRetry(b); break;
+    case "ag-clear": { const a = agState(); a.status = "all"; a.reason = "all"; a.search = ""; a.open = null; a.items = null;
+      $("#ag-status").value = "all"; $("#ag-reason").value = "all"; $("#ag-search").value = ""; agPoll(true); break; }
+    case "ag-row": { const a = agState(); a.open = a.open === b.dataset.k ? null : b.dataset.k; drawAgRows(); break; }
+    case "ag-settings": showTab("settings"); break;
+    case "ag-edit": run(async () => { const s = (await api("/api/adguard/servers")).servers.find((x) => x.id === b.dataset.id); state.agEdit = s || null; loadAgSettings(); }); break;
+    case "ag-cancel": state.agEdit = null; loadAgSettings(); break;
+    case "ag-del": if (await confirmBox("Remove AdGuard Home server", `Remove ${b.dataset.name} from RouterDash? Nothing changes on the server itself.`, "Remove", true))
+      run(async () => { await api("/api/adguard/servers/delete", { id: b.dataset.id }); state.ag = null; toast("Removed"); loadAgSettings(); }); break;
+    case "ag-test": { const f = b.closest("form"); run(async () => { const r = await api("/api/adguard/test", Object.fromEntries(new FormData(f)));
+      toast(`Connected · AdGuard Home v${String(r.status.version || "").replace(/^v/, "")} · protection ${r.status.protection ? "on" : "off"}`); }); break; }
     case "act-filter": state.activityFilter = b.dataset.f; state.actPage = 1; renderActivity(); break;
     case "tl-page": state.actPage = Number(b.dataset.p); renderActivity(); $("#tab-activity .timeline")?.closest(".card")?.scrollIntoView({ block: "nearest" }); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;
@@ -2375,6 +2730,7 @@ $("#content").addEventListener("submit", async (e) => {
   const f = e.target.closest("form[data-form]"); if (!f) return; e.preventDefault();
   const d = Object.fromEntries(new FormData(f)); const btn = e.submitter || $("button[type=submit]", f);
   switch (f.dataset.form) {
+    case "ag-save": busy(btn, () => agSaveForm(f)); break;
     case "wg-add":
       if (d.mode === "all" && !(await confirmBox("All-traffic device", "This switches the WireGuard server to 'Home network + internet' access. Continue?"))) return;
       busy(btn, async () => { showConf(await api("/api/wg/peers", d)); toast("Device created"); const keep = state.lastConf; await loadWg(); showConf(keep); }); break;

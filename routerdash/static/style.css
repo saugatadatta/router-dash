@@ -879,3 +879,95 @@ body.is-paused #router-chips, body.is-paused #live-badge { opacity: .45; filter:
 .pnum.next .ico { transform: rotate(-90deg); }
 .pgap { color: var(--muted); padding: 0 2px; }
 .chart-legend .mright { margin-left: auto; }
+/* SecureDNS (AdGuard Home) */
+/* protection: one pill per server with its switch; how long "off" lasts on the right */
+.agprotbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.agprots { display: flex; gap: 8px; flex-wrap: wrap; }
+.agprot { display: inline-flex; align-items: center; gap: 8px; padding: 5px 6px 5px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); font-size: 12.5px; }
+.agprot .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.agprot b { font-weight: 600; }
+.agprot .agver { color: var(--muted); font-size: 11.5px; }
+.agprot .agst { color: var(--ok); font-weight: 600; font-variant-numeric: tabular-nums; }
+.agprot.off { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: var(--bad-soft); }
+.agprot.off .dot { background: var(--bad); }
+.agprot.off .agst { color: var(--bad); }
+.agprot.err { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: var(--bad-soft); }
+.agprot.err .dot { background: var(--bad); } .agprot.err .agst { color: var(--bad); cursor: help; }
+/* not reachable: try that one server again; hovering "not reachable" shows why */
+.agretry { position: relative; width: 24px; height: 24px; padding: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line)); background: var(--panel); color: var(--bad); }
+.agretry .ico { width: 13px; height: 13px; }
+.agretry:hover { background: var(--bad); color: #fff; border-color: var(--bad); }
+.agretry.spin .ico { animation: rot .8s linear infinite; }
+.agretry[disabled] { cursor: progress; }
+.agprot .switch, .agprot .agst { position: relative; }
+.agprot [data-tip]::after { content: attr(data-tip); position: absolute; top: calc(100% + 9px); right: -4px; white-space: nowrap; background: var(--text); color: var(--bg);
+  font: 600 12.5px/1 var(--font); padding: 8px 12px; border-radius: 8px; box-shadow: var(--shadow); opacity: 0; pointer-events: none;
+  transform: translateY(-4px); transition: opacity .12s ease, transform .12s ease; z-index: 30; }
+.agprot .agst[data-tip]::after { left: -8px; right: auto; white-space: normal; width: max-content; max-width: 340px; font-weight: 500; line-height: 1.45; }
+.agprot [data-tip]:hover::after, .agprot [data-tip]:focus-visible::after { opacity: 1; transform: translateY(0); }
+.agofffor { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.agofffor .ico { width: 14px; height: 14px; }
+.agofffor select { width: auto; height: 30px; padding-top: 0; padding-bottom: 0; font-size: 12.5px; }
+/* tile graphs: RouterDash's spark style, green for queries, red for blocks; hover reads each hour */
+.agspark .spark-plot { cursor: crosshair; }
+.agspark .spark-area { opacity: .12; }
+.agspark.ok .spark-line { stroke: var(--ok); } .agspark.ok .spark-area, .agspark.ok .spark-dot { fill: var(--ok); }
+.agspark.bad .spark-line { stroke: var(--bad); } .agspark.bad .spark-area, .agspark.bad .spark-dot { fill: var(--bad); }
+.sw.ok { background: var(--ok); } .sw.bad { background: var(--bad); }
+.agtool { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.agsearch { flex: 1; min-width: 180px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); border-radius: 9px; padding: 0 10px; background: var(--panel-2); }
+.agsearch .ico { width: 14px; height: 14px; color: var(--muted); flex: none; }
+.agsearch input { border: 0; background: transparent; box-shadow: none; height: 32px; flex: 1; padding: 0; min-width: 0; }
+.agsearch input:focus { outline: none; }
+.agtool select { width: auto; }
+.aglabel { margin-left: 4px; }
+table.aglog td { vertical-align: middle; padding-top: 6px; padding-bottom: 6px; }
+table.aglog .dev { gap: 0; line-height: 1.35; }
+/* about 15 rows tall; the rest scrolls inside the card, with the headings kept in view */
+.aglogwrap { max-height: 660px; overflow-y: auto; }
+.aglogwrap thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+tr.agrow { cursor: pointer; }
+tr.agrow:hover td, tr.agrow.open td { background: var(--panel-2); }
+tr.agdet td { background: var(--panel-2); padding: 4px 14px 14px; }
+.agtrk { display: inline-flex; align-items: center; gap: 3px; }
+.agtrk .ico { width: 11px; height: 11px; }
+/* query details: plain columns split by thin dotted lines; full-contrast text, tiny icons */
+.agdetail { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); padding: 6px 0 2px; }
+.agcol { padding: 2px 18px; min-width: 0; }
+.agcol + .agcol { border-left: 1px dotted var(--line-strong); }
+.agcol:first-child { padding-left: 4px; }
+.agcol h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 700; color: var(--text); }
+.agcol dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 12.5px; line-height: 1.45; }
+.agcol dt { display: flex; align-items: center; gap: 6px; color: var(--text-2); white-space: nowrap; }
+.agcol dt .ico { width: 12px; height: 12px; opacity: .8; }
+.agcol dd { margin: 0; color: var(--text); font-weight: 500; overflow-wrap: anywhere; min-width: 0; }
+.agcol dd.mono { font-size: 12px; }
+.agcol dd.num { font-variant-numeric: tabular-nums; }
+.agcol dd.bad { color: var(--bad); }
+.agcol .dim { color: var(--text-2); font-weight: 400; }
+@media (max-width: 900px) { .agcol { padding: 8px 4px; } .agcol + .agcol { border-left: 0; border-top: 1px dotted var(--line-strong); } }
+.hbar .bar.bad { background: var(--bad); }
+/* Top blocked domains / Top clients: ranked lists */
+.agrank { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+.agrank li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: start; }
+.agrank .rk { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 11.5px; font-weight: 700; color: var(--text-2); background: var(--panel-3); font-variant-numeric: tabular-nums; }
+.agrank li:first-child .rk { color: var(--on-accent); background: var(--accent); }
+.agrank.bad li:first-child .rk { color: #fff; background: var(--bad); }
+.agrank .rbody { min-width: 0; display: grid; gap: 5px; }
+.agrank .rline { display: flex; align-items: baseline; gap: 12px; font-size: 13px; line-height: 1.3; }
+.agrank .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
+.agrank .ip { margin-left: 8px; color: var(--text-2); font-weight: 400; font-size: 12px; }
+.agrank .ct { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); }
+.agrank .pc { display: inline-block; min-width: 42px; text-align: right; margin-left: 8px; color: var(--text-2); font-weight: 400; font-size: 12px; }
+.agrank .agbar { height: 5px; border-radius: 99px; background: var(--panel-3); overflow: hidden; }
+.agrank .agbar i { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
+.agrank.bad .agbar i { background: var(--bad); }
+/* Settings > AdGuard Home servers */
+.agsrv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.agsrv .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.agform { margin-top: 12px; }
+.agfields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+@media (max-width: 720px) { .agsrv { grid-template-columns: minmax(0, 1fr) auto; } .agsrv .mono { grid-column: 1 / -1; grid-row: 2; } }
+.aglogwrap::-webkit-scrollbar { width: 8px; }
+#tooltip .tiprow span { white-space: nowrap; }

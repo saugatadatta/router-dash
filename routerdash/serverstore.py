@@ -46,6 +46,16 @@ class DbStore(Store):
             self.set_value("password_set", {**(self.load().get("password_set") or {}), router: time.time()})
 
 
+    def get_secret(self, name: str) -> str | None:
+        return self.vault.get(name)
+
+    def set_secret(self, name: str, secret: str) -> None:
+        self.vault.set(name, secret)
+
+    def delete_secret(self, name: str) -> None:
+        self.vault.delete(name)
+
+
 class DbActivityLog(ActivityLog):
     def __init__(self) -> None:          # noqa: D107
         self.db = dbmod.get()
