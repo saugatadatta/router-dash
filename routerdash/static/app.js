@@ -1453,6 +1453,23 @@ async function pollAlerts() {
 }
 setInterval(pollAlerts, 15000);
 setTimeout(pollAlerts, 3000);
+const TL_PAGE = 20;
+/* Pager under a paged list: "21-40 of 312", Previous / Next, and page numbers (first, last, and two either side of
+   the current one, with … in the gaps). Only when there is more than one page. */
+function pager(total, page, pages) {
+  if (pages <= 1) return "";
+  const nums = [...new Set([1, page - 2, page - 1, page, page + 1, page + 2, pages])].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
+  let out = "", prev = 0;
+  for (const p of nums) {
+    if (p - prev > 1) out += `<span class="pgap">…</span>`;
+    out += `<button class="pnum" data-act="tl-page" data-p="${p}"${p === page ? ' aria-current="page"' : ""}>${p}</button>`;
+    prev = p;
+  }
+  const from = (page - 1) * TL_PAGE + 1, to = Math.min(total, page * TL_PAGE);
+  return `<nav class="pager" aria-label="Timeline pages"><span class="muted small">${from}–${to} of ${total}</span>
+    <div class="pbtns"><button class="pnum wide" data-act="tl-page" data-p="${page - 1}"${page <= 1 ? " disabled" : ""} aria-label="Previous page">${ico("chev")}</button>
+    ${out}<button class="pnum wide next" data-act="tl-page" data-p="${page + 1}"${page >= pages ? " disabled" : ""} aria-label="Next page">${ico("chev")}</button></div></nav>`;
+}
 function renderActivity() {
   const el = $("#tab-activity"); if (!el) return;
   const r = state.activity;
@@ -1461,6 +1478,10 @@ function renderActivity() {
     return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); };
   const filt = state.activityFilter || "all";
   const evs = r.events.filter((e) => filt === "all" || (filt === "devices" ? ["new", "join", "leave"].includes(e.kind) : e.kind === "network")).slice().reverse();
+  // Timeline pages: 20 events a page, newest first; the page is kept while the list refreshes
+  const pages = Math.max(1, Math.ceil(evs.length / TL_PAGE)), page = Math.min(Math.max(1, state.actPage || 1), pages);
+  state.actPage = page;
+  const evsPage = evs.slice((page - 1) * TL_PAGE, page * TL_PAGE);
   const notif = window.Notification ? Notification.permission : "unsupported";
   const notifBtn = notif === "default" ? `<button class="btn small" data-act="act-notify">${ico("alert")}Desktop notifications</button>`
     : `<span class="muted small">Desktop notifications: ${notif === "granted" ? "on" : notif === "denied" ? "blocked in the browser" : "not available"}</span>`;
@@ -1481,9 +1502,10 @@ function renderActivity() {
       <p class="hint">Trust keeps the device as known. Block cuts it off on the router it joined (TP-Link: internet access; Jio: Client Access Control). To name it, use the TP-Link Router or Jio Gateway page.</p>`,
       `<button class="btn small" data-act="act-trust" data-mac="">${ico("check")}Trust all</button>`)}</div>` : ""}
   <div class="g2 mt">
-    ${card("activity", "Timeline", evs.length ? `<ul class="seclist wrap timeline">${evs.slice(0, 200).map((e) => `<li class="${e.alert && !e.ack ? "bad" : ""}">
+    ${card("activity", "Timeline", evs.length ? `<ul class="seclist wrap timeline">${evsPage.map((e) => `<li class="${e.alert && !e.ack ? "bad" : ""}">
         <span class="sicon">${ico(EV_ICON[e.kind] || "info")}</span><div><strong>${esc(e.title)}</strong>${e.detail ? `<p>${esc(e.detail)}</p>` : ""}</div>
-        <span class="muted small nowrap">${esc(when(e.t))} · ${esc(ROUTER_SHORT[e.router] || "")}</span></li>`).join("")}</ul>` : `<div class="empty">Nothing yet - events appear while RouterDash is open</div>`, seg)}
+        <span class="muted small nowrap">${esc(when(e.t))} · ${esc(ROUTER_SHORT[e.router] || "")}</span></li>`).join("")}</ul>${pager(evs.length, page, pages)}`
+      : `<div class="empty">Nothing yet - events appear while RouterDash is running</div>`, seg)}
     ${card("users", `Devices seen (${r.devices.length})`, table(["Device", "Router", "IP", "Last seen", ""], r.devices.map((d) =>
       `<tr class="${d.online ? "" : "off"}">${tdh(`<strong>${esc(d.alias || d.name || "Unnamed device")}</strong><br><span class="mono muted small">${esc(d.mac)}</span>`)}${td(ROUTER_SHORT[d.router] || d.router, "nowrap")}${td(d.ip || "—", "mono nowrap")}
        ${td(d.online ? "online" : when(d.last), "nowrap")}${tdh(d.trusted ? chip("ok", "known") : chip("warn", "new"))}</tr>`), "No devices yet"))}
@@ -2114,7 +2136,8 @@ $("#content").addEventListener("click", async (e) => {
       if (await confirmBox("Restart WireGuard server", "Switch the WireGuard server off and on now? It takes a few seconds and changes no settings.", "Restart")) go(false);
       break;
     }
-    case "act-filter": state.activityFilter = b.dataset.f; renderActivity(); break;
+    case "act-filter": state.activityFilter = b.dataset.f; state.actPage = 1; renderActivity(); break;
+    case "tl-page": state.actPage = Number(b.dataset.p); renderActivity(); $("#tab-activity .timeline")?.closest(".card")?.scrollIntoView({ block: "nearest" }); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;
     case "act-trust": run(async () => { const r = await api("/api/activity/ack", { mac: b.dataset.mac, trust: true }); state.alertCount = r.alerts.length; await loadActivity(); toast(b.dataset.mac ? "Device trusted" : "All marked as known"); }); break;
     case "act-block": { const jio = b.dataset.router === "jio";
@@ -2354,7 +2377,10 @@ $("#content").addEventListener("submit", async (e) => {
 // The server samples the TP-Link every 5 s in the background while this page keeps asking.
 const live = { samples: [], since: 0, timer: null, error: null, trafficT: 0 };
 async function pollLive() {
-  if (document.visibilityState !== "visible") return;
+  // one poll at a time: coming back to the page fires one from visibilitychange while the timer's may be running,
+  // and two polls with the same "since" used to add the same samples twice (the chart then went back in time)
+  if (document.visibilityState !== "visible" || live.polling) return;
+  live.polling = true;
   try {
     const wantClients = state.tab === "traffic";
     const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? "&clients=1" : ""}`);
@@ -2365,13 +2391,15 @@ async function pollLive() {
       renderNav();
     }
     if (r.clients) { live.clients = r.clients; renderLiveClients(); }
-    if (r.samples.length) {
-      live.samples.push(...r.samples); live.samples = live.samples.slice(-120);
+    const newer = r.samples.filter((s) => s.t > live.since);       // never a sample we already have
+    if (newer.length) {
+      live.samples.push(...newer); live.samples = live.samples.slice(-120);
       live.since = live.samples[live.samples.length - 1].t;
     }
     if (r.traffic) applyLiveTraffic(r.traffic);
     applyLive();
   } catch (e) { live.error = e.message; applyLive(); }
+  finally { live.polling = false; }
 }
 /* One renderer for every live line chart. All series in a chart share ONE axis (never dual-axis):
    throughput = download (series 1) + upload (series 2) in Mbps; CPU / memory in %. */
@@ -2397,9 +2425,15 @@ function sparkline(el, samples, kind = "thru") {
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
   const W = 300, H = tall ? 84 : mini ? 24 : 40, top = mini ? 2 : 4, bottom = mini ? 2 : 3;
   const max = C.fixed || Math.max(C.min || 1, ...samples.flatMap((s) => C.series.map((t) => C.val(s, t.key))));
-  // placed by time, not by index: samples come every 5 s while the page is in view and every 30 s otherwise
-  const last = samples[samples.length - 1], t0 = samples[0].t, span = Math.max(1, last.t - t0);
-  const x = (i) => ((samples[i].t - t0) / span) * W, y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
+  // Placed by time (samples come every 5 s while the page is in view, every 30 s otherwise) and kept inside the plot:
+  // only points later than the one before are drawn. Samples without a time (a device's own short history) are
+  // spaced evenly, as they are taken at a steady rate.
+  const timed = samples.every((s) => typeof s.t === "number");
+  if (timed) samples = samples.filter((s, i, a) => i === 0 || s.t > Math.max(...a.slice(0, i).map((p) => p.t)));
+  if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
+  const last = samples[samples.length - 1], t0 = timed ? samples[0].t : 0, span = timed ? Math.max(1, last.t - t0) : 1;
+  const x = (i) => Math.min(W, Math.max(0, timed ? ((samples[i].t - t0) / span) * W : (i / (samples.length - 1)) * W));
+  const y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
   const paths = C.series.map((t) => {
     const line = samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(C.val(s, t.key)).toFixed(1)}`).join(" ");
     return `${t.cls === "s1" ? `<path class="spark-area" d="${line} L${W},${H} L0,${H} Z"/>` : ""}<path class="spark-line ${t.cls}" d="${line}"/>

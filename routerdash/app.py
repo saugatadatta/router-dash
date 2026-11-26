@@ -723,7 +723,7 @@ def create_app(port: int) -> Flask:
         for d in devs:
             if d["router"] == "jio" and (names.get(d["mac"]) or gw.get(d["mac"])):
                 d["name"] = names.get(d["mac"]) or gw[d["mac"]]
-        return jsonify(events=tracker.events(since=since, limit=400), alerts=tracker.open_alerts(), devices=devs,
+        return jsonify(events=tracker.events(since=since, limit=1000), alerts=tracker.open_alerts(), devices=devs,
                        watching={r: tracker.last_obs.get(r, 0) for r in ("tplink", "jio")}, t=time.time())
 
     @app.get("/api/activity/alerts")
