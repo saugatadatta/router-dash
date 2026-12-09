@@ -881,7 +881,8 @@ body.is-paused #router-chips, body.is-paused #live-badge { opacity: .45; filter:
 .chart-legend .mright { margin-left: auto; }
 /* SecureDNS (AdGuard Home) */
 /* protection: one pill per server with its switch; how long "off" lasts on the right */
-.agprotbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+/* above the tiles, so the switch and error labels show over them (below the sticky top bar, z-index 5) */
+.agprotbar { position: relative; z-index: 4; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .agprots { display: flex; gap: 8px; flex-wrap: wrap; }
 .agprot { display: inline-flex; align-items: center; gap: 8px; padding: 5px 6px 5px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); font-size: 12.5px; }
 .agprot .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
