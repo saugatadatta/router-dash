@@ -49,16 +49,27 @@ class RoutersPaused(Exception):
     """Raised instead of contacting a router while collection is stopped."""
 
 
-_pause: dict = {"since": (store.load().get("collect_paused") or {}).get("since")}
+_saved_pause = store.load().get("collect_paused") or {}
+_pause: dict = {"since": _saved_pause.get("since"), "until": _saved_pause.get("until")}   # until: start again by itself
+_pause_lock = threading.Lock()
+PAUSE_MINUTES = (5, 15, 30, 60, 0)          # 0 = until Start is pressed
 
 
 def paused() -> bool:
+    if _pause["since"] and _pause["until"] and time.time() >= _pause["until"]:
+        with _pause_lock:                    # many threads ask; only the first one starts collecting again and logs it
+            if _pause["since"] and _pause["until"] and time.time() >= _pause["until"]:
+                mins = round((_pause["until"] - _pause["since"]) / 60)
+                set_paused(False)
+                _cache.update(t=0.0)
+                activity.info("app", "Collection started", f"automatically, {mins} min after Stop - reading both routers again")
     return bool(_pause["since"])
 
 
-def set_paused(on: bool) -> None:
+def set_paused(on: bool, minutes: int = 0) -> None:
     _pause["since"] = time.time() if on else None
-    store.set_value("collect_paused", {"since": _pause["since"]} if on else None)
+    _pause["until"] = _pause["since"] + minutes * 60 if on and minutes else None
+    store.set_value("collect_paused", {"since": _pause["since"], "until": _pause["until"]} if on else None)
     if on:                                   # log out of both routers now, so their own pages and apps are free
         tplink_mod.forget_session()
         jio_mod.forget_session()
@@ -518,18 +529,27 @@ def create_app(port: int) -> Flask:
     # ---- Stop / Start (the round button in the header), history, health ---------------------------------------
     @app.get("/api/collect")
     def collect_state():
-        return jsonify(paused=paused(), since=_pause["since"], server=runtime.SERVER)
+        return jsonify(paused=paused(), since=_pause["since"], until=_pause["until"], server=runtime.SERVER)
 
     @app.post("/api/collect")
     def collect_set():
-        on = bool((request.get_json() or {}).get("paused"))
+        b = request.get_json() or {}
+        on = bool(b.get("paused"))
+        try:
+            minutes = int(b.get("minutes", 5))
+        except (TypeError, ValueError):
+            minutes = 5
+        if minutes not in PAUSE_MINUTES:
+            minutes = 5
         if on != paused():
-            set_paused(on)
+            set_paused(on, minutes)
             activity.info("app", "Collection stopped" if on else "Collection started",
-                          "logged out of both routers; no router is contacted until Start" if on else "reading both routers again")
+                          (f"logged out of both routers; starts again by itself in {minutes} min unless Start is pressed first"
+                           if minutes else "logged out of both routers; no router is contacted until Start")
+                          if on else "reading both routers again")
             if not on:
                 _cache.update(t=0.0)
-        return jsonify(paused=paused(), since=_pause["since"], server=runtime.SERVER)
+        return jsonify(paused=paused(), since=_pause["since"], until=_pause["until"], server=runtime.SERVER)
 
     @app.get("/api/metrics")
     def metrics_history():

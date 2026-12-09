@@ -424,7 +424,7 @@ class TpLink:
         en = self.safe("admin/traffic?form=traffic_enable")
         data = self.safe("admin/traffic?form=traffic_data", "get_app_traffic", appid="all", period_index="all", period_type=period)
         top = self.safe("admin/traffic?form=top_list", "get_app_list", mac="all", period_index="all", period_type=period)
-        if en is None:
+        if en is None or data is None:          # a failed read (busy router, e.g. at start-up) is not "no app statistics"
             raise TplinkError("Could not read traffic statistics from the TP-Link Router - try again")
         if not isinstance(data, dict) or "traffic_list" not in data:
             return {"enabled": bool(en.get("enable")), "available": False, "period": period}

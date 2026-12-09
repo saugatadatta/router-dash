@@ -12,8 +12,9 @@ The same dashboard as the Windows app, running around the clock in a container:
   backups are kept next to it in `/data/backups`.
 - **Its own vault**: router passwords are encrypted with AES-256-GCM. The master key is created on first start in
   `/vault/master.key`, a separate volume, so the database alone reveals no password.
-- **Stop / Start**: the round button at the top right logs RouterDash out of both routers and leaves them alone until
-  you press it again (use it while you work in a router's own page or app). The state survives restarts.
+- **Stop / Start**: the round button at the top right logs RouterDash out of both routers and leaves them alone (use it
+  while you work in a router's own page or app). It starts again by itself after 5 minutes - or 15, 30, 60, or only when
+  you press it, as chosen in the Stop dialog. The state and the restart time survive restarts.
 - No login page - publish it through Cloudflare Access (or keep it on the LAN).
 
 ## Set up (Portainer)

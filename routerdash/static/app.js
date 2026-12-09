@@ -202,7 +202,10 @@ function showTab(id) {
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
   const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), storage: () => loadStorage(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
-    traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
+    traffic: () => { pollLive();
+      // Today's data often comes with the summary, so loadTraffic() is skipped - still learn whether Apps is offered
+      if (state.traffic.appsAvail === null) loadTrafficApps();
+      return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
 }
@@ -235,25 +238,47 @@ async function loadCollect() {
   try { state.collect = await api("/api/collect"); } catch (_) { return; }
   renderPause();
 }
+const hm = (t) => new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function renderPause() {
   const c = state.collect || {}, btn = $("#pause-btn"), bar = $("#pause-bar"); if (!btn || !bar) return;
+  // a timed Stop ends on the server by itself; ask again just after, so the page starts reading without a reload
+  clearTimeout(state.pauseTimer);
+  if (c.paused && c.until) state.pauseTimer = setTimeout(async () => {
+    await loadCollect(); if (!state.collect?.paused) { toast("Started again - reading both routers"); loadSummary(true); loadMetrics(true); }
+  }, Math.max(1000, c.until * 1000 - Date.now() + 1500));
   // a power button: green = collecting (power on), red = stopped; the tooltip says what a press does
   btn.className = `pausebtn ${c.paused ? "off" : "on"}`;
-  btn.dataset.tip = c.paused ? "Stopped - press to start collecting" : "Collecting - press to stop (frees both routers)";
+  btn.dataset.tip = c.paused ? (c.until ? `Stopped until ${clock(c.until)} - press to start now` : "Stopped - press to start collecting")
+    : "Collecting - press to stop (frees both routers)";
   btn.setAttribute("aria-label", c.paused ? "Start collecting" : "Stop collecting");
   btn.innerHTML = POWER_SVG;
   bar.hidden = !c.paused;
-  bar.innerHTML = c.paused ? `${ico("pause")}<span><strong>Collection stopped</strong>${c.since ? ` since ${esc(new Date(c.since * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}` : ""} ·
-    RouterDash has logged out of both routers and doesn't contact them, so their own pages and apps are free. Press the power button (top right) to start again.</span>` : "";
+  bar.innerHTML = c.paused ? `${ico("pause")}<span><strong>Collection stopped</strong>${c.since ? ` since ${esc(hm(c.since))}` : ""} ·
+    RouterDash has logged out of both routers and doesn't contact them, so their own pages and apps are free.
+    ${c.until ? `It starts again by itself at <strong>${esc(clock(c.until))}</strong>, or press the power button (top right) to start now.`
+      : "Press the power button (top right) to start again."}</span>` : "";
   document.body.classList.toggle("is-paused", !!c.paused);
 }
+const STOP_FOR = [[5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"], [0, "Until I start it"]];
 $("#pause-btn").addEventListener("click", async () => {
-  const stop = !state.collect?.paused;
-  if (stop && !(await confirmBox("Stop collecting", "RouterDash logs out of both routers and stops reading them (no history, no tracking, no watchdog) until you press Start. Use it while you work in a router's own page or app.", "Stop", true))) return;
+  if (!state.collect?.paused) {
+    let last = 5;
+    try { const v = localStorage.getItem("rd-stop-for"); if (v !== null && STOP_FOR.some(([m]) => m === Number(v))) last = Number(v); } catch (_) { /* no storage: 5 min */ }
+    formDialog({ title: "Stop collecting", ok: "Stop", danger: true,
+      body: `<p class="muted">RouterDash logs out of both routers and stops reading them (no history, no tracking, no watchdog). Use it while you work in a router's own page or app.</p>
+        <label>Start again after <select name="minutes">${STOP_FOR.map(([v, l]) => `<option value="${v}"${v === last ? " selected" : ""}>${l}</option>`).join("")}</select></label>`,
+      onSubmit: async (d) => {
+        const m = Number(d.minutes);
+        try { localStorage.setItem("rd-stop-for", String(m)); } catch (_) { /* private window: just don't remember */ }
+        state.collect = await api("/api/collect", { paused: true, minutes: m }); renderPause();
+        return m ? `Stopped for ${STOP_FOR.find(([v]) => v === m)[1]} - both routers are free` : "Stopped - both routers are free";
+      } });
+    return;
+  }
   try {
-    state.collect = await api("/api/collect", { paused: stop }); renderPause();
-    toast(stop ? "Stopped - both routers are free" : "Started - reading both routers");
-    if (!stop) { loadSummary(true); loadMetrics(true); }
+    state.collect = await api("/api/collect", { paused: false }); renderPause();
+    toast("Started - reading both routers"); loadSummary(true); loadMetrics(true);
   } catch (e) { toast(e.message, true); }
 });
 function scheduleSummaryRetry(failed) {
