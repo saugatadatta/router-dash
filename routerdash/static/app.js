@@ -48,6 +48,8 @@ const P = {
   pin: "M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5", building: "M4 21V3h11v18M15 9h5v12M2 21h20M8 7h3M8 11h3M8 15h3",
   target: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4",
   zap: "M13 2L4 14h7l-1 8 9-12h-7z", hash: "M4 9h16M4 15h16M10 3L8 21M16 3l-2 18", layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5", reply: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 6 6v5",
+  eject: "M12 5l7 8H5zM5 18h14", folder: "M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.2h8.5A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z",
+  eyeOff: "M3 3l18 18M10.6 5.1A10.6 10.6 0 0 1 12 5c7 0 11 7 11 7a18 18 0 0 1-3.2 4M6.6 6.6C3.4 8.6 1 12 1 12s4 7 11 7a10.8 10.8 0 0 0 5.4-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2", eraser: "M20 20H9M4 15l9-9 6 6-7.5 7.5H8z M9.5 9.5l5 5",
   toggleOn: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM16 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   toggleOff: "M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6zM8 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
 };
@@ -68,6 +70,7 @@ const TABS = [
   { id: "routing-jio", label: "Gateway Network", icon: "route", sub: "Jio Gateway: routing, port forwarding and fixed addresses (192.168.29.0/24 · main gateway)", group: "Manage" },
   { id: "wireguard", label: "WireGuard Server", icon: "key", sub: "Remote-access devices and live sessions on the TP-Link Router", group: "Manage" },
   { id: "vpn", label: "VPN Merge", icon: "link", sub: "Multi-VPN clients on the TP-Link Router: profiles and which devices use them", group: "Manage" },
+  { id: "storage", label: "Storage", icon: "disk", sub: "The TP-Link Router's USB disk: sharing, media server, Time Machine, health scans and logs", group: "Manage" },
   { id: "diag", label: "Diagnostics", icon: "pulse", sub: "Ping, traceroute and route tables, run on the routers themselves - nothing is changed", group: "System" },
   { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity and the TP-Link system log", group: "System" },
   { id: "settings", label: "Settings", icon: "gear", sub: "Router addresses, logins and passwords", group: "System" },
@@ -109,8 +112,9 @@ function confirmBox(title, text, okLabel = "Continue", danger = false) {
   return new Promise((res) => d.addEventListener("close", () => res(d.returnValue === "ok"), { once: true }));
 }
 /* Form popup: stays open while saving, shows the router's error inline, closes on success. */
-function formDialog({ title, body, ok = "Save", danger = false, onSubmit }) {
+function formDialog({ title, body, ok = "Save", danger = false, onSubmit, small = false }) {
   const d = $("#formdlg"), f = $("#formdlg-form"), okBtn = $("#formdlg-ok"), err = $("#formdlg-err");
+  d.classList.toggle("small", small);                  // one short field: a popup sized to it
   $("#formdlg-title").textContent = title; $("#formdlg-body").innerHTML = body; err.hidden = true;
   okBtn.textContent = ok; okBtn.className = "btn " + (danger ? "danger solid" : "primary");
   okBtn.disabled = false; f.oninput = null; f.onchange = null;   // reset what a previous dialog may have set
@@ -197,7 +201,7 @@ function showTab(id) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
+  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), storage: () => loadStorage(), tplink: () => { loadBlocked(); loadTpWifi(); }, routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
     traffic: () => { pollLive(); return state.traffic.data || loadTraffic(state.traffic.period); } };
   (loaders[id] || (() => {}))();
   window.scrollTo({ top: 0 });
@@ -218,7 +222,8 @@ function renderChips(p) {
   $("#router-chips").innerHTML = ["jio", "tplink"].map((r) => {
     const x = p?.[r] || {}; const st = x.state || "idle";
     const t = st === "reading" ? `${x.elapsed ?? 0}s` : st === "done" ? `${x.took}s` : st === "error" ? "error" : "";
-    return `<span class="rchip ${st}"><span class="dot"></span>${r === "tplink" ? "TP-Link Router" : "Jio Gateway"}${t ? ` · ${t}` : ""}</span>`;
+    const full = r === "tplink" ? "TP-Link Router" : "Jio Gateway", short = r === "tplink" ? "TP-Link" : "Jio";   // short names on phones
+    return `<span class="rchip ${st}" title="${full}${t ? ` · ${t}` : ""}"><span class="dot"></span><span class="rc-long">${full}</span><span class="rc-short">${short}</span>${t ? `<span class="rc-t"> · ${t}</span>` : ""}</span>`;
   }).join("");
 }
 /* A failed read (e.g. this PC's network dropped for a moment) is retried by itself every 30 s while the page is open,
@@ -2293,6 +2298,271 @@ const serviceForm = () => `<label>Name <input name="name" required maxlength="32
   <p class="hint">A service names a protocol and port range so firewall rules can use it.</p>`;
 
 // ---- Logs ------------------------------------------------------------------------------------------
+// ---- Storage (the TP-Link Router's USB disk: sharing, media server, Time Machine, health scans, logs) -----------------
+const SHARE_LABEL = { samba: "Samba (SMB)", ftp: "FTP", ftpex: "FTP via Internet", sftp: "SFTP", sftpex: "SFTP via Internet" };
+const SHARE_NOTE = { samba: "Windows, macOS and phones on the home network", ftp: "FTP on the home network",
+  ftpex: "Plain FTP from the internet - passwords travel unencrypted", sftp: "Encrypted FTP on the home network", sftpex: "Encrypted FTP from the internet" };
+const ST_HIDDEN = /^(\$|System Volume Information$|LOST\.DIR$|lost\+found$|\.)/i;   // system folders nobody shares
+const SCAN_FREQ = [["disable", "Off"], ["weekly", "Weekly"], ["monthly", "Monthly"]];
+const stDate = (t) => t ? new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+const gb = (b) => b == null ? "—" : `${(b / 1024 ** 3).toFixed(b >= 100 * 1024 ** 3 ? 0 : 1)} GB`;
+const swBtn = (on, act, attrs = "", title = "") => `<button class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" data-act="${act}" data-on="${on}" ${attrs}${title ? ` title="${esc(title)}"` : ""}><i></i></button>`;
+
+async function loadStorage(quiet = false) {
+  if (!state.storage && !quiet) $("#tab-storage").innerHTML = `<div class="empty">Reading the USB disk from the TP-Link Router…</div>`;
+  try {
+    const [st, act] = await Promise.all([api("/api/storage"), api("/api/logs?source=activity&limit=1000").catch(() => ({ entries: [] }))]);
+    state.storage = st; state.storageActs = (act.entries || []).filter((e) => /^Storage:/.test(e.action || ""));
+    renderStorage();
+  } catch (e) { if (!quiet) $("#tab-storage").innerHTML = errCard(e.message); }
+  storageWatch();
+}
+/* While a health scan runs, re-read every 4 s (only on this page) so its steps appear as the router logs them. */
+function storageWatch() {
+  clearTimeout(state.storageTimer);
+  const st = state.storage, last = st?.scan?.timeline?.at(-1)?.text || "";
+  /* right after Scan / Format the router can still say "none" for a moment: keep following for up to 10 min until it reports the end */
+  const f = state.storageFollow, age = f ? Date.now() - f.t : 0;
+  const done = f && (f.kind === "scan" ? /finished|failed|error/i.test(last) : age > 8000 && !st?.format?.running && /success|fail/i.test(st?.format?.state || ""));
+  const following = f && age < 600000 && !done;
+  if (state.storageFollow && !following) state.storageFollow = 0;
+  if (state.tab === "storage" && (st?.scan?.running || st?.format?.running || following)) state.storageTimer = setTimeout(() => loadStorage(true), 4000);
+}
+function storageSet(r) { state.storage = r.storage; renderStorage(); storageWatch(); }
+
+function renderStorage() {
+  const s = state.storage; if (!s) return;
+  const el = $("#tab-storage");
+  const parts = s.disks.flatMap((d) => d.partitions.map((p) => ({ ...p, disk: d })));
+  const cap = parts.reduce((a, p) => a + (p.capacity || 0), 0), free = parts.reduce((a, p) => a + (p.free || 0), 0), used = cap - free;
+  const last = [...s.scan.history].sort((a, b) => b.t - a.t)[0];
+  const svcOn = s.services.filter((x) => x.enabled);
+  const exposed = s.services.filter((x) => x.enabled && /ex$/.test(x.protocol));
+  const freqLabel = (SCAN_FREQ.find(([v]) => v === s.scan.frequency) || [0, s.scan.frequency || "—"])[1];
+
+  if (!s.disks.length) {
+    el.innerHTML = `<div class="stempty">${ico("disk")}<div><h3>No USB disk</h3><p class="muted">Plug a USB drive into the TP-Link Router and press Reload. Sharing, the media server and Time Machine all need one.</p>
+      <button class="btn small" data-act="st-reload">${ico("refresh")}Reload</button></div></div>${storageLogs(s)}`;
+    return;
+  }
+
+  /* hero: one number that matters - free space - with the disk's own bar; health and sharing sit beside it as plain lines */
+  const hero = `<div class="sthero card">
+    <div class="sthero-main">
+      <span class="label">${esc(s.disks.map((d) => d.name).join(" · "))}</span>
+      <div class="sthero-num">${esc(gb(free).replace(" GB", ""))}<span class="unit">GB free</span></div>
+      <div class="meter ${cap && used / cap > .9 ? "bad" : cap && used / cap > .75 ? "warn" : ""}"><i data-w="${cap ? (used / cap) * 100 : 0}"></i></div>
+      <span class="muted small">${esc(gb(used))} used of ${esc(gb(cap))} · ${parts.length} partition${parts.length === 1 ? "" : "s"}</span>
+    </div>
+    <dl class="sthero-facts">
+      <dt>Disks</dt><dd>${s.disks.length} · ${parts.length} partition${parts.length === 1 ? "" : "s"}</dd>
+      <dt>Used</dt><dd>${cap ? `${Math.round((used / cap) * 100)}%` : "—"} <span class="muted small">· ${esc(gb(used))} of ${esc(gb(cap))}</span></dd>
+      <dt>Health</dt><dd>${s.scan.running ? `<span class="stdot run"></span>Scanning now…` : last ? `<span class="stdot ${last.healthy ? "ok" : "bad"}"></span>${last.healthy ? "Healthy" : "Problems found"} <span class="muted small">· checked ${esc(stDate(last.t))}</span>` : `<span class="stdot"></span>Not scanned yet`}</dd>
+      ${s.format.running ? `<dt>Format</dt><dd><span class="stdot run"></span>Formatting now…</dd>` : ""}
+      <dt>Automatic scan</dt><dd>${esc(freqLabel)}</dd>
+      <dt>Sharing</dt><dd>${svcOn.length ? esc(svcOn.map((x) => SHARE_LABEL[x.protocol] || x.protocol).join(" · ")) : "off"}${s.media_sharing ? " · DLNA" : ""}${s.time_machine.enabled ? " · Time Machine" : ""}</dd>
+      <dt>Network name</dt><dd class="mono">\\\\${esc(s.server)}</dd>
+      <dt>Logins</dt><dd>${s.secure_sharing ? "required" : `<span class="sttxt warn">not required</span>`} <span class="muted small">· ${s.accounts.length} account${s.accounts.length === 1 ? "" : "s"}</span></dd>
+      <dt>Shared folders</dt><dd>${s.folders.length ? esc(s.folders.join(" · ")) : "whole disk"}</dd>
+      <dt>Backups</dt><dd>${s.time_machine.enabled ? `Time Machine on <span class="muted small">· ${esc(s.time_machine.label)}</span>` : "Time Machine off"}</dd>
+      <dt>From the internet</dt><dd>${exposed.length ? `<span class="sttxt warn">${ico("alert")}${esc(exposed.map((x) => SHARE_LABEL[x.protocol]).join(", "))} open</span>` : `<span class="stdot ok"></span>closed`}</dd>
+    </dl>
+    <div class="sthero-act">
+      <button class="btn small" data-act="st-reload">${ico("refresh")}Reload</button>
+    </div>
+  </div>`;
+
+  /* row 2: three short cards of the same height - the disk, who can open it, media and backups */
+  const partLine = (p) => {
+    const pct = p.capacity ? (p.used / p.capacity) * 100 : 0;
+    return `<li class="stpart${p.enabled ? "" : " off"}"><strong title="${p.enabled ? "shared" : "not shared"}">${esc(p.volume)}</strong>
+      <div class="meter ${pct > 90 ? "bad" : pct > 75 ? "warn" : ""}"><i data-w="${pct}"></i></div>
+      <span class="stpart-n"><b>${esc(gb(p.free))}</b> free of ${esc(gb(p.capacity))}</span></li>`;
+  };
+  const disks = card("disk", s.disks.length > 1 ? `Disks (${s.disks.length})` : "Disk", `<div class="stdisks">${s.disks.map((d) => `<div class="stdisk">
+      <div class="stdisk-h"><span class="stdisk-name">${esc(d.name)}</span>
+        <button class="btn small icon" data-act="st-scan" data-serial="${esc(d.serial)}" data-label="${esc(d.name)}" data-tip="${s.scan.running ? "Scanning…" : "Scan for errors"}" aria-label="Scan ${esc(d.name)} for errors"${s.scan.running ? " disabled" : ""}>${ico("heart")}</button>
+        <button class="btn small icon danger" data-act="st-format" data-serial="${esc(d.serial)}" data-label="${esc(d.name)}" data-tip="${s.format.running ? "Formatting…" : "Format a partition"}" aria-label="Format a partition on ${esc(d.name)}"${s.format.running || !d.partitions.length ? " disabled" : ""}>${ico("eraser")}</button>
+        <button class="btn small icon danger" data-act="st-remove" data-serial="${esc(d.serial)}" data-label="${esc(d.name)}" data-tip="Eject - safely remove" aria-label="Eject ${esc(d.name)}">${ico("eject")}</button></div>
+      <ul class="stpartlist">${d.partitions.map(partLine).join("") || `<li class="muted small">No partitions found</li>`}</ul></div>`).join("")}</div>
+    <p class="hint stfoot">Eject a disk before you unplug it - its shares stop until it is plugged in again.</p>`);
+
+  /* folders: each shared path with the partition it lives on; logins: who can open them, password on request */
+  const partOf = (path) => parts.find((p) => p.volume.includes(`(${String(path).split("/")[0]})`));
+  const sharedParts = new Set(s.folders.map((f) => partOf(f)?.volume).filter(Boolean));
+  const folderRows = s.folders.map((f) => {
+    const p = partOf(f), whole = !String(f).includes("/");
+    return `<li class="stitem"><span class="stglyph">${ico("folder")}</span>
+      <div class="stitem-t"><strong>${esc(whole ? f : f.split("/").slice(1).join("/"))}</strong>
+        <span class="muted small">${whole ? "whole partition" : `on ${esc(f.split("/")[0])}`}${p ? ` · ${esc(p.volume)} · ${esc(gb(p.free))} free of ${esc(gb(p.capacity))}` : ""}</span></div></li>`;
+  }).join("");
+  const loginRows = s.accounts.map((a) => `<li class="stitem">
+      <span class="stinit ${a.role === "admin" ? "adm" : ""}" aria-hidden="true">${esc((a.username[0] || "?").toUpperCase())}</span>
+      <div class="stitem-t"><strong>${esc(a.username)}</strong>
+        <span class="muted small">${a.role === "admin" ? "Admin" : "Visitor"} · ${esc(a.permission)}</span>
+        <span class="stpw" data-user="${esc(a.username)}"><span class="mono">••••••••</span></span></div>
+      <div class="stitem-a">
+        <button class="btn small icon" data-act="st-pw" data-user="${esc(a.username)}" data-tip="Show password" aria-label="Show the password of ${esc(a.username)}">${ico("eye")}</button>
+        <button class="btn small icon" data-act="st-login" data-user="${esc(a.username)}" data-tip="Change name or password" aria-label="Edit ${esc(a.username)}">${ico("edit")}</button></div></li>`).join("");
+  const access = card("users", "Folders and Logins", `
+    <div><div class="sth4"><h4>Shared folders <span class="stcount">${s.folders.length ? `${sharedParts.size} of ${parts.length} partition${parts.length === 1 ? "" : "s"}` : "whole disk"}</span></h4>
+      <button class="btn small icon" data-act="st-folders" data-tip="Choose shared folders" aria-label="Choose shared folders">${ico("edit")}</button></div>
+      ${folderRows ? `<ul class="stitems">${folderRows}</ul>` : `<p class="muted small">Every partition is shared whole.</p>`}</div>
+    <div><div class="sth4"><h4>Share logins <span class="stcount">${s.accounts.length}</span></h4></div>
+      ${loginRows ? `<ul class="stitems">${loginRows}</ul>` : `<p class="muted small">No logins on the router.</p>`}</div>
+    <p class="stfoot stsecure ${s.secure_sharing ? "on" : "off"}">${ico(s.secure_sharing ? "lock" : "alert")}<span>${s.secure_sharing
+      ? "Secure sharing is on - only these logins can open the shares."
+      : "Secure sharing is off - anyone on the home network can open the shares."}</span></p>`);
+
+  const tm = s.time_machine;
+  const tmOpts = tm.partitions.map((p) => `<option value="${esc(p.uuid)}" data-label="${esc(p.label)}"${p.uuid === tm.uuid ? " selected" : ""}>${esc(p.label)} · ${esc(gb(p.free))} free</option>`).join("");
+  const media = card("play", "Media and Backups", `
+    <ul class="stlines">
+      <li class="stline${s.media_sharing ? "" : " off"}"><div class="stline-t"><strong>Media sharing (DLNA)</strong><span class="muted small">TVs and players see the disk's photos, music and videos</span></div>
+        ${swBtn(s.media_sharing, "st-media", "", `Turn media sharing ${s.media_sharing ? "off" : "on"}`)}</li>
+      <li class="stline${tm.enabled ? "" : " off"}"><div class="stline-t"><strong>Time Machine</strong><span class="muted small">${tm.enabled ? `Macs back up to ${esc(tm.label || "the disk")}${tm.limit ? `, up to ${esc(gb(tm.limit))}` : ", no size limit"}` : "Macs can back up to the disk"}</span></div>
+        ${swBtn(tm.enabled, "st-tm", tm.enabled || tm.partitions.length ? "" : "disabled", `Turn Time Machine ${tm.enabled ? "off" : "on"}`)}
+        ${tm.enabled ? "" : `<div class="sttm">${tm.partitions.length ? `<select id="st-tm-part" aria-label="Time Machine partition">${tmOpts}</select>
+          <label class="stlimit">Limit <input id="st-tm-limit" type="number" min="0" step="1" value="0" aria-label="Size limit in GB"> GB</label>` : `<span class="muted small">No partition available</span>`}</div>`}</li>
+    </ul>
+    ${tm.enabled ? "" : `<p class="hint stfoot">Limit 0 lets Time Machine use all the free space.</p>`}`);
+
+  /* row 3: the sharing switches next to disk health */
+  const svcRows = s.services.map((x) => `<li class="stline${x.enabled ? "" : " off"}">
+      <div class="stline-t"><strong>${esc(SHARE_LABEL[x.protocol] || x.protocol)}</strong><span class="muted small">${esc(SHARE_NOTE[x.protocol] || "")}</span></div>
+      <div class="stline-v">${x.link ? `<span class="mono small">${esc(x.link)}</span><button class="btn small icon" data-act="st-copy" data-v="${esc(x.link)}" title="Copy address" aria-label="Copy address">${ico("copy")}</button>` : ""}
+        ${x.port_editable ? `<button class="btn small" data-act="st-port" data-port="${esc(x.port)}" title="Change the internet FTP port">${ico("edit")}Port ${esc(x.port)}</button>` : ""}
+        ${/ex$/.test(x.protocol) && x.enabled ? `<span class="sttxt warn">${ico("alert")}open to the internet</span>` : ""}</div>
+      ${swBtn(x.enabled, "st-svc", `data-proto="${esc(x.protocol)}" data-label="${esc(SHARE_LABEL[x.protocol] || x.protocol)}"`, `Turn ${SHARE_LABEL[x.protocol] || x.protocol} ${x.enabled ? "off" : "on"}`)}</li>`).join("");
+  const sharing = card("server", "Sharing", `
+    <ul class="stlines st3">
+      ${svcRows}
+      <li class="stline${s.secure_sharing ? "" : " off"}"><div class="stline-t"><strong>Secure sharing</strong><span class="muted small">${s.secure_sharing ? "Only the share logins can open the disk" : "Anyone on the home network can open the disk"}</span></div>
+        <div class="stline-v">${s.secure_sharing ? "" : `<span class="sttxt warn">${ico("alert")}no password</span>`}</div>${swBtn(s.secure_sharing, "st-secure", "", `Turn secure sharing ${s.secure_sharing ? "off" : "on"}`)}</li>
+    </ul>`,
+    `<div class="row nowrap"><span class="mono small">\\\\${esc(s.server)}</span><button class="btn small" data-act="st-name" data-v="${esc(s.server)}" title="Rename the disk on the network">${ico("edit")}Rename</button></div>`);
+
+  const hist = [...s.scan.history].sort((a, b) => b.t - a.t);
+  const health = card("heart", "Disk Health", `
+    ${s.scan.timeline.length ? `<div><h4>${s.scan.running ? "Running now" : "Last scan"}</h4><ol class="sttimeline">${s.scan.timeline.map((x) => `<li><span class="mono small muted">${esc(new Date(x.t * 1000).toLocaleTimeString())}</span>${esc(x.text)}</li>`).join("")}</ol></div>` : ""}
+    <div><h4>History</h4>
+    ${hist.length ? `<ul class="sthist">${hist.map((h) => `<li><span class="stdot ${h.healthy ? "ok" : "bad"}"></span><span>${esc(stDate(h.t))}</span><span class="muted small">${h.healthy ? "healthy" : "problems found"}${s.disks.length > 1 || hist.some((x) => x.disk !== hist[0].disk) ? ` · ${esc(h.disk)}` : ""}</span>
+        <button class="btn small" data-act="st-scanlog" data-t="${h.t}">${ico("logs")}Details</button></li><li class="stscanlog" id="st-scanlog-${h.t}" hidden></li>`).join("")}</ul>` : `<p class="muted small">No scans yet.</p>`}</div>
+    ${hist.length ? `<div class="stfoot"><button class="btn small danger" data-act="st-clear">${ico("trash")}Clear history</button></div>` : ""}`,
+    `<div class="row nowrap"><span class="muted small">Auto scan</span><div class="seg small" role="group" aria-label="Automatic scan">${SCAN_FREQ.map(([v, l]) => `<button data-act="st-freq" data-v="${v}" aria-pressed="${s.scan.frequency === v}">${l}</button>`).join("")}</div></div>`);
+
+  el.innerHTML = `${hero}
+    ${exposed.length ? `<p class="hint mt stwarn">${ico("alert")} ${esc(exposed.map((x) => SHARE_LABEL[x.protocol]).join(" and "))} ${exposed.length === 1 ? "is" : "are"} reachable from the internet.</p>` : ""}
+    <div class="g3 mt stgrid">${disks}${access}${media}</div>
+    <div class="g2 mt stgrid">${sharing}${health}</div>
+    ${storageLogs(s)}`;
+  applyMeters(el);
+}
+function storageLogs(s) {
+  const acts = state.storageActs || [];
+  const tone = (l) => ({ ok: "ok", error: "bad", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
+  return `<div class="g2 mt stgrid">
+    ${card("logs", "TP-Link Storage Log", table(["Time", "Level", "Message"], s.log.slice(0, 200).map((x) => `<tr>${td(x.time, "nowrap")}${tdh(chip(tone(x.level), x.level))}${td(x.message.replace(/^\[\d+\]\s*/, ""))}</tr>`),
+      "No USB entries in the router's system log"), `<span class="muted small">${s.log.length} entries</span>`, "stlog")}
+    ${card("activity", "Changes Made in RouterDash", table(["Time", "Result", "Action", "Detail"], acts.slice(0, 200).map((e) => `<tr>${td(new Date(e.time * 1000).toLocaleString(), "nowrap")}${tdh(chip(tone(e.level), e.level))}${td(e.action.replace(/^Storage:\s*/, ""))}${td(e.detail)}</tr>`),
+      "Nothing changed from here yet"), `<span class="muted small">${acts.length} entries</span>`, "stlog")}
+  </div>`;
+}
+
+/* a revealed password goes back to dots after 30 s or on the second press */
+function stHidePw(box, btn) {
+  clearTimeout(box._t); box.classList.remove("shown"); box.innerHTML = `<span class="mono">••••••••</span>`;
+  if (btn && btn.isConnected) { btn.dataset.tip = "Show password"; btn.innerHTML = ico("eye"); }
+}
+async function storageAction(b) {
+  const a = b.dataset.act, s = state.storage, run = (fn) => busy(b, fn);
+  const parts = (s?.disks || []).flatMap((d) => d.partitions);
+  switch (a) {
+    case "st-reload": run(() => loadStorage()); break;
+    case "st-copy": try { await navigator.clipboard.writeText(b.dataset.v); toast(b.closest(".stpw") ? "Password copied" : "Address copied"); } catch (_) { toast("Copy failed - select it instead", true); } break;
+    case "st-svc": { const on = b.dataset.on === "true", p = b.dataset.proto;
+      const risky = !on && /ex$/.test(p);
+      if (risky && !(await confirmBox(`Turn on ${b.dataset.label}`, "This opens the disk to the internet. FTP sends logins and files unencrypted - use WireGuard to reach the disk from outside instead, if you can.", "Turn on", true))) break;
+      if (on && !(await confirmBox(`Turn off ${b.dataset.label}`, "Devices using this address lose access to the disk until it is turned on again.", "Turn off", true))) break;
+      run(async () => { storageSet(await api("/api/storage/services", { enabled: { [p]: !on } })); toast(`${b.dataset.label} ${on ? "off" : "on"}`); }); break; }
+    case "st-secure": { const on = b.dataset.on === "true";
+      if (on && !(await confirmBox("Turn off secure sharing", "Anyone on the home network will be able to open the disk without a password.", "Turn off", true))) break;
+      run(async () => { storageSet(await api("/api/storage/secure", { on: !on })); toast(`Secure sharing ${on ? "off" : "on"}`); }); break; }
+    case "st-media": { const on = b.dataset.on === "true";
+      run(async () => { storageSet(await api("/api/storage/media", { on: !on })); toast(`Media sharing ${on ? "off" : "on"}`); }); break; }
+    case "st-tm": { const on = b.dataset.on === "true";
+      if (on) { if (await confirmBox("Turn off Time Machine", "Macs stop backing up to the disk. Backups already there are kept.", "Turn off", true))
+        run(async () => { storageSet(await api("/api/storage/timemachine", { on: false })); toast("Time Machine off"); }); break; }
+      const sel = $("#st-tm-part"), lim = Number($("#st-tm-limit")?.value || 0);
+      if (!sel) break;
+      run(async () => { storageSet(await api("/api/storage/timemachine", { on: true, uuid: sel.value, label: sel.selectedOptions[0]?.dataset.label || "", limit_gb: lim })); toast("Time Machine on"); }); break; }
+    case "st-name":
+      formDialog({ title: "Network Name", ok: "Rename", small: true, body: `<label>Name <input name="server" required maxlength="15" pattern="[A-Za-z0-9\\-]+" value="${esc(b.dataset.v)}"></label>
+        <p class="hint">Letters, digits and -. Devices open the disk as \\\\name.</p>`,
+        onSubmit: async (d) => { storageSet(await api("/api/storage/services", { server: d.server.trim() })); return "Network name saved"; } }); break;
+    case "st-port":
+      formDialog({ title: "Internet FTP Port", ok: "Save", small: true, body: `<label>Port <input name="port" class="stport" type="number" required min="21" max="65535" value="${esc(b.dataset.port)}"></label>
+        <p class="hint">21, or 1024-65535.</p>`,
+        onSubmit: async (d) => { storageSet(await api("/api/storage/services", { ftpex_port: Number(d.port) })); return "Port saved"; } }); break;
+    case "st-scan": if (await confirmBox("Scan the disk", `Check ${b.dataset.label} for errors? The disk stays shared while it runs; it takes a few seconds to several minutes.`, "Scan now"))
+      run(async () => { state.storageFollow = { t: Date.now(), kind: "scan" }; storageSet(await api("/api/storage/scan", { serial: b.dataset.serial, label: b.dataset.label })); toast("Scan started"); }); break;
+    case "st-freq": run(async () => { storageSet(await api("/api/storage/scan", { frequency: b.dataset.v })); toast(`Automatic scan: ${(SCAN_FREQ.find(([v]) => v === b.dataset.v) || [])[1]}`); }); break;
+    case "st-clear": if (await confirmBox("Clear scan history", "Remove the list of past scans and their logs from the router?", "Clear", true))
+      run(async () => { storageSet(await api("/api/storage/scan", { clear: true })); toast("Scan history cleared"); }); break;
+    case "st-scanlog": { const box = $(`#st-scanlog-${b.dataset.t}`); if (!box) break;
+      if (!box.hidden) { box.hidden = true; break; }
+      run(async () => { const r = await api(`/api/storage/scan/${b.dataset.t}`);
+        box.innerHTML = r.entries.length ? `<ol class="sttimeline">${r.entries.map((x) => `<li><span class="mono small muted">${x.t ? esc(new Date(x.t * 1000).toLocaleTimeString()) : ""}</span>${esc(x.text)}</li>`).join("")}</ol>` : `<p class="muted small">The router kept no details for this scan.</p>`;
+        box.hidden = false; }); break; }
+    case "st-format": {
+      const d = s.disks.find((x) => x.serial === b.dataset.serial); if (!d) break;
+      const types = s.format.types.length ? s.format.types : ["exFAT"];
+      formDialog({ title: "Format Partition", ok: "Format", danger: true,
+        body: `<p class="stdanger">${ico("alert")}<span><strong>Everything on the partition is erased.</strong> Shares, media and Time Machine backups on it are lost. This cannot be undone.</span></p>
+          <label>Partition <select name="uuid" id="st-fmt-part">${d.partitions.map((p) => `<option value="${esc(p.uuid)}" data-name="${esc(p.volume)}">${esc(p.volume)} · ${esc(gb(p.used))} used</option>`).join("")}</select></label>
+          <label>File system <select name="type">${types.map((x) => `<option${x === "exFAT" ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+          <p class="hint">exFAT works with Windows, macOS, TVs and phones. NTFS suits Windows; HFS+ suits Macs.</p>
+          <label><span>Type <strong class="mono stfmtname" id="st-fmt-name"></strong> to confirm</span><input name="confirm" id="st-fmt-confirm" autocomplete="off" spellcheck="false" required></label>`,
+        onSubmit: async (f) => { state.storageFollow = { t: Date.now(), kind: "format" }; storageSet(await api("/api/storage/format", { serial: d.serial, uuid: f.uuid, type: f.type, confirm: f.confirm, label: d.name }));
+          return "Formatting started"; } });
+      /* Format stays disabled until the exact partition name is typed (the server checks it again) */
+      const sel = $("#st-fmt-part"), inp = $("#st-fmt-confirm"), ok = $("#formdlg-ok");
+      const sync = () => { const name = sel.selectedOptions[0]?.dataset.name || ""; $("#st-fmt-name").textContent = name; ok.disabled = inp.value !== name; };
+      $("#formdlg-form").oninput = sync; $("#formdlg-form").onchange = sync; sync(); inp.focus();
+      break; }
+    case "st-folders": run(async () => {
+      /* every partition's top level plus anything already shared deeper down, as one tick list */
+      const trees = await Promise.all(parts.filter((p) => p.uuid).map((p) => api(`/api/storage/tree?uuid=${encodeURIComponent(p.uuid)}`).catch(() => null)));
+      const chosen = new Set(s.folders), shown = new Set();
+      const box = (path, label, sub) => { shown.add(path); return `<label class="stcheck${sub ? " sub" : ""}"><input type="checkbox" name="f" value="${esc(path)}"${chosen.has(path) ? " checked" : ""}><span>${esc(label)}</span></label>`; };
+      const html = trees.filter(Boolean).map((t) => `<div class="sttree">${box(t.path, `${t.name || t.path} (whole partition)`, false)}<div class="stsubs">${t.folders.filter((f) => !ST_HIDDEN.test(f.name)).map((f) => box(f.path, f.name, true)).join("")}</div></div>`).join("");
+      const extra = s.folders.filter((f) => !shown.has(f)).map((f) => box(f, f, true)).join("");
+      formDialog({ title: "Shared Folders", ok: "Save",
+        body: `<p class="stlead">Devices on the network only see the folders ticked here.</p><div class="sttrees">${html}${extra}</div>`,
+        onSubmit: async (_d, f) => { const paths = $$('input[name="f"]:checked', f).map((x) => x.value);
+          if (!paths.length) throw new Error("Tick at least one folder");
+          storageSet(await api("/api/storage/folders", { paths })); return "Shared folders saved"; } });
+    }); break;
+    case "st-pw": { const u = b.dataset.user, box = $(`.stpw[data-user="${CSS.escape(u)}"]`); if (!box) break;
+      if (box.classList.contains("shown")) { stHidePw(box, b); break; }
+      run(async () => { const r = await api("/api/storage/logins/reveal", { username: u });
+        box.innerHTML = `<span class="mono">${esc(r.password || "(none)")}</span><button class="btn small icon" data-act="st-copy" data-v="${esc(r.password)}" data-tip="Copy password" aria-label="Copy password">${ico("copy")}</button>`;
+        box.classList.add("shown"); b.dataset.tip = "Hide password"; b.innerHTML = ico("eyeOff");
+        clearTimeout(box._t); box._t = setTimeout(() => stHidePw(box, b), 30000); }); break; }
+    case "st-login": { const u = b.dataset.user;
+      formDialog({ title: "Share Login", ok: "Save", small: true,
+        body: `<label>User name <input name="username" required maxlength="15" pattern="[A-Za-z0-9_\\-]+" value="${esc(u)}" autocomplete="off"></label>
+          <label>New password <input name="password" type="password" minlength="6" maxlength="32" pattern="[!-~]+" placeholder="leave blank to keep" autocomplete="new-password"></label>
+          <p class="hint">6-32 characters, no spaces. Devices using this login need the new details.</p>`,
+        onSubmit: async (d) => { storageSet(await api("/api/storage/logins", { old: u, username: d.username.trim(), password: d.password }));
+          return d.username.trim() !== u ? `Renamed to ${d.username.trim()}` : "Login saved"; } }); break; }
+    case "st-remove": if (await confirmBox("Eject the disk", `Safely remove ${b.dataset.label}? Its shares, media sharing and Time Machine stop until you unplug it and plug it back in.`, "Eject", true))
+      run(async () => { storageSet(await api("/api/storage/remove", { serial: b.dataset.serial, label: b.dataset.label })); toast("Disk ejected - you can unplug it now"); }); break;
+    default: return false;
+  }
+  return true;
+}
+
 async function loadLogs() {
   const L = state.logs;
   $("#tab-logs").innerHTML = logsShell(true);
@@ -2433,6 +2703,7 @@ $("#content").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-act]"); if (!b || b.tagName === "SELECT") return;
   const a = b.dataset.act, s = state.summary;
   const run = (fn) => busy(b, fn);
+  if (a.startsWith("st-") && await storageAction(b)) return;
   switch (a) {
     case "fix": if (await confirmBox("Allow WireGuard in", "Add an inbound IPv6 allow rule for the WireGuard port on the Jio Gateway?", "Add rule")) run(async () => { await api(`/api/fix/${b.dataset.fix}`, {}); toast("Rule added"); await loadSummary(true); }); break;
     case "period": loadTraffic(b.dataset.period); break;
@@ -2916,7 +3187,7 @@ function applyLive() {
   const s = live.samples[live.samples.length - 1];
   const badge = $("#live-badge");
   badge.className = "rchip " + (live.error ? "error" : s ? "done live" : "reading");
-  badge.innerHTML = `<span class="dot"></span>${live.error ? "live: error" : s ? "Live" : "Live…"}`;
+  badge.innerHTML = `<span class="dot"></span><span class="rc-text">${live.error ? "live: error" : s ? "Live" : "Live…"}</span>`;
   const jioState = live.jio?.alive === true ? `Jio Gateway session kept alive (checked ${timeAgo(live.jio.last)})`
     : live.jio?.alive === false ? "Jio Gateway keep-alive failed - next action logs in again" : "Jio Gateway: connecting";
   badge.title = (live.error || (s ? `TP-Link sampled every 5 s - last ${new Date(s.t * 1000).toLocaleTimeString()}` : "Waiting for the first TP-Link sample")) + "\n" + jioState;

@@ -194,8 +194,12 @@ class TpLink:
         return out
 
     def call(self, path: str, operation: str = "read", **fields):
+        return self.call_body(path, {"operation": operation, **fields})
+
+    def call_body(self, path: str, body: dict):
+        """call() with the form fields as a dict - for forms whose fields clash with call()'s own names (e.g. "path")."""
         try:
-            return self._c.request(path, _enc({"operation": operation, **fields}))
+            return self._c.request(path, _enc(body))
         except TplinkError:
             raise
         except Exception as e:  # noqa: BLE001 - turn the library's encrypted error into a readable one
@@ -1138,6 +1142,185 @@ class TpLink:
             raise TplinkError("Device is not assigned")
         self.call("admin/vpn?form=vpn_user_list", "remove", key=users[idx].get("mac"), index=idx)
 
+    # ---- USB storage (the router's USB > Sharing Access, Media Sharing, Disk Scan and Time Machine pages) -------------
+    # Every write below is the exact request the router's own web UI sends (webpages/js, storageSharing / timeMachine).
+    SCAN_FREQUENCIES = ("disable", "weekly", "monthly")
+    _STORAGE_LOG = ("usb", "disk", "samba", "smb", "ftp", "dlna", "media", "storage", "mount", "time machine", "timemachine")
+
+    def storage(self) -> dict:
+        s = self.safe
+        meta = s("admin/disk_setting?form=metadata") or {}
+        tm_parts = s("admin/time_machine?form=contents") or []
+        bytes_by_uuid = {p.get("uuid"): p for p in tm_parts if isinstance(p, dict)}
+        disks = []
+        for d in (meta.get("list") or []) if isinstance(meta, dict) else []:
+            serial = d.get("serial", "")
+            parts = []
+            for p in s(f"admin/disk_setting?form=contents&serial={serial}") or []:
+                if not isinstance(p, dict):
+                    continue
+                b = bytes_by_uuid.get(p.get("uuid"), {})
+                cap = _size_bytes(b.get("capacity")) or _size_bytes(p.get("capacity"))
+                free = _size_bytes(b.get("free")) or _size_bytes(p.get("free"))
+                parts.append({"volume": p.get("volumn", ""), "uuid": p.get("uuid", ""), "enabled": p.get("enable") == "on",
+                              "capacity": cap, "free": free, "used": max(0, cap - free) if cap and free is not None else _size_bytes(p.get("used")),
+                              "capacity_text": p.get("capacity", ""), "free_text": p.get("free", ""), "used_text": p.get("used", "")})
+            disks.append({"name": " ".join((d.get("name") or "").split()), "serial": serial,
+                          "scan_frequency": d.get("scan_frequency", ""), "partitions": parts})
+        services = s("admin/folder_sharing?form=settings", "load") or []
+        accounts = s("admin/folder_sharing?form=partial", "load") or []
+        folders = s("admin/folder_sharing?form=mode") or []
+        tm = s("admin/time_machine?form=settings") or {}
+        scan_state = (s("admin/disk_setting?form=security_scan") or {}).get("result", "")
+        fmt_state = (s("admin/disk_setting?form=format") or {}).get("result", "")
+        fmt_types = (s("admin/disk_setting?form=format", "load") or {}).get("list") or []
+        history = s("admin/disk_setting?form=security_scan", "get_timestamp") or []
+        timeline = s("admin/disk_setting?form=timeline") or []
+        return {
+            "disks": disks,
+            "server": (s("admin/folder_sharing?form=server") or {}).get("server", ""),
+            "services": [{"protocol": x.get("protocol", ""), "enabled": x.get("enable") == "on", "link": x.get("link", ""),
+                          "port": x.get("port", ""), "port_editable": bool(x.get("edit"))}
+                         for x in services if isinstance(x, dict)],
+            "secure_sharing": (s("admin/folder_sharing?form=auth") or {}).get("authentication") == "on",
+            # the share logins; their passwords stay on the router (never sent to the browser)
+            "accounts": [{"username": a.get("username", ""), "role": "admin" if a.get("type") == 0 else "visitor",
+                          "permission": "read & write" if a.get("permission") == "rw" else "read only"}
+                         for a in accounts if isinstance(a, dict)],
+            "folders": [f for group in folders if isinstance(group, list) for f in group if isinstance(f, str)],
+            "media_sharing": (s("admin/folder_sharing?form=media") or {}).get("media_sharing") == "on",
+            "time_machine": {"enabled": tm.get("enable") == "on", "label": tm.get("label", ""), "uuid": tm.get("uuid", ""),
+                             "limit": _size_bytes(tm.get("limitsize")), "free": _size_bytes(tm.get("free")),
+                             "capacity": _size_bytes(tm.get("capacity")),
+                             "partitions": [{"uuid": p.get("uuid", ""), "label": p.get("label", ""), "free": _size_bytes(p.get("free")),
+                                             "capacity": _size_bytes(p.get("capacity"))} for p in tm_parts if isinstance(p, dict)]},
+            "scan": {"frequency": (s("admin/disk_setting?form=security_scan", "read_scan_frequency") or {}).get("scan_frequency", ""),
+                     "running": scan_state == "progressing", "state": scan_state,
+                     "history": [{"t": int(h.get("timestamp") or 0), "healthy": bool(h.get("healthy")), "disk": " ".join((h.get("dev_name") or "").split())}
+                                 for h in history if isinstance(h, dict)],
+                     "timeline": [{"t": int(x.get("timestamp") or 0), "text": " ".join((x.get("content") or "").split())}
+                                  for x in timeline if isinstance(x, dict)]},
+            "format": {"running": fmt_state == "progressing", "state": fmt_state,
+                       "types": [x for x in fmt_types if isinstance(x, str)]},
+            "log": [x for x in self.system_log() if x["type"].upper() != "NAT"
+                    and any(k in f"{x['type']} {x['message']}".lower() for k in self._STORAGE_LOG)],
+        }
+
+    def storage_services(self, enabled: dict, server: str | None = None, ftpex_port=None) -> None:
+        """Turn the sharing methods on / off (Samba, FTP, FTP via Internet ...). The router saves them together, so the
+        current list is read first and only the ones named in `enabled` change - like the router UI's Save."""
+        cur = self.call("admin/folder_sharing?form=settings", "load") or []
+        if not cur:
+            raise TplinkError("The TP-Link Router did not list its sharing methods")
+        on = lambda x: enabled.get(x.get("protocol"), x.get("enable") == "on")   # noqa: E731
+        body = {"server": server if server is not None else (self.call("admin/folder_sharing?form=server") or {}).get("server", ""),
+                "enable": ",".join("on" if on(x) else "off" for x in cur[:3])}
+        ex = next((x for x in cur if x.get("protocol") == "ftpex"), None)
+        if ex and ex.get("edit"):
+            body["port"] = str(ftpex_port if ftpex_port is not None else ex.get("port", ""))
+        for proto, key in (("sftp", "sftpenable"), ("sftpex", "sftpexenable")):
+            x = next((x for x in cur if x.get("protocol") == proto), None)
+            if x:
+                body[key] = "on" if on(x) else "off"
+        self.call("admin/folder_sharing?form=settings", "save", **body)
+
+    def storage_secure_sharing(self, on: bool) -> None:
+        self.call("admin/folder_sharing?form=auth", "write", authentication="on" if on else "off")
+
+    def storage_media_sharing(self, on: bool) -> None:
+        self.call("admin/folder_sharing?form=media", "write", media_sharing="on" if on else "off")
+
+    def storage_scan(self, serial: str) -> None:
+        self.call("admin/disk_setting?form=security_scan", "scan", serial=serial)
+
+    def storage_scan_frequency(self, frequency: str) -> None:
+        if frequency not in self.SCAN_FREQUENCIES:
+            raise TplinkError("Scan frequency must be disable, weekly or monthly")
+        self.call("admin/disk_setting?form=security_scan", "scan_frequency", frequency=frequency)
+
+    def storage_scan_log(self, timestamp: int) -> list:
+        r = self.call("admin/disk_setting?form=security_scan", "read_log", timestamp=str(int(timestamp))) or []
+        return [{"t": int(x.get("timestamp") or 0), "text": " ".join((x.get("content") or "").split())} for x in r if isinstance(x, dict)]
+
+    def storage_clear_scans(self) -> None:
+        self.call("admin/disk_setting?form=security_scan", "clear_all")
+
+    def storage_remove(self, serial: str) -> None:
+        """Safely remove (unmount) the disk - its shares stop until it is plugged in again."""
+        self.call("admin/disk_setting?form=remove", "remove", serial=serial)
+
+    def storage_format(self, serial: str, uuid: str, fstype: str, confirm: str) -> str:
+        """Format one partition (ERASES it). The caller must pass the partition's exact name as `confirm`; it is
+        checked here against what the router reports, so a stale page or a mistyped name never formats anything."""
+        types = (self.call("admin/disk_setting?form=format", "load") or {}).get("list") or []
+        if fstype not in types:
+            raise TplinkError(f"The TP-Link Router can't format as {fstype}")
+        parts = self.call(f"admin/disk_setting?form=contents&serial={serial}") or []
+        part = next((x for x in parts if isinstance(x, dict) and x.get("uuid") == uuid), None)
+        if not part or not uuid:
+            raise TplinkError("That partition is no longer on the disk - reload the page")
+        name = part.get("volumn", "")
+        if confirm != name:
+            raise TplinkError(f"Type the partition name exactly ({name}) to format it")
+        self.call("admin/disk_setting?form=format", "write", type=fstype, uuid=uuid)
+        return name
+
+    def storage_tree(self, uuid_: str, path: str = "") -> dict:
+        """One level of a partition's folders (the router UI's folder picker)."""
+        r = self.call_body("admin/folder_sharing?form=tree", {"operation": "load", "uuid": uuid_, "path": path}) or {}
+        return {"name": r.get("name", ""), "path": r.get("path", path),
+                "folders": [{"name": b.get("name", ""), "path": b.get("path", "")} for b in r.get("branches") or [] if isinstance(b, dict)]}
+
+    def storage_set_folders(self, paths: list) -> None:
+        """Which folders are shared: the router UI sends them as one JSON list of paths."""
+        paths = sorted({str(p) for p in paths if str(p).strip()})
+        if not paths:
+            raise TplinkError("Pick at least one folder to share")
+        self.call("admin/folder_sharing?form=mode", "write", folder=json.dumps(paths, separators=(",", ":")))
+
+    def storage_login_update(self, old_name: str, username: str, password: str = "") -> None:
+        """Rename a share login and/or set its password (blank = keep). Sent as the router UI's update (new / old)."""
+        cur = self.call("admin/folder_sharing?form=partial", "load") or []
+        a = next((x for x in cur if isinstance(x, dict) and x.get("username") == old_name), None)
+        if not a:
+            raise TplinkError("That login is no longer on the router - reload the page")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,15}", username or ""):
+            raise TplinkError("User name: letters, digits, _ and - (1-15)")
+        if any(x is not a and x.get("username", "").lower() == username.lower() for x in cur if isinstance(x, dict)):
+            raise TplinkError(f"Another login is already called {username}")
+        if password and not re.fullmatch(r"[!-~]{6,32}", password):
+            raise TplinkError("Password: 6-32 characters, no spaces")
+        key = uuid.uuid4().hex
+        old = {**a, "key": key}
+        new = {**a, "username": username, "password": password or a.get("password", ""), "key": key}
+        self.call("admin/folder_sharing?form=partial", "update", key=key,
+                  new=json.dumps(new, separators=(",", ":")), old=json.dumps(old, separators=(",", ":")))
+
+    def storage_login_password(self, username: str) -> str:
+        """A share login's current password - the router's own Sharing Access page shows it too. Only read on request."""
+        cur = self.call("admin/folder_sharing?form=partial", "load") or []
+        a = next((x for x in cur if isinstance(x, dict) and x.get("username") == username), None)
+        if not a:
+            raise TplinkError("That login is no longer on the router - reload the page")
+        return a.get("password", "")
+
+    def storage_time_machine(self, on: bool, uuid: str = "", limit_gb: float = 0) -> None:
+        cur = self.call("admin/time_machine?form=settings") or {}
+        if on:
+            part = next((p for p in self.call("admin/time_machine?form=contents") or [] if p.get("uuid") == uuid), None)
+            if not part:
+                raise TplinkError("Pick the partition Time Machine should back up to")
+            if limit_gb < 0 or limit_gb * 1024 ** 3 > int(part.get("free") or 0):
+                raise TplinkError("The size limit is more than the free space on that partition")
+            body = {"enable": "on", "uuid": part["uuid"], "mntdir": part.get("mntdir", ""), "limitsize": str(int(limit_gb * 1024 ** 3)),
+                    "label": part.get("label", ""), "disk_status": "0", "free": part.get("free", 0), "capacity": part.get("capacity", 0)}
+        else:
+            body = {"enable": "off", "uuid": cur.get("uuid", ""), "mntdir": cur.get("mntdir", ""), "limitsize": str(cur.get("limitsize", "0")),
+                    "disk_status": cur.get("disk_status", ""), "free": cur.get("free", 0), "capacity": cur.get("capacity", 0)}
+            if cur.get("label"):
+                body["label"] = cur["label"]
+        self.call("admin/time_machine?form=settings", "write", **body)
+
     # ---- logs ---------------------------------------------------------------------------
     def system_log(self) -> list:
         r = self.safe("admin/syslog?form=log", "load") or []
@@ -1313,6 +1496,19 @@ def _bps(v):
     try:
         return int(v) * 8
     except (TypeError, ValueError):
+        return None
+
+
+def _size_bytes(v):
+    """Disk sizes come as bytes (int or digit string) or as text like "307.7 GB" (the router's GB = 1024^3)."""
+    if isinstance(v, (int, float)):
+        return int(v)
+    m = re.fullmatch(r"\s*([\d.]+)\s*([KMGT]?)B?\s*", str(v or ""), re.I)
+    if not m:
+        return None
+    try:
+        return int(float(m.group(1)) * 1024 ** "_KMGT".index((m.group(2) or "_").upper()))
+    except ValueError:
         return None
 
 

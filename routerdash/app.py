@@ -1566,6 +1566,168 @@ def create_app(port: int) -> Flask:
         note(f"{op} {b.get('label', raw_mac)}")
         return out
 
+    # ---- USB storage on the TP-Link Router ---------------------------------------------------------------
+    @app.get("/api/storage")
+    def storage_get():
+        with tplink_client().session() as t:
+            return jsonify(t.storage())
+
+    def _storage_done(t):
+        return jsonify(ok=True, storage=t.storage())
+
+    SHARE_NAMES = {"samba": "Samba (SMB)", "ftp": "FTP", "ftpex": "FTP via Internet", "sftp": "SFTP", "sftpex": "SFTP via Internet"}
+
+    @app.post("/api/storage/services")
+    @logged("tplink", "Storage: sharing methods")
+    def storage_services():
+        b = request.get_json() or {}
+        enabled = {k: bool(v) for k, v in (b.get("enabled") or {}).items() if k in SHARE_NAMES}
+        server = b.get("server")
+        if server is not None and not re.fullmatch(r"[A-Za-z0-9-]{1,15}", str(server)):
+            abort(400, "Network name: letters, digits and - (max 15)")
+        port = b.get("ftpex_port")
+        if port is not None:
+            try:
+                port = int(port)
+            except (TypeError, ValueError):
+                abort(400, "Port must be a number")
+            if not (port == 21 or 1024 <= port <= 65535):
+                abort(400, "FTP via Internet port: 21 or 1024-65535")
+        if not enabled and server is None and port is None:
+            abort(400, "Nothing to change")
+        with tplink_client().session() as t:
+            t.storage_services(enabled, server=server, ftpex_port=port)
+            out = _storage_done(t)
+        note(", ".join([f"{SHARE_NAMES[k]} {'on' if v else 'off'}" for k, v in enabled.items()]
+                       + ([f"network name {server}"] if server is not None else []) + ([f"internet FTP port {port}"] if port is not None else [])))
+        return out
+
+    @app.post("/api/storage/secure")
+    @logged("tplink", "Storage: secure sharing")
+    def storage_secure():
+        on = bool((request.get_json() or {}).get("on"))
+        with tplink_client().session() as t:
+            t.storage_secure_sharing(on)
+            out = _storage_done(t)
+        note("on - share logins required" if on else "off - anyone on the home network can open the shares")
+        return out
+
+    @app.post("/api/storage/media")
+    @logged("tplink", "Storage: media sharing (DLNA)")
+    def storage_media():
+        on = bool((request.get_json() or {}).get("on"))
+        with tplink_client().session() as t:
+            t.storage_media_sharing(on)
+            out = _storage_done(t)
+        note("on" if on else "off")
+        return out
+
+    @app.post("/api/storage/scan")
+    @logged("tplink", "Storage: disk health scan")
+    def storage_scan():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            if b.get("frequency") is not None:
+                t.storage_scan_frequency(str(b["frequency"]))
+                note(f"automatic scan: {b['frequency']}")
+            elif b.get("clear"):
+                t.storage_clear_scans()
+                note("scan history cleared")
+            else:
+                serial = str(b.get("serial") or "")
+                if not serial:
+                    abort(400, "Which disk?")
+                t.storage_scan(serial)
+                note(f"scan started: {b.get('label') or serial}")
+            out = _storage_done(t)
+        return out
+
+    @app.get("/api/storage/scan/<int:ts>")
+    def storage_scan_log(ts):
+        with tplink_client().session() as t:
+            return jsonify(entries=t.storage_scan_log(ts))
+
+    @app.post("/api/storage/remove")
+    @logged("tplink", "Storage: safely remove disk")
+    def storage_remove():
+        b = request.get_json() or {}
+        serial = str(b.get("serial") or "")
+        if not serial:
+            abort(400, "Which disk?")
+        with tplink_client().session() as t:
+            t.storage_remove(serial)
+            out = _storage_done(t)
+        note(b.get("label") or serial)
+        return out
+
+    @app.post("/api/storage/format")
+    @logged("tplink", "Storage: format partition")
+    def storage_format():
+        b = request.get_json() or {}
+        serial, uuid, fstype, confirm = (str(b.get(k) or "") for k in ("serial", "uuid", "type", "confirm"))
+        if not (serial and uuid and fstype and confirm):
+            abort(400, "Pick the partition and file system, and type the partition name")
+        with tplink_client().session() as t:
+            name = t.storage_format(serial, uuid, fstype, confirm)
+            out = _storage_done(t)
+        note(f"{name} as {fstype} ({b.get('label') or serial}) - everything on it erased")
+        return out
+
+    @app.get("/api/storage/tree")
+    def storage_tree():
+        uuid_ = request.args.get("uuid", "")
+        if not uuid_:
+            abort(400, "Which partition?")
+        with tplink_client().session() as t:
+            return jsonify(t.storage_tree(uuid_, request.args.get("path", "")))
+
+    @app.post("/api/storage/folders")
+    @logged("tplink", "Storage: shared folders")
+    def storage_folders():
+        paths = (request.get_json() or {}).get("paths") or []
+        if not isinstance(paths, list):
+            abort(400, "paths must be a list")
+        with tplink_client().session() as t:
+            t.storage_set_folders(paths)
+            out = _storage_done(t)
+        note(", ".join(str(p) for p in paths))
+        return out
+
+    @app.post("/api/storage/logins")
+    @logged("tplink", "Storage: share login")
+    def storage_login():
+        b = request.get_json() or {}
+        old, new = str(b.get("old") or ""), str(b.get("username") or "").strip()
+        with tplink_client().session() as t:
+            t.storage_login_update(old, new, str(b.get("password") or ""))
+            out = _storage_done(t)
+        note((f"{old} renamed to {new}" if new != old else old) + (" · password changed" if b.get("password") else ""))
+        return out
+
+    @app.post("/api/storage/logins/reveal")
+    @logged("tplink", "Storage: share password viewed")
+    def storage_login_reveal():
+        user = str((request.get_json() or {}).get("username") or "")
+        with tplink_client().session() as t:
+            pw = t.storage_login_password(user)
+        note(user)                                   # who was looked at - never the password itself
+        return jsonify(password=pw)
+
+    @app.post("/api/storage/timemachine")
+    @logged("tplink", "Storage: Time Machine")
+    def storage_tm():
+        b = request.get_json() or {}
+        on = bool(b.get("on"))
+        try:
+            limit = float(b.get("limit_gb") or 0)
+        except (TypeError, ValueError):
+            abort(400, "Size limit must be a number of GB")
+        with tplink_client().session() as t:
+            t.storage_time_machine(on, str(b.get("uuid") or ""), limit)
+            out = _storage_done(t)
+        note(f"on - {b.get('label', '')}{f', up to {limit:g} GB' if limit else ', no size limit'}" if on else "off")
+        return out
+
     # ---- logs -------------------------------------------------------------------------------------
     @app.get("/api/logs")
     def logs():
