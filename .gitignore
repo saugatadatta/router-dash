@@ -12,4 +12,7 @@ __pycache__/
 config.json
 activity.jsonl
 *.log
-tools/ddns-endpoint/portainer-stack.yml
+
+# Personal setup notes and tools - the DDNS service lives in its own repo (tplink-ddns-bridge)
+tools/
+docs/self-hosted-ddns-plan.md
