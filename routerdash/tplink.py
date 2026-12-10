@@ -1366,6 +1366,13 @@ class TpLink:
             im["kill_switch"] = p["kill_switch"]
         return im
 
+    def vpn_speeds(self) -> list:
+        """VPN Merge profiles' live tunnel speeds only (one cheap read)."""
+        return [{"key": p.get("key"), "name": p.get("des", ""), "status": p.get("status", "disconnected"),
+                 "enabled": p.get("enable") == "on",
+                 "up_bps": _speed_bps(p.get("upload_speed")), "down_bps": _speed_bps(p.get("download_speed"))}
+                for p in self._vpn_profiles_raw()]
+
     def vpn_merge(self) -> dict:
         en = self.call("admin/vpn?form=enable")
         profiles = self._vpn_profiles_raw()
@@ -1383,6 +1390,8 @@ class TpLink:
                 "enabled": p.get("enable") == "on", "status": p.get("status", "disconnected"),
                 "server": p.get("endpoint_address") or p.get("server", ""), "port": p.get("endpoint_port", ""),
                 "kill_switch": p.get("kill_switch") == "on" if "kill_switch" in p else None,
+                # live tunnel speed; the router sends bytes/s as strings (its page multiplies by 8)
+                "up_bps": _speed_bps(p.get("upload_speed")), "down_bps": _speed_bps(p.get("download_speed")),
                 "vendor": p.get("vendor", "manual"),
                 # editable, non-secret fields (secrets are never sent to the browser)
                 "fields": {k: v for k, v in self._vpn_im(p).items() if k not in self._VPN_SECRETS},
@@ -1860,6 +1869,14 @@ _APP_CATS: dict = {"t": 0.0, "by_id": {}}
 def _dash(m: str) -> str:
     """MAC the way the router's traffic / client forms take it: 'A8-77-E5-..'."""
     return _mac(m).replace(":", "-")
+
+
+def _speed_bps(v) -> int:
+    """Router speed string in bytes/s -> bits/s (0 when missing or not a number)."""
+    try:
+        return max(0, int(float(v or 0))) * 8
+    except (TypeError, ValueError):
+        return 0
 
 
 def _mac(m: str) -> str:

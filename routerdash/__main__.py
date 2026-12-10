@@ -20,7 +20,9 @@ def main() -> None:
         # Server mode (Docker): a production WSGI server; collection has already started inside create_app.
         from waitress import serve
         print(f"RouterDash (server mode) listening on {args.host}:{args.port} - data in {runtime.DATA_DIR}", flush=True)
-        serve(app, host=args.host, port=args.port, threads=16, ident="RouterDash", channel_timeout=120)
+        # send_bytes=1: send each write at once instead of holding ~18 KB back (the live query-log stream sends small
+        # lines one by one); threads cover the long-lived stream connections plus normal requests.
+        serve(app, host=args.host, port=args.port, threads=24, ident="RouterDash", channel_timeout=120, send_bytes=1)
         return
     url = f"http://127.0.0.1:{args.port}/"
     print(f"RouterDash running at {url}  (Ctrl+C to stop)")

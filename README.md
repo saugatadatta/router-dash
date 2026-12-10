@@ -8,7 +8,7 @@ WireGuard devices with QR codes, Jio firewall rules, TP-Link routing and logs.
 
 | Network Map | Traffic |
 |---|---|
-| ![Network Map: every device placed by Wi-Fi signal around the TP-Link Router, with live download and upload, Wi-Fi networks, signal and busiest devices](docs/screenshots-blurred/network-map.webp) | ![Traffic: live throughput and live traffic by client](docs/screenshots-blurred/traffic.png) |
+| ![Network Map: every device placed by Wi-Fi signal around the TP-Link Router, with live download and upload, Wi-Fi networks, signal, busiest devices and VPN Merge speed](docs/screenshots-blurred/network-map.png) | ![Traffic: live throughput and live traffic by client](docs/screenshots-blurred/traffic.png) |
 
 Personal details (addresses, some device names) are blurred in these screenshots.
 

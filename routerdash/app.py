@@ -19,7 +19,7 @@ from functools import wraps
 
 import qrcode
 import qrcode.image.svg
-from flask import Flask, abort, jsonify, render_template, request, send_file
+from flask import Flask, Response, abort, jsonify, render_template, request, send_file, stream_with_context
 
 from . import adguard as adguard_mod
 from .activity import ActivityLog
@@ -31,6 +31,7 @@ from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
 from . import streams
+from . import qlstream
 from . import tplink as tplink_mod
 from .tplink import TpLink, TplinkError, rewrite_endpoint
 
@@ -234,15 +235,16 @@ def _server_collector() -> None:
         time.sleep(wait)
 
 
-def refresh_summary(fresh: bool = True, asked: float | None = None) -> dict:
-    """Read both routers into the summary cache (one read at a time; a caller that waited reuses a newer result)."""
+def refresh_summary(fresh: bool = True, asked: float | None = None, only: str | None = None) -> dict:
+    """Read both routers into the summary cache (one read at a time; a caller that waited reuses a newer result).
+    only="tplink": read just the TP-Link Router and keep the Jio Gateway's last reading (Refresh on a TP-Link page)."""
     asked = asked or time.time()
     with _collect_lock:
         with _cache_lock:
             d, t = _cache["data"], _cache["t"]
         if d and (t >= asked or (not fresh and time.time() - t < CACHE_SECONDS)):
             return d
-        data = collect()
+        data = collect(only=only if d else None, prev=d)
         with _cache_lock:
             _cache.update(t=time.time(), data=data)
         return data
@@ -519,6 +521,7 @@ def create_app(port: int) -> Flask:
         if paused():
             raise RoutersPaused(PAUSED_MSG)
         fresh = request.args.get("fresh") == "1"
+        only = "tplink" if request.args.get("only") == "tplink" else None
         # RouterDash has been reading in the background since start-up: answer at once from what it has, and refresh
         # behind the scenes when it is over a minute old. A real read waits only the first time, on Refresh, and
         # right after a change (which empties the cache).
@@ -528,7 +531,7 @@ def create_app(port: int) -> Flask:
             if time.time() - t >= CACHE_SECONDS and not _collect_lock.locked():
                 threading.Thread(target=refresh_summary, name="routerdash-summary", daemon=True).start()
             return jsonify(d)
-        return jsonify(refresh_summary(fresh=fresh))
+        return jsonify(refresh_summary(fresh=fresh, only=only))
 
     # ---- Stop / Start (the round button in the header), history, health ---------------------------------------
     @app.get("/api/collect")
@@ -1008,6 +1011,21 @@ def create_app(port: int) -> Flask:
         results = _ag_each(_ag_pick(a.get("server", "all")), lambda c: c.querylog(limit, search, reason, status))
         items = sorted((i for _, r, _ in results for i in (r or [])), key=lambda i: -i["t"])[:limit]
         return jsonify(items=items, errors=[{"name": s["name"], "error": e} for s, _, e in results if e], t=time.time())
+
+    ql_feed = qlstream.Feed(lambda: ag_servers(), _ag_each)
+
+    @app.get("/api/adguard/querylog/stream")
+    def adguard_querylog_stream():
+        """Server-sent events: each new query, 2 s after it happened (see qlstream.py). Same filters as above."""
+        a = request.args
+        try:
+            servers = _ag_pick(a.get("server", "all"))
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        one = servers[0]["name"] if a.get("server", "all") not in ("", "all") and len(servers) == 1 else None
+        ok = qlstream.matcher(one, a.get("status", "all"), a.get("reason", "all"), (a.get("search") or "")[:200])
+        return Response(stream_with_context(ql_feed.stream(ok)), mimetype="text/event-stream",
+                        headers={"X-Accel-Buffering": "no"})
 
     @app.post("/api/security/ack")
     def security_ack():
@@ -1724,6 +1742,11 @@ def create_app(port: int) -> Flask:
         with tplink_client().session() as t:
             return jsonify(t.vpn_merge())
 
+    @app.get("/api/vpn/speeds")
+    def vpn_speeds():
+        with tplink_client().session() as t:
+            return jsonify(profiles=t.vpn_speeds(), t=time.time())
+
     def _vpn_done(t):
         return jsonify(ok=True, vpn=t.vpn_merge())
 
@@ -2409,8 +2432,11 @@ def _prefetch_details() -> None:
         activity.error("jio", "Read gateway details", str(e)[:200])
 
 
-def collect() -> dict:
+def collect(only: str | None = None, prev: dict | None = None) -> dict:
     out: dict = {"time": time.time()}
+    if only == "tplink" and prev:                       # the Jio Gateway's last reading stays as it is
+        out["jio"] = prev.get("jio", {})
+        out["timing"] = {"jio": (prev.get("timing") or {}).get("jio")}
 
     def read(name, fn):
         t0 = time.time()
@@ -2432,12 +2458,13 @@ def collect() -> dict:
             _last_timing[name] = took
 
     # The two routers are independent, so read them at the same time.
-    threads = [threading.Thread(target=read, args=a) for a in (("tplink", tplink_client), ("jio", jio_client))]
+    which = (("tplink", tplink_client),) if only == "tplink" and prev else (("tplink", tplink_client), ("jio", jio_client))
+    threads = [threading.Thread(target=read, args=a) for a in which]
     for th in threads:
         th.start()
     for th in threads:
         th.join()
-    if "error" not in out.get("jio", {"error": 1}):
+    if len(which) == 2 and "error" not in out.get("jio", {"error": 1}):
         threading.Thread(target=_prefetch_details, name="routerdash-jio-details", daemon=True).start()
     tp, jio = out.get("tplink", {}), out.get("jio", {})
     if tp and "error" not in tp:
@@ -2447,7 +2474,7 @@ def collect() -> dict:
                            "Phones using the IPv6 literal (not the DDNS name) need their WireGuard config re-issued.")
         except Exception:  # noqa: BLE001
             pass
-    if jio and "error" not in jio:
+    if len(which) == 2 and jio and "error" not in jio:
         _track_jio(_name_jio_clients([{"mac": c["mac"], "ipv4": c["ipv4"]} for c in jio.get("lan_clients") or []]), jio.get("wan"))
     out["checks"] = health_checks(out.get("tplink", {}), out.get("jio", {}))
     out["suggested_endpoint"] = suggested_endpoint(out.get("tplink", {}))

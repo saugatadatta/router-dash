@@ -490,7 +490,7 @@ textarea { font: 12.5px/1.5 var(--mono); color: var(--text); background: var(--p
   padding: 8px 10px; width: 100%; resize: vertical; box-shadow: var(--shadow-sm); }
 textarea:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .form label.checkline, label.checkline { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--text); cursor: pointer; }
-.checkline input[type="checkbox"] { width: 16px; height: 16px; flex: none; box-shadow: none; accent-color: var(--accent); }
+.checkline input[type="checkbox"], .checkline input[type="radio"] { width: 16px; height: 16px; flex: none; box-shadow: none; accent-color: var(--accent); }
 .devpick { display: grid; gap: 2px; max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px; background: var(--panel-2); }
 .devpick .checkline { padding: 7px 8px; border-radius: 7px; align-items: flex-start; }
 .devpick .checkline:hover { background: var(--panel-3); }
@@ -1294,7 +1294,7 @@ tr.sel td { background: var(--panel-2); }
 .nm-stop0 { stop-color: var(--accent); stop-opacity: 0; } .nm-stop1 { stop-color: var(--accent); stop-opacity: .2; }
 .nm-cstop0 { stop-color: var(--accent); stop-opacity: .45; } .nm-cstop1 { stop-color: var(--accent); stop-opacity: 0; }
 .nm-beam { fill: none; stroke: var(--nc); stroke-opacity: .28; stroke-width: 1.2; }
-.nm-beam.dash { stroke-dasharray: 2 6; }
+.nm-beam.dash { stroke-dasharray: 3 5; stroke-opacity: .7; stroke-width: 1.6; }
 .nm-uplink { fill: none; stroke: var(--accent); stroke-opacity: .45; stroke-width: 3; stroke-linecap: round; }
 .nm-uplink.wide { stroke-opacity: .32; }
 .nm-p { pointer-events: none; }
@@ -1308,6 +1308,22 @@ tr.sel td { background: var(--panel-2); }
 .nm-node.act .nm-ico { stroke: var(--nc); }
 .nm-hub .body { fill: var(--panel); stroke: var(--accent); stroke-width: 2.4; }
 .nm-hub .nm-ico { stroke: var(--accent); }
+/* Light theme: thin, faint strokes that read well on the dark panel wash out on white, so the map draws firmer there */
+:root:not([data-theme="dark"]) { --nm-vpn: #a85d00; --nm-wired: #5f6880; }
+:root:not([data-theme="dark"]) .nm-beam { stroke-opacity: .55; stroke-width: 1.5; }
+:root:not([data-theme="dark"]) .nm-beam.dash { stroke-opacity: .85; stroke-width: 1.7; stroke-dasharray: 3 5; }
+:root:not([data-theme="dark"]) .nm-uplink { stroke-opacity: .65; }
+:root:not([data-theme="dark"]) .nm-uplink.wide { stroke-opacity: .5; }
+:root:not([data-theme="dark"]) .nm-ring { stroke: var(--line-strong); }
+:root:not([data-theme="dark"]) .nm-wedge { fill-opacity: .075; }
+:root:not([data-theme="dark"]) .nm-node .body { stroke-width: 1.9; }
+:root:not([data-theme="dark"]) .nm-node.act .body { stroke-width: 2.6; }
+:root:not([data-theme="dark"]) .nm-node.off .body { opacity: .9; }
+:root:not([data-theme="dark"]) .nm-node:not(.act) .nm-lab { opacity: 1; }
+:root:not([data-theme="dark"]) .nm-ico { stroke: var(--text-2); }
+:root:not([data-theme="dark"]) .nm-sm { fill: var(--text-2); }
+:root:not([data-theme="dark"]) .nm-xs { fill: var(--muted); }
+:root:not([data-theme="dark"]) .nm-cap { fill: var(--text-2); }
 .nm-core { fill: url(#nm-core); pointer-events: none; animation: nm-breathe 3s ease-in-out infinite; }
 .nm-glow { fill: var(--nc); opacity: .35; filter: url(#nm-blur); pointer-events: none; }
 .nm-ping { fill: none; stroke: var(--nc); stroke-width: 2; pointer-events: none; transform-box: fill-box; transform-origin: center; animation: nm-ping 1.8s ease-out infinite; }
@@ -1550,3 +1566,42 @@ tr.sel td { background: var(--panel-2); }
 .unk-src b { font-weight: 600; color: var(--text); }
 .unk-src .why { display: block; color: var(--muted); font-size: 12px; }
 .uar-dl .unk-src, #uar-drill .unk-src { padding: 0 14px 10px 48px; margin: 0; }
+
+/* SecureDNS query log: a streamed query slides in at the top */
+@keyframes agin { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@keyframes agflash { from { background: color-mix(in srgb, var(--accent) 12%, transparent); } to { background: transparent; } }
+.aglog tr.agnew { animation: agin .28s ease-out, agflash 1.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { .aglog tr.agnew { animation: none; } }
+
+/* VPN Merge: Client List and Change Mode, laid out like the router's own page */
+/* VPN Merge: profile badges, mode tile, client table */
+.vpbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.vpb { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 8px; border-radius: 7px; font: 600 13.5px/1.2 var(--font);
+  background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text-2); }
+.vpb i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.vpb.on { color: var(--text); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: var(--ok-soft); }
+.vpb.on i { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+.vpb.wait i { background: var(--warn); }
+.vpb.down i { background: var(--bad); }
+.tile .value .vpm-v { font: 600 19px/1.25 var(--font); letter-spacing: 0; }
+.tile .vpm-btn { margin-top: 10px; align-self: flex-start; }
+.vplead { margin: 0 0 12px; }
+.vplist table { table-layout: fixed; width: 100%; }
+.vplist th:nth-child(1) { width: auto; } .vplist th:nth-child(2) { width: 320px; }
+.vplist th:nth-child(3) { width: 120px; } .vplist th:nth-child(4) { width: 80px; text-align: right; }
+.vplist td:nth-child(4) { text-align: right; }
+.vpdev { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.vpdev .dev { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vpdev .dev strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vpdev-ic { width: 22px; height: 22px; flex: none; fill: none; stroke: var(--text-2); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.vpsrv { display: flex; align-items: center; gap: 12px; }
+.vpsrv select { width: 170px; flex: none; color: var(--text); }
+.vpst { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.vpst::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.vpst.on { color: var(--ok); }
+.vpst.warn { color: var(--warn); white-space: normal; }
+@media (max-width: 900px) { .vplist th:nth-child(2) { width: 200px; } .vpsrv { flex-direction: column; align-items: flex-start; gap: 4px; } }
+.vpmodes { display: flex; flex-direction: column; gap: 12px; margin-bottom: 4px; }
+.vpradio { align-items: flex-start !important; }
+.vpradio > span { display: flex; flex-direction: column; gap: 2px; }
+.vpradio input { margin-top: 2px; }
