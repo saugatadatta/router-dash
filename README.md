@@ -4,19 +4,77 @@ One local web page for the home network: the **Jio Centrum gateway** (ISP router
 and the **TP-Link Archer** behind it (`192.168.0.1`) - status, live throughput, traffic history,
 WireGuard devices with QR codes, Jio firewall rules, TP-Link routing and logs.
 
-## Run
+![Overview: both routers at a glance - network path, internet, clients, WireGuard, CPU, memory and live throughput](docs/screenshots-blurred/overview.png)
 
-```powershell
-.\run.ps1
-```
+| Network Map | Traffic |
+|---|---|
+| ![Network Map: every device placed by Wi-Fi signal around the TP-Link Router, with live download and upload, Wi-Fi networks, signal and busiest devices](docs/screenshots-blurred/network-map.webp) | ![Traffic: live throughput and live traffic by client](docs/screenshots-blurred/traffic.png) |
 
-The first run creates `.venv` and installs the packages in `requirements.txt`, then opens
-<http://127.0.0.1:8765/>. Use `.\run.ps1 --port 9000` for another port, or `--no-browser` to skip opening the browser.
-It needs Python 3.10+ and a PC on the TP-Link network (it talks to both routers directly).
+Personal details (addresses, some device names) are blurred in these screenshots.
 
-**Docker / Portainer (server mode):** the same dashboard running around the clock - its own SQLite database, router
-passwords in its own encrypted vault, collects and heals itself from start-up. See [`docker/README.md`](docker/README.md);
-the compose file to paste into Portainer is [`docker/docker-compose.yml`](docker/docker-compose.yml).
+## Set up
+
+RouterDash runs in one of two ways. Both talk to the routers directly, so the PC or Docker host must be on the
+TP-Link network (the Jio Gateway is reached through the TP-Link Router).
+
+| | Local (Windows PC) | Docker / Portainer (server mode) |
+|---|---|---|
+| Runs | while the app is open | around the clock |
+| Page | <http://127.0.0.1:8765/> on that PC only | `http://<docker-host>:8765` from the LAN (or through Cloudflare Access) |
+| Router passwords | Windows Credential Manager | the container's own vault (AES-256-GCM) |
+| Settings and history | `%APPDATA%\RouterDash` | the `routerdash-data` volume (`/data`) |
+
+### Local (Windows PC)
+
+1. **Install** Python 3.10 or newer, and clone this repository.
+2. **Start it** from the repository folder:
+
+   ```powershell
+   .\run.ps1
+   ```
+
+   The first run creates `.venv`, installs the packages in `requirements.txt`, then opens <http://127.0.0.1:8765/>.
+   Options: `.\run.ps1 --port 9000` for another port, `--no-browser` to skip opening the browser. To start it
+   without the script: `.\.venv\Scripts\python.exe -m routerdash`.
+3. **Configure** in the page under **Settings** (see [Configure](#configure) below).
+
+### Docker / Portainer (server mode)
+
+The image is built by GitHub Actions on every push to `main` that touches the app and published as
+`ghcr.io/saugatadatta/router-dash:latest` (`linux/amd64` and `linux/arm64`).
+
+1. **Registry (once).** The image is private: create a GitHub token (classic) with only `read:packages`, then in
+   Portainer *Registries > Add registry > Custom registry* - URL `ghcr.io`, your GitHub user name, the token as password.
+2. **Stack.** *Stacks > Add stack > Web editor*, paste [`docker/docker-compose.yml`](docker/docker-compose.yml), deploy.
+3. **Configure** at `http://<docker-host>:8765` under **Settings** (see [Configure](#configure) below).
+4. **Update** later with *Update the stack* and *Re-pull image*; data and passwords stay in the two volumes.
+
+Container settings (environment variables in the compose file):
+
+| Variable | Default | |
+|---|---|---|
+| `TZ` | `Asia/Kolkata` | time zone for the timeline and charts |
+| `ROUTERDASH_HOSTS` | (any) | only answer for these Host names, comma-separated (e.g. the Cloudflare Access name) |
+| `ROUTERDASH_PORT` | `8765` | port inside the container |
+
+Back up **both** volumes, `routerdash-data` and `routerdash-vault`: the database can't be decrypted without the vault
+key. More in [`docker/README.md`](docker/README.md).
+
+### Configure
+
+The same in both versions, all in the page:
+
+1. **Settings, one card per router.** Address and admin password (the Jio Gateway also asks for a user name), then
+   **Save & test**. Defaults: Jio Gateway `http://192.168.29.1` with user `admin`, TP-Link Router `http://192.168.0.1`.
+   Leave the password blank later to keep the saved one; passwords are never sent back to the browser.
+2. **Settings > AdGuard Home servers** (optional). Address, user name and password of each AdGuard Home server. Needed
+   for the **SecureDNS** page and for the *likely sources* of traffic the TP-Link couldn't name.
+3. **WireGuard Server > Endpoint name (DDNS)** (optional). An AAAA-only name for new phone configs, so they keep
+   working when Jio changes the IPv6 prefix (see *Good to know*).
+4. **Traffic > capture pace** (optional). 2 s (default) or 5 s for the live speeds.
+
+Each router allows one admin login at a time. While RouterDash is collecting, a router's own web page or app logs it
+out; use the power button at the top right to stop RouterDash first (it starts again by itself after 5 minutes).
 
 **Both versions:** RouterDash captures from the moment it starts, whether or not a page is open - the TP-Link speeds
 every 2 s (or 5 s, the capture pace switch on the Traffic page), the full TP-Link sample (CPU, memory, tracking,
@@ -32,6 +90,10 @@ starts it again; a red bar shows since when it is stopped.
 | **Overview** | Network path (internet → Jio → TP-Link → home), tiles (internet, router IPv6, **CPU and Memory for both routers** side by side - current values, TP-Link every 5 s, Jio Gateway every 15 s -, **live throughput**, traffic today, WireGuard, NAS, clients, secure DNS), *At a glance* health checks (one-click **Fix** if the Jio WireGuard rule is missing), today's traffic chart and top devices. **CPU and memory**: the one place for their history - one chart per router over the last **1 h / 6 h / 24 h** (default 24 h, remembered per browser), kept in RouterDash's database (TP-Link a point a minute; Jio a point a minute while the Overview or Jio page is open, every 5 min otherwise), hover for the values. |
 | **Jio Gateway** (main gateway) | Top row: **CPU and Memory** (the gateway's own dashboard reading - it takes ~9 s, so RouterDash reads it in the background every 15 s while the Jio page or Overview is open and redraws only those tiles, only when a new reading arrives), WAN link, clients (Wi-Fi + wired). Then Internet (WAN IPv4 with CGNAT flag, WAN IPv6, LAN IPv6), Gateway (firmware/serial, system & time, LAN & DHCP), Wi-Fi networks and port counters; a **Clients** card with its own Refresh, titled with its Wi-Fi / wired split (DHCP leases + Wi-Fi associations matched by MAC: SSID and band, IPv4 / IPv6, time connected, private-MAC hint, recent joins highlighted; the gateway has no device names, so you can name devices - kept by RouterDash, by MAC); plus *Gateway details* (9 more gateway pages, ~15 s) read in the background right after each start-up / Refresh read, in the same session, so they are usually ready before you open the tab (cached 5 min; an incomplete read - e.g. another admin session took over - is retried once and never replaces good data): system uptime & hardware, router time / time zone / NTP, LAN & DHCP range/lease, security (DMZ v4/v6, UPnP, WAN ping, DoS protections). |
 | **TP-Link** | System (live CPU / memory), WAN, IPv6, **secure DNS (DoT/DoH, strict mode, servers)**, **Wi-Fi networks with on/off switches** (MLO, 2.4 / 5 GHz, guest, IoT: name, band, security, channel; switching off a main network asks first and warns when this PC uses it; each switch writes only `enable` and is read back - verified live 22 Nov 2026), USB storage + sharing services, shared folders, VPN client, live throughput (download and upload lines), client list. |
+| **Network Map** | A live radar of the whole home: the TP-Link Router in the middle, every device placed by Wi-Fi signal (closer = stronger, bigger = more data today) in its network's sector (MLO, 5 GHz, 2.4 GHz), with moving dots for live download and upload. Around it: the Internet and the Jio Gateway with its own devices, the WireGuard server's remote peers, and the **VPN Merge** tunnel (connected or not, and how many devices use it). Click anything for a popup (speeds, last 10 minutes, signal, top apps today, router CPU / memory). Beside the map: internet speed for the last 10 minutes, Wi-Fi networks, signal spread and the weakest devices, the busiest devices now, and what else is connected. Zoom, drag, fit and full screen; the radar fills the screen and keeps its size as data arrives. |
+| **Usage report** (Traffic: *All devices* / *All apps*) | Every device or every app for today, the last 7 or 30 days: the total, a share bar, a one-line summary and a ranked list (top apps per device, download / upload), filter, sort, *Online now* and **Export CSV**. Click a device for its apps or an app for its devices, and **Back** to the list. A loading bar shows how far the router read has got (the first read of every device takes ~40 s; kept 5 minutes). |
+| **Not recognised: likely sources** | The TP-Link names most traffic by app; the rest is *Not recognised* (VPNs, QUIC and other encrypted traffic). RouterDash notes when each device moves a lot of data and lines those times up with the streaming services the home looked up in AdGuard Home (SonyLIV, ZEE5, JioHotstar, Sun NXT, hoichoi and ~20 more), so the row says e.g. *Likely SonyLIV 69% · ZEE5 31%*. An estimate - it builds up from when RouterDash starts recording, and needs the AdGuard Home servers set up. |
+| **Parental Controls** (TP-Link HomeShield) | Profiles, their devices and rules, and a **Details** popup per profile: time online today, **top visited websites** (grouped by site, with time and visits) and **blocked history** (why, how many tries), each with the site's icon. The router keeps today only; week and month reports are TP-Link cloud features of the Tether app. Site icons are fetched by RouterDash straight from each site (no icon service sees the sites) and cached for 30 days. |
 | **Traffic** | **Live throughput and live traffic by client** over the last **10 / 15 / 30 (default) / 60 min** (switch in the Live Throughput card, remembered per browser; a fixed time axis that fills in from the right; each device's trend line is that window averaged into 60 points), captured every **2 s** (default) or **5 s** (switch next to it - a RouterDash setting). At 2 s only the two speed reads (WAN and per-device, ~0.4 s on the router) run every 2 s; the full sample (CPU, memory, tracking, WireGuard) stays at 5 s. The router itself refreshes its speed figures about once a second; the last hour is kept. Then: TP-Link traffic statistics for today (hourly), the last 7 days or the last 30 days: total, average, peak, chart with tooltips + table view, top devices; plus the Jio WAN counters. A **Devices / Apps** switch (shown only when the router keeps app statistics) gives the same history by app - top app, 2nd app, other apps, and traffic the router could not name kept apart as *Not recognised* - with the router's top apps (download / upload). |
 | **WireGuard** | Server state, devices, **connected clients right now** (with Disconnect), access mode, create a device → QR code + `.conf`, re-show the QR, delete. |
 | **Internet Config** (TP-Link) | The router's WAN settings in four cards, each with Edit: **IPv4** (Dynamic IP: automatic / manual DNS, MTU, host name), **IPv6** (Dynamic IP: address mode - non-temporary address keeps home devices IPv4-only, prefix delegation gives them public IPv6 - assignment, automatic / manual IPv6 DNS), **Secure DNS** (DoT / DoH / off, strict or default, up to 3 servers, with the router's own preset servers as suggestions; like the router's page, **Detect** tests each server and **Save** only turns on once every server answers - any edit locks it again; DoH entries become `https://host/dns-query` automatically and switch back to plain hosts for DoT; the save re-tests server-side and reads the list back) and **WAN MAC address** (default / this computer / custom). Saves send exactly what the router's own Internet and IPv6 pages send; the IPv4 save was tested live (unchanged values, back online in ~2 s). Changing the connection type or turning IPv6 off is left to the router's own pages, as remote access depends on them. |
@@ -72,7 +134,9 @@ Measured: Jio part of a full read ~28 s cold → ~15 s warm; a Jio firewall read
 - Activity log: `%APPDATA%\RouterDash\activity.jsonl` (newest 5000 entries; no passwords or keys)
 - Router passwords: **Windows Credential Manager**, service `RouterDash` (entries `tplink`, `jio`). Never written to disk by the app, never sent to the browser.
 - WireGuard private keys live on the router; the app only fetches a device's config when you click *QR / config*.
-- CPU / memory history (24 h): `%APPDATA%\RouterDash\routerdash.db` (SQLite).
+- CPU / memory history (24 h) and each device's busy times (35 days, for the *likely sources* estimate):
+  `%APPDATA%\RouterDash\routerdash.db` (SQLite).
+- Website icons for Parental Controls: `%APPDATA%\RouterDash\favicons` (30 days; `/data/favicons` in Docker).
 - **Docker (server mode):** everything in `/data/routerdash.db` (SQLite) and `/data/backups`; router passwords in the
   vault table, encrypted with AES-256-GCM under the master key in `/vault/master.key` (its own volume).
 
@@ -125,8 +189,12 @@ routerdash/
   serverstore.py      server-mode settings, activity log and device timeline in the database
   vault.py            AES-256-GCM vault for the router passwords (server mode)
   metrics.py          24 h CPU / memory history
+  streams.py          busy times per device and the "likely sources" estimate for Not recognised traffic
+  favicons.py         website icons for Parental Controls, fetched from each site and cached on disk
   templates/index.html
   static/app.js, static/style.css
+  static/appicons.js  app icons for the Traffic and usage report lists
+docs/screenshots-blurred/   README screenshots (personal details blurred)
 docker/
   Dockerfile          the server image (linux/amd64 + arm64)
   docker-compose.yml  paste into Portainer

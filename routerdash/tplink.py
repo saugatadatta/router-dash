@@ -410,11 +410,15 @@ class TpLink:
             for t in b["top"]:
                 if t["name"] and t["bytes"] and t["name"] != "unknow":
                     top[t["name"]] = top.get(t["name"], 0) + t["bytes"]
+        exact = self.top_devices(period) if enabled else None
         return {
             "enabled": bool(enabled), "period": period,
             "total": total, "average": average,
             "buckets": buckets, "notes": notes,
-            "top_devices": sorted(({"name": k, "bytes": v} for k, v in top.items()), key=lambda x: -x["bytes"])[:8],
+            # the router's own top-5 per period (exact, with MACs); if it can't be read, the per-hour top-two sums
+            "top_devices": exact if exact is not None else
+            sorted(({"name": k, "bytes": v} for k, v in top.items()), key=lambda x: -x["bytes"])[:8],
+            "top_exact": exact is not None,
         }
 
     def traffic_apps(self, period: str = "today") -> dict:
@@ -441,8 +445,10 @@ class TpLink:
                 "other": kib(b.get("other_app_total")),
             })
         apps, unk = [], {"bytes": 0, "down": 0, "up": 0}
+        cats = self.app_categories()
         for a in ((top or {}).get("app_list") or []) if isinstance(top, dict) else []:
-            row = {"name": a.get("name", ""), "bytes": kib(a.get("total")), "down": kib(a.get("downs")), "up": kib(a.get("ups"))}
+            row = {"name": a.get("name", ""), "bytes": kib(a.get("total")), "down": kib(a.get("downs")), "up": kib(a.get("ups")),
+                   "appid": a.get("appid"), "categories": cats.get(a.get("appid"), [])}
             if a.get("appid") == 0 or unknown(row["name"]):
                 unk = {k: unk[k] + row[k] for k in unk}
             elif row["bytes"]:
@@ -452,6 +458,368 @@ class TpLink:
             "total": kib(data.get("total_traffic")), "average": kib(data.get("average_traffic")),
             "buckets": buckets, "top_apps": sorted(apps, key=lambda x: -x["bytes"]), "unknown": unk,
         }
+
+    # ---- per-device details (Traffic > a device) -------------------------------------------------------------
+    # All from the router's own Traffic Statistics / Clients / Device Isolation / Parental Controls pages; the
+    # write formats are the ones its web UI sends (see the notes on each method).
+    @staticmethod
+    def _kib(v) -> int:
+        return int(v or 0) * 1024
+
+    def top_devices(self, period: str) -> list | None:
+        """The router's own top devices for a period (it lists 5), with MAC, download and upload, in bytes."""
+        d = self.safe("admin/traffic?form=top_list", "get_device_list", appid="all", period_index="all", period_type=period)
+        if not isinstance(d, dict) or not isinstance(d.get("dev_list"), list):
+            return None
+        out = []
+        for x in d["dev_list"]:
+            if not int(x.get("total") or 0):
+                continue
+            out.append({"mac": _mac(x.get("mac", "")), "name": "" if x.get("name") in (None, "unknow") else x.get("name", ""),
+                        "type": "" if x.get("device_type") in (None, "unknow") else x.get("device_type", ""),
+                        "bytes": self._kib(x.get("total")), "down": self._kib(x.get("downs")), "up": self._kib(x.get("ups"))})
+        return sorted(out, key=lambda x: -x["bytes"])
+
+    def known_devices(self) -> list:
+        """Every device in the router's traffic statistics (online or not) - the device picker."""
+        d = self.call("admin/traffic?form=list", "get_device_list") or {}
+        seen, out = set(), []
+        for x in d.get("dev_list") or []:
+            m = _mac(x.get("mac", ""))
+            if m and m not in seen:
+                seen.add(m)
+                out.append({"mac": m, "name": "" if x.get("name") in (None, "unknow") else x.get("name", "")})
+        return sorted(out, key=lambda x: (x["name"] or "~").lower())
+
+    def device_usage(self, mac: str, period: str) -> dict:
+        n = {"today": 24, "week": 7, "month": 30}[period]
+        d = self.call("admin/traffic?form=traffic_data", "get_device_traffic", mac=_dash(mac), period_type=period) or {}
+        return {"total": self._kib(d.get("total_traffic")), "average": self._kib(d.get("average_traffic")),
+                "buckets": [{"total": self._kib(b.get("total")), "down": self._kib(b.get("downs")), "up": self._kib(b.get("ups"))}
+                            for b in (d.get("traffic_list") or [])[:n]]}
+
+    def device_apps(self, mac: str, period: str) -> dict:
+        """The apps one device used in the period (the router lists its top 5), with categories."""
+        d = self.call("admin/traffic?form=top_list", "get_app_list", mac=_dash(mac), period_index="all", period_type=period) or {}
+        cats = self.app_categories()
+        apps, unk = [], {"bytes": 0, "down": 0, "up": 0}
+        for a in d.get("app_list") or []:
+            row = {"name": a.get("name", ""), "appid": a.get("appid"), "bytes": self._kib(a.get("total")),
+                   "down": self._kib(a.get("downs")), "up": self._kib(a.get("ups")), "categories": cats.get(a.get("appid"), [])}
+            if a.get("appid") == 0 or str(row["name"]).lower() in ("unknown", "unknow", ""):
+                unk = {k: unk[k] + row[k] for k in unk}
+            elif row["bytes"]:
+                apps.append(row)
+        return {"apps": sorted(apps, key=lambda x: -x["bytes"]), "unknown": unk}
+
+    def usage_all(self, period: str, progress=None) -> dict:
+        """Every device the router has traffic statistics for, with its use in the period, and every app the router
+        named for any of them (each device's top 5 apps, added up) - Traffic's "All devices" / "All apps". The router
+        has no full list of either, so this reads one usage + one app list per device (a few seconds); cache it.
+        progress(done, total, name), when given, is called before each device is read (the report's loading bar)."""
+        live = {_mac(c["mac"]): c for c in self.client_rates() or []}
+        devices, apps = [], {}
+        known = self.known_devices()
+        for i, d in enumerate(known):
+            c = live.get(d["mac"]) or {}
+            if progress:
+                progress(i, len(known), c.get("name") or d["name"] or d["mac"])
+            u = self.device_usage(d["mac"], period)
+            down, up = sum(b["down"] for b in u["buckets"]), sum(b["up"] for b in u["buckets"])
+            row = {"mac": d["mac"], "name": c.get("name") or d["name"], "type": c.get("type", ""), "online": bool(c),
+                   "bytes": down + up, "down": down, "up": up, "apps": []}
+            if down + up:
+                for a in self.device_apps(d["mac"], period)["apps"]:
+                    row["apps"].append(a["name"])
+                    x = apps.setdefault(a["appid"] or a["name"], {"name": a["name"], "appid": a["appid"], "categories": a["categories"],
+                                                                 "bytes": 0, "down": 0, "up": 0, "devices": 0})
+                    x["bytes"] += a["bytes"]; x["down"] += a["down"]; x["up"] += a["up"]; x["devices"] += 1  # noqa: E702
+            devices.append(row)
+        return {"period": period, "t": time.time(), "devices": sorted(devices, key=lambda x: (-x["bytes"], (x["name"] or "~").lower())),
+                "apps": sorted(apps.values(), key=lambda x: -x["bytes"])}
+
+    def app_devices(self, appid: int, period: str) -> list:
+        """Which devices used one app in the period (the router lists its top 5)."""
+        d = self.call("admin/traffic?form=top_list", "get_device_list", appid=int(appid), period_index="all", period_type=period) or {}
+        return [{"mac": _mac(x.get("mac", "")), "name": "" if x.get("name") in (None, "unknow") else x.get("name", ""),
+                 "type": "" if x.get("device_type") in (None, "unknow") else x.get("device_type", ""),
+                 "bytes": self._kib(x.get("total")), "down": self._kib(x.get("downs")), "up": self._kib(x.get("ups"))}
+                for x in d.get("dev_list") or [] if int(x.get("total") or 0)]
+
+    def app_categories(self) -> dict:
+        """app id -> the router's categories for it (its app database, ~2100 apps in 14 categories). Read once a day."""
+        if time.time() - _APP_CATS["t"] < 86400 and _APP_CATS["by_id"]:
+            return _APP_CATS["by_id"]
+        cats = self.safe("admin/smart_network?form=app_qos", "get_app_list")
+        if not isinstance(cats, list):
+            return _APP_CATS["by_id"]
+        by_id: dict = {}
+        for c in cats:
+            for a in c.get("app_list") or []:
+                by_id.setdefault(a.get("app_id"), [])
+                if c.get("name") not in by_id[a.get("app_id")]:
+                    by_id[a.get("app_id")].append(c.get("name"))
+        _APP_CATS.update(t=time.time(), by_id=by_id)
+        return by_id
+
+    def _client_rows(self) -> list:
+        raw = self.call("admin/smart_network?form=game_accelerator", "loadDevice")
+        return raw if isinstance(raw, list) else (raw or {}).get("list", []) if isinstance(raw, dict) else []
+
+    def client_controls(self, mac: str) -> dict:
+        """One device's live row from the router's client list: speed limit, priority, link, speeds."""
+        m = _mac(mac)
+        rows = self._client_rows()
+        row = next((r for r in rows if _mac(r.get("mac", "")) == m), None)
+        mx = self.call("admin/smart_network?form=client_speed_limit", "read_max") or {}
+        out = {"online": row is not None,
+               "limit_max_kbps": {"down": int(mx.get("downloadLimitMax") or 0), "up": int(mx.get("uploadLimitMax") or 0)},
+               "limit_rules_max": int(mx.get("max_rules") or 0)}
+        if row:
+            out.update({
+                "name": row.get("deviceName", ""), "ip": row.get("ip", ""), "type": row.get("deviceType", ""),
+                "band": {"wired": "Wired", "mlo": "MLO"}.get(str(row.get("deviceTag", "")).lower(), row.get("deviceTag", "")),
+                "guest": bool(row.get("isGuest")), "host": row.get("host") == "HOST",
+                "down_bps": _bps(row.get("downloadSpeed")) or 0, "up_bps": _bps(row.get("uploadSpeed")) or 0,
+                "usage": int(row.get("trafficUsage") or 0), "online_s": int(float(row.get("onlineTime") or 0)),
+                "signal": row.get("signal") if isinstance(row.get("signal"), (int, float)) and row.get("signal") < 0 else None,
+                "link_tx_mbps": round((row.get("txrate") or 0) / 1000) or None, "link_rx_mbps": round((row.get("rxrate") or 0) / 1000) or None,
+                "limit": {"on": row.get("enableLimit") == "on", "down_kbps": int(row.get("downloadLimit") or -1),
+                          "up_kbps": int(row.get("uploadLimit") or -1)},
+                "limits_in_use": sum(1 for r in rows if r.get("enableLimit") == "on"),
+                "priority": {"on": bool(row.get("enablePriority")), "period": str(row.get("timePeriod") or "-1"),
+                             "remain_s": int(row.get("remainTime") or 0)},
+            })
+        return out
+
+    LIMIT_PRESETS = {"down": (1024, 10240), "up": (200, 2048)}   # the router page's quick choices, in Kbps
+
+    def set_speed_limit(self, mac: str, on: bool, down_kbps: int, up_kbps: int) -> None:
+        """Clients > a device > Speed limit. The web UI writes {mac, enableLimit on/off, downloadLimit, uploadLimit}
+        in Kbps, -1 meaning no limit in that direction."""
+        mx = self.call("admin/smart_network?form=client_speed_limit", "read_max") or {}
+        for v, cap, what in ((down_kbps, int(mx.get("downloadLimitMax") or 0), "Download"), (up_kbps, int(mx.get("uploadLimitMax") or 0), "Upload")):
+            if v != -1 and not (1 <= v <= (cap or 10 ** 7)):
+                raise TplinkError(f"{what} limit must be between 1 Kbps and {cap // 1024} Mbps")
+        if on and down_kbps == -1 and up_kbps == -1:
+            raise TplinkError("Set a download or an upload limit (or turn the limit off)")
+        rows = self._client_rows()
+        row = next((r for r in rows if _mac(r.get("mac", "")) == _mac(mac)), None)
+        if row is None:
+            raise TplinkError("That device is not connected - the router sets speed limits on connected devices")
+        if on and row.get("enableLimit") != "on" and sum(1 for r in rows if r.get("enableLimit") == "on") >= int(mx.get("max_rules") or 64):
+            raise TplinkError(f"The router allows speed limits on {mx.get('max_rules')} devices at most")
+        self.call("admin/smart_network?form=client_speed_limit", "write", mac=row.get("mac"),
+                  enableLimit="on" if on else "off", downloadLimit=int(down_kbps), uploadLimit=int(up_kbps))
+
+    PRIORITY_PERIODS = {"1": "1 hour", "2": "2 hours", "4": "4 hours", "-1": "Always"}
+
+    @staticmethod
+    def _priority_im(r: dict, enable: bool, period: str) -> dict:
+        """The row the router UI sends for device priority (its QoS client table's toIM, timing = a period)."""
+        tag = r.get("deviceTag", "")
+        if r.get("isGuest") and re.fullmatch(r"2\.4G|5G|5G-1|5G-2|6G", str(tag)):
+            tag = f"guest_{tag}"
+        im = {"key": r.get("key"), "deviceType": r.get("deviceType"), "deviceName": r.get("deviceName"), "deviceTag": tag,
+              "mac": r.get("mac"), "downloadSpeed": r.get("downloadSpeed"), "uploadSpeed": r.get("uploadSpeed"),
+              "trafficUsage": r.get("trafficUsage"), "enablePriority": enable}
+        if r.get("status") is not None:
+            im["status"] = r.get("status")
+        im.update({"timePeriod": period, "remainTime": r.get("remainTime"), "time_mode": "period",
+                   "time_begin": r.get("time_begin") or "10:00", "time_end": r.get("time_end") or "18:00",
+                   "repeat_weeks": r.get("repeat_weeks") or "Mon,Tue,Wed,Thu,Fri", "enableLimit": r.get("enableLimit")})
+        return im
+
+    def set_priority(self, mac: str, on: bool, period: str = "-1") -> None:
+        """QoS > device priority: update {key, new, old} with the device's row before and after."""
+        if period not in self.PRIORITY_PERIODS:
+            raise TplinkError("Priority lasts 1, 2 or 4 hours, or always")
+        row = next((r for r in self._client_rows() if _mac(r.get("mac", "")) == _mac(mac)), None)
+        if row is None:
+            raise TplinkError("That device is not connected - the router sets priority on connected devices")
+        old = self._priority_im(row, bool(row.get("enablePriority")), str(row.get("timePeriod") or "-1"))
+        new = self._priority_im(row, on, period if on else str(row.get("timePeriod") or "-1"))
+        self.call("admin/smart_network?form=device_priority", "update", key=row.get("key"), new=_js(new), old=_js(old))
+
+    # ---- Device isolation (Security > IoT / device isolation) ---------------------------------------------
+    def isolation(self) -> dict:
+        en = self.call("admin/iot_security?form=enable") or {}
+        lst = self.call("admin/iot_security?form=isolated_list", "load") or []
+        main = self.safe("admin/iot_security?form=isolated_devices_main", "load") or []
+        iot = self.safe("admin/iot_security?form=isolated_devices_iot", "load") or {}
+        host = _mac((self.safe("admin/smart_network?form=get_host_info") or {}).get("host_mac", ""))
+        row = lambda x, net: {"mac": _mac(x.get("mac", "")), "name": x.get("name", ""), "type": x.get("device_type", ""),  # noqa: E731
+                              "online": x.get("online"), "network": net}
+        cands = [row(x, "main") for x in (main if isinstance(main, list) else [])]
+        if isinstance(iot, dict) and iot.get("iot_network_status"):
+            cands += [row(x, "iot") for x in iot.get("iot_device") or []]
+        return {"enabled": bool(en.get("enable")), "host_mac": host,
+                "isolated": [row(x, "") for x in (lst if isinstance(lst, list) else [])],
+                "candidates": [c for c in cands if c["mac"] != host]}
+
+    def set_isolation_enabled(self, on: bool) -> None:
+        self.call("admin/iot_security?form=enable", "write", enable=bool(on))
+
+    def isolate(self, macs: list) -> None:
+        """Add devices to the isolated list: write {mac (one per device), totalNum}, as the router page does."""
+        a = self.isolation()
+        if not a["enabled"]:
+            raise TplinkError("Turn Device Isolation on first")
+        allowed = {c["mac"] for c in a["candidates"]}
+        pick = [_mac(m) for m in macs if _mac(m) not in {x["mac"] for x in a["isolated"]}]
+        if any(m == a["host_mac"] for m in pick):
+            raise TplinkError("That is the computer running RouterDash - isolating it would cut this dashboard off.")
+        bad = [m for m in pick if m not in allowed]
+        if bad:
+            raise TplinkError("The router can't isolate " + ", ".join(bad) + " (not on its list of devices to isolate)")
+        if not pick:
+            return
+        try:
+            self.call("admin/iot_security?form=isolated_list", "write", mac=Repeat([_dash(m) for m in pick]), totalNum=len(pick))
+        except TplinkError as e:
+            if "E22011" in str(e):
+                raise TplinkError("The router's isolation list is full") from e
+            if "E22012" in str(e):
+                raise TplinkError("The router is busy - try again in a moment") from e
+            raise
+
+    def unisolate(self, mac: str) -> None:
+        self.call("admin/iot_security?form=isolated_list", "remove", mac=_dash(mac))
+
+    # ---- Parental Controls (HomeShield basic) ----------------------------------------------------------------
+    PCTRL = "admin/avira_parental_control?form=avira_pactrl"
+    PC_CATEGORIES = ["mature_content", "chat_messaging", "social", "online_shopping", "streaming_media", "file_sharing", "gaming"]
+
+    @staticmethod
+    def _hm(minutes) -> str:
+        v = int(minutes or 0)
+        return f"{v // 60:02d}:{v % 60:02d}"
+
+    @staticmethod
+    def _min(hm: str) -> str:
+        m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(hm or ""))
+        if not m:
+            raise TplinkError(f"Not a time (HH:MM): {hm}")
+        return str(int(m.group(1)) * 60 + int(m.group(2)))
+
+    def parental(self) -> dict:
+        tot = self.call(self.PCTRL, "getOwnerTotalData") or {}
+        devs = self.call(self.PCTRL, "getDevicesList") or {}
+        owners = tot.get("ownerList") or []
+        owners = list(owners.values()) if isinstance(owners, dict) else owners
+        out = []
+        for o in owners:
+            bt = o.get("bedtime") or {}
+            ev = bt.get("everyday") or {}
+            oid = str(o.get("ownerId"))
+            free = self.safe(self.PCTRL, "getFreeWebsite", ownerId=oid) or {}
+            out.append({
+                "id": oid, "name": o.get("name", ""), "age": int(o.get("age") or 0),
+                "blocked": bool(o.get("internetBlocked")), "today_online_min": int(o.get("todayOnlineTime") or 0),
+                "devices": [_mac(c.get("mac", "")) for c in (o.get("clientList") or [])],
+                "device_count": int(o.get("allDeviceCount") or len(o.get("clientList") or [])),
+                "online_count": int(o.get("onlineDeviceCount") or 0),
+                "categories": list(o.get("filterCategoriesList") or []),
+                "websites": list(o.get("filterWebsiteList") or []),
+                "allowed": list((free or {}).get("filterFreeWebsiteList") or []),
+                "bedtime": {"on": bool(bt.get("enable")), "mode": bt.get("mode", "everyday"),
+                            "from": self._hm(ev.get("bedtimeBegin")), "to": self._hm(ev.get("bedtimeEnd"))},
+            })
+        clients = devs.get("clientList") if isinstance(devs, dict) else devs
+        return {
+            "state": tot.get("state", ""),
+            "limits": {"profiles": int(tot.get("totalOwnerMax") or 16), "active": int(tot.get("availableOwnerMax") or 16),
+                       "devices": int(tot.get("clientPerOwnerMax") or 16), "websites": int(tot.get("filterWebsiteMax") or 32),
+                       "allowed": int(tot.get("filterFreeWebsiteMax") or 32)},
+            "profiles": out,
+            "devices": [{"mac": _mac(c.get("mac", "")), "name": c.get("name", ""), "type": c.get("clientType", ""),
+                         "online": bool(c.get("online")), "owner": str(c.get("ownerId"))} for c in clients or []],
+        }
+
+    def parental_details(self, oid: str) -> dict:
+        """One profile's activity today, read the way the router's own page reads it (getTodayVisitSites and
+        getBlockHistory - both read only). HomeShield Basic keeps today only; week and month reports are kept in
+        TP-Link's cloud for the Tether app (HomeShield Pro), not on the router."""
+        oid = str(oid)
+
+        def num(v) -> int:
+            try:
+                return int(float(v or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        def items(v) -> list:
+            return list(v.values()) if isinstance(v, dict) else list(v or [])
+
+        errs, got = [], {}
+        for key, op in (("vis", "getTodayVisitSites"), ("hist", "getBlockHistory")):
+            try:
+                got[key] = self.call(self.PCTRL, op, ownerId=oid) or {}
+            except Exception as e:  # noqa: BLE001 - one part failing still shows the other
+                got[key] = {}
+                errs.append(f"{'Visited websites' if key == 'vis' else 'Blocked history'}: {e}")
+        if len(errs) == 2:
+            raise TplinkError(errs[0])
+        vis, hist = got["vis"], got["hist"]
+        return {
+            "id": oid, "online_min": num(vis.get("todayOnlineTime")), "allow_min": num(vis.get("todayTotalAllowTime")),
+            "visited": [{"url": str(w.get("url", "")), "minutes": num(w.get("spendTime")), "count": num(w.get("count")),
+                         "blocked": bool(w.get("blocked"))} for w in items(vis.get("visitWebsiteList"))],
+            "blocked": [{"url": str(w.get("url", "")), "at": num(w.get("blockTime")), "category": str(w.get("category") or ""),
+                         "blocked": bool(w.get("blocked"))} for w in items(hist.get("websiteList"))],
+            "errors": errs,
+        }
+
+    def parental_save(self, p: dict) -> None:
+        """Add or edit a profile. The router page sends one addOwnerInList with the whole profile (ownerId -1 = new);
+        lists go as JSON, the bedtime as minutes since midnight (the web page sets one every-day bedtime)."""
+        cur = self.parental()
+        oid = str(p.get("id") or "-1")
+        if oid != "-1" and oid not in {x["id"] for x in cur["profiles"]}:
+            raise TplinkError("That profile is no longer on the router - reload the page")
+        if oid == "-1" and len(cur["profiles"]) >= cur["limits"]["profiles"]:
+            raise TplinkError(f"The router keeps {cur['limits']['profiles']} profiles at most")
+        name = str(p.get("name") or "").strip()
+        if not 1 <= len(name) <= 64:
+            raise TplinkError("Give the profile a name (up to 64 characters)")
+        age = int(p.get("age") or 0)
+        if not 0 <= age <= 18:
+            raise TplinkError("Age is 1-17, 18+ or prefer not to say")
+        known = {d["mac"]: d for d in cur["devices"]}
+        macs = [_mac(m) for m in p.get("devices") or []]
+        if any(m not in known for m in macs):
+            raise TplinkError("A chosen device is no longer on the router's list - reload the page")
+        if len(macs) > cur["limits"]["devices"]:
+            raise TplinkError(f"A profile holds {cur['limits']['devices']} devices at most")
+        cats = [c for c in p.get("categories") or [] if c in self.PC_CATEGORIES]
+
+        def sites(v, cap, what):
+            lst = [x.strip().lower() for x in (v or []) if str(x).strip()]
+            for x in lst:
+                if len(x) > 64 or re.search(r"[\s,]", x):
+                    raise TplinkError(f"Not a website or keyword: {x}")
+            lst = list(dict.fromkeys(lst))
+            if len(lst) > cap:
+                raise TplinkError(f"{what}: {cap} entries at most")
+            return lst
+        blocked = sites(p.get("websites"), cur["limits"]["websites"], "Blocked websites")
+        allowed = sites(p.get("allowed"), cur["limits"]["allowed"], "Always allowed websites")
+        both = set(blocked) & set(allowed)
+        if both:
+            raise TplinkError("A website can't be both blocked and always allowed: " + ", ".join(sorted(both)))
+        bt = p.get("bedtime") or {}
+        bedtime = {"enable": bool(bt.get("on")), "everyday": {"bedtimeBegin": self._min(bt.get("from") or "21:00"),
+                                                             "bedtimeEnd": self._min(bt.get("to") or "07:00")}}
+        self.call(self.PCTRL, "addOwnerInList", ownerId=oid, name=name, age=age, internetBlocked=bool(p.get("blocked")),
+                  allDeviceMac=_js([known[m]["mac"].replace(":", "-") for m in macs]),
+                  filterCategoriesList=_js(cats), filterWebsiteList=_js(blocked), bedtime=_js(bedtime),
+                  filterFreeWebsiteList=_js(allowed))
+
+    def parental_block(self, oid: str, blocked: bool) -> None:
+        self.call(self.PCTRL, "internetBlock", ownerId=str(oid), internetBlocked=bool(blocked))
+
+    def parental_delete(self, oid: str) -> None:
+        self.call(self.PCTRL, "delOwnerInList", ownerList=_js([str(oid)]))
 
     # ---- Diagnostics (System Tools > Diagnostics): ping / traceroute run on the router itself -------------
     # Same requests as the router's page: start, then "continue" about once a second until finish == 1, then stop.
@@ -1484,6 +1852,14 @@ def _check_ipv4(a: str) -> None:
             raise ValueError
     except ValueError:
         raise TplinkError(f"Not an IPv4 address: {a}") from None
+
+
+_APP_CATS: dict = {"t": 0.0, "by_id": {}}
+
+
+def _dash(m: str) -> str:
+    """MAC the way the router's traffic / client forms take it: 'A8-77-E5-..'."""
+    return _mac(m).replace(":", "-")
 
 
 def _mac(m: str) -> str:

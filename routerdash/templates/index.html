@@ -52,6 +52,7 @@
 
     <main id="content">
       <section class="tab" id="tab-overview"></section>
+      <section class="tab" id="tab-netmap" hidden></section>
       <section class="tab" id="tab-tplink" hidden></section>
       <section class="tab" id="tab-jio" hidden></section>
       <section class="tab" id="tab-traffic" hidden></section>
@@ -62,6 +63,7 @@
       <section class="tab" id="tab-internet" hidden></section>
       <section class="tab" id="tab-firewall" hidden></section>
       <section class="tab" id="tab-vpn" hidden></section>
+      <section class="tab" id="tab-parental" hidden></section>
       <section class="tab" id="tab-storage" hidden></section>
       <section class="tab" id="tab-routing" hidden></section>
       <section class="tab" id="tab-diag" hidden></section>
@@ -97,6 +99,7 @@
 
 <div id="tooltip" class="tooltip" hidden></div>
 <div id="toast" class="toast" role="status" hidden></div>
+<script src="{{ url_for('static', filename='appicons.js') }}"></script>
 <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

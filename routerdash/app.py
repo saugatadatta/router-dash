@@ -30,6 +30,7 @@ from . import metrics
 from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
+from . import streams
 from . import tplink as tplink_mod
 from .tplink import TpLink, TplinkError, rewrite_endpoint
 
@@ -104,6 +105,8 @@ CLIENT_HIST = 2000
 CLIENT_POINTS = 60         # a row's trend line: the chosen window averaged into this many points
 # A rename is held for 2 minutes so a live sample read just before the router applied it can't bring the old name back.
 RENAME_HOLD = 120
+_usage_all: dict = {}   # period -> Traffic's All devices / All apps reading (kept 5 min)
+_usage_prog: dict = {}  # period -> how far that reading has got, for the report's loading bar
 _renamed: dict = {}   # normalised MAC -> (new name, time)
 
 
@@ -168,6 +171,7 @@ def _live_loop() -> None:
                 _apply_renames(rates)
                 if full:
                     _track_tplink(rates, sample)
+                    streams.observe(rates, sample["t"])   # when each device is busy, for "Not recognised" estimates
                 _live["samples"].append(sample)
                 while _live["samples"] and sample["t"] - _live["samples"][0]["t"] > LIVE_KEEP:
                     _live["samples"].popleft()
@@ -1123,7 +1127,9 @@ def create_app(port: int) -> Flask:
                     pass
         rows = _name_jio_clients(rows)
         _track_jio(rows)
-        return jsonify(clients=rows, t=time.time(), access=_jio_access["data"], tp_mac=_tp_wan_mac())
+        ids = _tp_ids()
+        return jsonify(clients=rows, t=time.time(), access=_jio_access["data"], tp_mac=_tp_wan_mac(),
+                       tp_macs=sorted(ids[0]), tp_ips=sorted(ids[1]))
 
     @app.get("/api/jio/live")
     def jio_live():
@@ -1134,7 +1140,12 @@ def create_app(port: int) -> Flask:
                 and now - _jio_live["t_err"] >= JIO_LIVE_EVERY * 2):
             _jio_live["running"] = True
             threading.Thread(target=_refresh_jio_live, name="routerdash-jio-live", daemon=True).start()
-        return jsonify(data=_jio_live["data"], t=_jio_live["t"], running=_jio_live["running"], error=_jio_live["error"],
+        d = _jio_live["data"]
+        if d and d.get("clients"):
+            ids = _tp_ids()
+            for c in d["clients"]:
+                c["is_tplink"] = _is_tplink(c, ids)
+        return jsonify(data=d, t=_jio_live["t"], running=_jio_live["running"], error=_jio_live["error"],
                        every=JIO_LIVE_EVERY)
 
     @app.post("/api/jio/clients/name")
@@ -1482,6 +1493,230 @@ def create_app(port: int) -> Flask:
             a = t.access_state()
         note(f"{'blocked' if blocked else 'unblocked'} {b.get('name', '')} ({b.get('mac', '')}) via {how}")
         return jsonify(ok=True, access=a)
+
+    # ---- one device: usage, apps, speed limit, priority, isolation (opened from Traffic) ------------------
+    def _mac_arg(v) -> str:
+        m = str(v or "").strip().upper().replace("-", ":")
+        if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", m):
+            abort(400, "Not a MAC address")
+        return m
+
+    def _period_arg(v) -> str:
+        if v not in ("today", "week", "month"):
+            abort(400, "period must be today, week or month")
+        return v
+
+    def _device_payload(t, mac: str, period: str) -> dict:
+        iso = t.isolation()
+        acc = t.access_state()
+        blocked = acc["enabled"] and acc["mode"] == "black" and any(x["mac"] == mac for x in acc["list"])
+        return {"mac": mac, "period": period, "controls": t.client_controls(mac), "usage": t.device_usage(mac, period),
+                "apps": t.device_apps(mac, period),
+                "isolation": {"enabled": iso["enabled"], "isolated": any(x["mac"] == mac for x in iso["isolated"]),
+                              "can": any(x["mac"] == mac for x in iso["candidates"]), "host": mac == iso["host_mac"]},
+                "access": {"blocked": blocked, "mode": acc["mode"], "enabled": acc["enabled"]},
+                "names": {d["mac"]: d["name"] for d in t.known_devices()}}
+
+    @app.get("/api/tplink/device")
+    def tp_device():
+        mac, period = _mac_arg(request.args.get("mac")), _period_arg(request.args.get("period", "today"))
+        with tplink_client().session() as t:
+            return jsonify(_device_payload(t, mac, period))
+
+    @app.get("/api/tplink/device/apps")
+    def tp_device_apps():
+        """Only the apps one device used (one router read): the Network Map's popup."""
+        mac, period = _mac_arg(request.args.get("mac")), _period_arg(request.args.get("period", "today"))
+        with tplink_client().session() as t:
+            return jsonify(t.device_apps(mac, period))
+
+    @app.get("/api/traffic/all")
+    def traffic_all():
+        """Every device and every app the router knows for the period (Traffic > All devices / All apps), kept 5 min."""
+        period = _period_arg(request.args.get("period", "today"))
+        hit = _usage_all.get(period)
+        if hit and time.time() - hit["t"] < 300 and request.args.get("fresh") != "1":
+            return jsonify(hit)
+        prog = _usage_prog[period] = {"done": 0, "total": 0, "name": "", "running": True, "since": time.time()}
+        try:
+            with tplink_client().session() as t:
+                _usage_all[period] = t.usage_all(period, lambda i, n, name: prog.update(done=i, total=n, name=name))
+        finally:
+            prog.update(running=False, done=prog["total"])
+        return jsonify(_usage_all[period])
+
+    @app.get("/api/traffic/unknown-sources")
+    def unknown_sources():
+        """Likely sources of "Not recognised" traffic (see streams.py): one device (mac) or the whole home."""
+        a = request.args
+        mac = norm_mac(a.get("mac", "")) or None
+        now, period = time.time(), a.get("period", "today")
+        lt = time.localtime(now)
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        since = {"week": now - 7 * 86400, "month": now - 30 * 86400}.get(period, midnight)
+        known = [x for x in (a.get("known") or "").split("|") if x][:80]
+        try:
+            servers = _ag_pick("all")
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        terms = sorted({t for _, ts, _ in streams.SERVICES for t in ts})
+
+        def per_server(c):
+            return {term: [q["t"] for q in c.querylog(1000, term) if q["t"] >= since - streams.LEAD] for term in terms}
+        hits: dict = {}
+        errors = []
+        for s, res, err in _ag_each(servers, per_server):
+            if err:
+                errors.append(err)
+                continue
+            for term, ts in (res or {}).items():
+                hits.setdefault(term, []).extend(ts)
+        out = streams.estimate(mac, since, lambda term: hits.get(term, []), known)
+        out.update(recorded_since=streams.recorded_since(), since=since, errors=errors)
+        return jsonify(out)
+
+    @app.get("/api/traffic/all/progress")
+    def traffic_all_progress():
+        """How far the reading above has got (no router call): the usage report's loading bar."""
+        period = _period_arg(request.args.get("period", "today"))
+        return jsonify(_usage_prog.get(period) or {"done": 0, "total": 0, "name": "", "running": False})
+
+    @app.get("/api/traffic/app")
+    def traffic_app():
+        try:
+            appid = int(request.args.get("appid", ""))
+        except ValueError:
+            abort(400, "appid must be a number")
+        period = _period_arg(request.args.get("period", "today"))
+        with tplink_client().session() as t:
+            return jsonify(devices=t.app_devices(appid, period), categories=t.app_categories().get(appid, []))
+
+    @app.post("/api/tplink/device/limit")
+    @logged("tplink", "Device: speed limit")
+    def tp_device_limit():
+        b = request.get_json() or {}
+        mac = _mac_arg(b.get("mac"))
+        try:
+            down, up = int(b.get("down_kbps", -1)), int(b.get("up_kbps", -1))
+        except (TypeError, ValueError):
+            abort(400, "Limits are numbers in Kbps")
+        on = bool(b.get("on"))
+        with tplink_client().session() as t:
+            t.set_speed_limit(mac, on, down, up)
+            out = _device_payload(t, mac, _period_arg(b.get("period", "today")))
+        fmt = lambda v: "no limit" if v == -1 else f"{v / 1024:g} Mbps" if v >= 1024 else f"{v} Kbps"  # noqa: E731
+        note(f"{b.get('name') or mac}: {'on - down ' + fmt(down) + ', up ' + fmt(up) if on else 'off'}")
+        return jsonify(out)
+
+    @app.post("/api/tplink/device/priority")
+    @logged("tplink", "Device: priority")
+    def tp_device_priority():
+        b = request.get_json() or {}
+        mac, on, period = _mac_arg(b.get("mac")), bool(b.get("on")), str(b.get("lasts", "-1"))
+        with tplink_client().session() as t:
+            t.set_priority(mac, on, period)
+            out = _device_payload(t, mac, _period_arg(b.get("period", "today")))
+        note(f"{b.get('name') or mac}: {'on, ' + tplink_mod.TpLink.PRIORITY_PERIODS.get(period, period).lower() if on else 'off'}")
+        return jsonify(out)
+
+    @app.get("/api/tplink/isolation")
+    def tp_isolation():
+        with tplink_client().session() as t:
+            return jsonify(t.isolation())
+
+    @app.post("/api/tplink/isolation")
+    @logged("tplink", "Device isolation: on / off")
+    def tp_isolation_set():
+        on = bool((request.get_json() or {}).get("on"))
+        with tplink_client().session() as t:
+            t.set_isolation_enabled(on)
+            out = t.isolation()
+        note("on" if on else "off - isolated devices can reach the home network again")
+        return jsonify(out)
+
+    @app.post("/api/tplink/isolation/add")
+    @logged("tplink", "Device isolation: add")
+    def tp_isolation_add():
+        b = request.get_json() or {}
+        macs = [_mac_arg(m) for m in b.get("macs") or []]
+        if not macs:
+            abort(400, "Choose at least one device")
+        with tplink_client().session() as t:
+            t.isolate(macs)
+            out = t.isolation()
+        note(", ".join(b.get("names") or macs))
+        return jsonify(out)
+
+    @app.post("/api/tplink/isolation/remove")
+    @logged("tplink", "Device isolation: remove")
+    def tp_isolation_remove():
+        b = request.get_json() or {}
+        mac = _mac_arg(b.get("mac"))
+        with tplink_client().session() as t:
+            t.unisolate(mac)
+            out = t.isolation()
+        note(b.get("name") or mac)
+        return jsonify(out)
+
+    # ---- Parental Controls (TP-Link HomeShield basic) ------------------------------------------------------
+    @app.get("/api/parental")
+    def parental_get():
+        with tplink_client().session() as t:
+            return jsonify(t.parental())
+
+    # ---- website icons for Parental Controls' visited / blocked lists (see favicons.py) ----------------------------
+    from .favicons import FaviconCache
+    from .store import _config_dir
+    favs = FaviconCache(_config_dir() / "favicons")
+
+    @app.get("/api/favicon")
+    def favicon():
+        got = favs.get(request.args.get("d") or "")
+        if not got:
+            abort(404)
+        resp = app.response_class(got[0], mimetype=got[1])
+        resp.headers["Cache-Control"] = "private, max-age=604800"
+        return resp
+
+    @app.get("/api/parental/<oid>/details")
+    def parental_details(oid):
+        if not re.fullmatch(r"\d{1,6}", oid):
+            return jsonify(error="Not a profile id"), 400
+        with tplink_client().session() as t:
+            return jsonify(t.parental_details(oid))
+
+    @app.post("/api/parental/save")
+    @logged("tplink", "Parental Controls: profile saved")
+    def parental_save():
+        prof = (request.get_json() or {}).get("profile") or {}
+        with tplink_client().session() as t:
+            t.parental_save(prof)
+            out = t.parental()
+        bt = prof.get("bedtime") or {}
+        note(f"{prof.get('name', '')} ({'new' if str(prof.get('id') or '-1') == '-1' else 'edited'}) · "
+             f"{len(prof.get('devices') or [])} device(s) · {len(prof.get('categories') or [])} filter(s) · "
+             f"bedtime {bt.get('from')}-{bt.get('to') if bt.get('on') else 'off'}")
+        return jsonify(out)
+
+    @app.post("/api/parental/block")
+    @logged("tplink", "Parental Controls: internet access")
+    def parental_block():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            t.parental_block(str(b.get("id")), bool(b.get("blocked")))
+            out = t.parental()
+        note(f"{b.get('name', '')}: {'blocked' if b.get('blocked') else 'allowed'}")
+        return jsonify(out)
+
+    @app.post("/api/parental/delete")
+    @logged("tplink", "Parental Controls: profile deleted")
+    def parental_delete():
+        b = request.get_json() or {}
+        with tplink_client().session() as t:
+            t.parental_delete(str(b.get("id")))
+            out = t.parental()
+        note(b.get("name", ""))
+        return jsonify(out)
 
     # ---- VPN Merge (multi-VPN clients) on the TP-Link Router ------------------------------------------
     @app.get("/api/vpn")
@@ -1905,23 +2140,49 @@ def _jio_ssids() -> list:
 
 
 def _name_jio_clients(rows: list) -> list:
-    """Names kept by RouterDash (matched by MAC); the TP-Link Router's WAN port is recognised by its MAC."""
+    """Names kept by RouterDash (matched by MAC); the TP-Link Router is recognised by its MAC or IP (_is_tplink)."""
     names = store.load().get("jio_names", {})
-    tp_mac = _tp_wan_mac()
+    ids = _tp_ids()
     access = {c["mac"]: c for c in ((_jio_access["data"] or {}).get("clients") or [])}
     for c in rows:
         a = access.get(c["mac"]) or {}
         gw = a.get("name", "")
-        c["name"] = names.get(c["mac"]) or ("TP-Link Router" if c["mac"] == tp_mac else "") or gw
+        tp = _is_tplink(c, ids)
+        c["name"] = names.get(c["mac"]) or ("TP-Link Router" if tp else "") or gw
         c["auto_name"] = not names.get(c["mac"])           # not named in RouterDash (gateway / TP-Link name or none)
         c["gw_name"], c["in_access"], c["blocked"] = gw, bool(a), bool(a.get("blocked"))
-        c["is_tplink"] = c["mac"] == tp_mac
+        c["is_tplink"] = tp
     return rows
 
 
 def _tp_wan_mac() -> str:
     m = (((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("mac", "")
     return m.upper().replace("-", ":")
+
+
+def _tp_ids() -> tuple[set, set]:
+    """The TP-Link Router as the Jio Gateway sees it: its MACs (WAN and LAN) and its WAN addresses (IPv4, IPv6).
+    Saved once seen, so it is recognised straight after a restart, before the TP-Link has been read."""
+    tp = (_cache["data"] or {}).get("tplink") or {}
+    wan = tp.get("wan") or {}
+    mac = lambda v: (v or "").upper().replace("-", ":")
+    cur = {"macs": sorted({m for m in (mac(wan.get("mac")), mac(tp.get("lan_mac"))) if m}),
+           "ips": sorted({i for i in ((wan.get("ipv4") or "").strip(), (wan.get("ipv6") or "").lower()) if i and i != "0.0.0.0"})}
+    saved = store.load().get("tp_ids") or {}
+    if cur["macs"] and cur != saved:
+        try:
+            store.set_value("tp_ids", cur)
+        except Exception:  # noqa: BLE001 - only a hint for the next start
+            pass
+    use = cur if cur["macs"] else saved
+    return set(use.get("macs") or []), set(use.get("ips") or [])
+
+
+def _is_tplink(c: dict, ids: tuple[set, set] | None = None) -> bool:
+    """A Jio Gateway client is the TP-Link Router itself when its MAC or any of its addresses match."""
+    macs, ips = ids or _tp_ids()
+    return (c.get("mac", "").upper() in macs
+            or any((c.get(k) or "").lower() in ips for k in ("ipv4", "ipv6", "ip") if c.get(k)))
 
 
 def _refresh_jio_live() -> None:
@@ -2293,13 +2554,53 @@ def remote_fix(fix: str) -> str:
             t.wg_set_server(enable=True)
         return "WireGuard server restarted"
     if fix == "jio-wireguard-rule":
-        with tplink_client().session() as t:
-            port = int((t.safe("admin/wireguard?form=config") or {}).get("listen_port") or 51820)
-        with jio_client().session() as j:
-            j.ensure_service("WireGuard", "UDP", port)
-            j.add_inbound_ipv6_rule("WireGuard")
-        return f"Jio Gateway now allows UDP {port} in"
+        return fix_jio_wireguard_rule()
     raise ValueError("Unknown fix")
+
+
+def fix_jio_wireguard_rule() -> str:
+    """Let WireGuard in through the Jio Gateway, starting from what the routers say right now (not the last check):
+    - a working rule is already there: change nothing;
+    - an old WireGuard rule is there (disabled, blocking, or for an earlier IPv6 address): add a fresh rule first,
+      then delete the old one, and say so - the gateway is never left without a rule in between;
+    - none at all: add one."""
+    with tplink_client().session() as t:
+        port = int((t.safe("admin/wireguard?form=config") or {}).get("listen_port") or 51820)
+        v6 = t.safe("admin/network?form=status_ipv6") or {}
+    wan6 = (v6.get("wan_ipv6_ip6addr") or "").split("/")[0].lower()
+    wan6 = "" if wan6 in ("", "::") else wan6
+    sig = lambda r: (r["status"], r["direction"], r["service"], r["action"], r["source"], r["destination"])  # noqa: E731
+    with jio_client().session() as j:
+        services = j.services()
+        svc = {s["name"] for s in services if s["protocol"].upper() == "UDP" and _port_in(str(port), s["ports"])}
+        rules = j.rules()["ipv6"]
+        mine = [r for r in rules if r["service"] in svc and r["direction"] == "Inbound"]
+        good = [r for r in mine if r["action"].startswith("Allow") and r["status"] == "Enabled"
+                and (r["destination"] == "ANY" or r["destination"].lower() == wan6)]
+        if good:
+            return f"Jio Gateway already lets UDP {port} in (rule for {good[0]['service']} → {good[0]['destination']}) - nothing changed"
+        j.ensure_service("WireGuard", "UDP", port)
+        j.add_inbound_ipv6_rule("WireGuard")
+        if not mine:
+            return f"Jio Gateway now allows UDP {port} in"
+        # the new rule is in: now remove the old ones, re-reading after each delete (row ids move up)
+        old = [sig(r) for r in mine]
+        removed, left = [], []
+        for s in old:
+            now = next((r for r in j.rules()["ipv6"] if sig(r) == s), None)
+            if not now:
+                continue
+            try:
+                j.delete_rule("ipv6", now["id"])
+                removed.append(f"{s[2]} → {s[5]} ({s[0].lower()}, {s[3]})")
+            except Exception as e:  # noqa: BLE001
+                left.append(f"{s[2]} → {s[5]}: {e}")
+    msg = f"Found an existing WireGuard rule on the Jio Gateway that didn't work: added a new rule for UDP {port}"
+    msg += f" and deleted the old one ({'; '.join(removed)})" if removed else ""
+    if left:
+        msg += f". Could not delete: {'; '.join(left)} - remove it under Gateway Firewall"
+    activity.add("error" if left else "ok", "jio", "WireGuard rule replaced", msg)
+    return msg
 
 
 _remote_lock = threading.Lock()
