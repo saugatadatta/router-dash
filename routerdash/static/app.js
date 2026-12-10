@@ -73,6 +73,7 @@ const TABS = [
   { id: "dns", label: "SecureDNS", icon: "dns", sub: "AdGuard Home on your own servers - live query log, statistics and protection", group: "Monitor" },
   { id: "activity", label: "Activity", icon: "activity", sub: "New devices, who came and went, and network changes - both routers", group: "Monitor" },
   { id: "security", label: "Security", icon: "lock", sub: "What other networks can reach, Wi-Fi, firmware and admin access - both routers", group: "Monitor" },
+  { id: "speedtest", label: "Speed Test", icon: "zap", sub: "Internet speed over time, from scheduled tests", group: "Monitor" },
   { id: "internet", label: "Internet Config", icon: "globe", sub: "TP-Link Router internet settings: IPv4, IPv6, Secure DNS and WAN MAC address", group: "Manage" },
   { id: "firewall", label: "Gateway Firewall", icon: "shield", sub: "Jio Gateway firewall rules and custom services", group: "Manage" },
   { id: "routing", label: "Home Network", icon: "route", sub: "TP-Link Router: routing, port forwarding and fixed addresses (192.168.0.0/24 · home network)", group: "Manage" },
@@ -163,7 +164,7 @@ const kv = (rows) => `<dl class="kv">${rows.filter((r) => r && r[1] !== undefine
    (IPv6, WAN, TP-Link, JCO4032) are left exactly as written; short joining words stay lower-case. */
 const SMALL_WORDS = new Set(["a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "via", "vs"]);
 const titleCase = (s) => String(s).split(" ").map((w, i) =>
-  /[A-Z]/.test(w) || !/^[a-z]/.test(w) ? w : (i && SMALL_WORDS.has(w) ? w : w[0].toUpperCase() + w.slice(1))).join(" ");
+  /[A-Z.]/.test(w) || !/^[a-z]/.test(w) ? w : (i && SMALL_WORDS.has(w) ? w : w[0].toUpperCase() + w.slice(1))).join(" ");
 const card = (icon, title, body, extra = "", cls = "") =>
   `<div class="card ${cls}"><div class="card-head"><div class="t"><span class="chipicon">${ico(icon)}</span><h3>${esc(titleCase(title))}</h3></div>${extra}</div>${body}</div>`;
 const tileValue = (value, unit) => `${esc(value ?? "—")}${unit ? `<span class="unit">${esc(unit)}</span>` : ""}`;
@@ -182,7 +183,7 @@ const errCard = (msg) => `<div class="card"><div class="card-head"><div class="t
 
 // meter widths use inline style -> CSP blocks style attributes, so set them after render
 /* Meter widths travel as data-w (the page's CSP blocks style="..." attributes) and are applied here. */
-function applyMeters(root) { $$(".meter > i[data-w]", root).forEach((i) => { const w = parseFloat(i.dataset.w); delete i.dataset.w; if (!isNaN(w)) i.style.width = w + "%"; }); }
+function applyMeters(root) { $$(".meter > i[data-w], .lim .bar > i[data-w]", root).forEach((i) => { const w = parseFloat(i.dataset.w); delete i.dataset.w; if (!isNaN(w)) i.style.width = w + "%"; }); }
 
 
 // ---- dropdowns: every <select> is shown as RouterDash's own button + list, never the system menu --------------------
@@ -307,7 +308,7 @@ $$("select").forEach(enhanceSelect);
 function renderNav() {
   const bad = (state.summary?.checks || []).filter((c) => c.level === "bad").length;
   let group = "";
-  $("#nav").innerHTML = TABS.map((t) => {
+  $("#nav").innerHTML = TABS.filter((t) => t.id !== "speedtest" || sptOn()).map((t) => {
     const head = t.group !== group ? `<div class="nav-group">${(group = t.group)}</div>` : "";
     const remote = state.remote || (typeof live !== "undefined" ? live.remote : null);
     const secNeed = (state.security?.findings || []).filter((f) => (f.level === "bad" || f.level === "warn") && !f.acked).length;
@@ -325,6 +326,8 @@ function syncRefreshLabel() {
   b.setAttribute("aria-label", tp ? "Refresh the TP-Link Router" : "Refresh both routers"); b.title = tp ? "Refresh the TP-Link Router" : "Refresh both routers";
 }
 function showTab(id, keepScroll = false) {
+  if (id === "speedtest" && state.speed && !sptOn()) id = "overview";      // the page exists only while tests are on
+  if (!$("#tab-speedtest")) { const sec = document.createElement("section"); sec.className = "tab"; sec.id = "tab-speedtest"; sec.hidden = true; $("#tab-traffic").after(sec); }
   state.tab = id;
   const t = TABS.find((x) => x.id === id) || TABS[0];
   $("#page-title").textContent = t.label; $("#page-sub").textContent = t.sub;
@@ -336,7 +339,7 @@ function showTab(id, keepScroll = false) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), storage: () => loadStorage(), tplink: () => { loadBlocked(); loadTpWifi(); loadIsolation(); }, parental: () => loadParental(), netmap: () => nmOpen(), routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
+  const loaders = { speedtest: () => { renderSpeedtest(); loadSpeed(); }, internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), storage: () => loadStorage(), tplink: () => { loadBlocked(); loadTpWifi(); loadIsolation(); }, parental: () => loadParental(), netmap: () => nmOpen(), routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
     traffic: () => { pollLive();
       // Today's data often comes with the summary, so loadTraffic() is skipped - still learn whether Apps is offered
       if (state.traffic.appsAvail === null) loadTrafficApps();
@@ -513,7 +516,7 @@ function renderOverview(s) {
   const tiles = [
     // row 1 - connectivity and who is on the network
     internetTile(jio, jioOk, wanPort),
-    tile({ icon: "link", label: "Public IPv6", value: tp.wan?.ipv6 || "none", small: true, tone: tp.wan?.ipv6 ? "" : "bad",
+    speedTile(tp, tpOk) || tile({ icon: "link", label: "Public IPv6", value: tp.wan?.ipv6 || "none", small: true, tone: tp.wan?.ipv6 ? "" : "bad",
       meta: tpOk ? `TP-Link Router · WAN up ${esc(fmtUptime(tp.wan.uptime_s))} · LAN stays IPv4` : "" }),
     tile({ icon: "users", label: "Clients", value: tpOk ? tp.clients.length : "—", unit: "on Home Network", id: "live-clients",
       extra: tpOk ? bandBar(tp.clients.filter((c) => /5G/i.test(c.link)).length, tp.clients.filter((c) => /2\.4/i.test(c.link)).length, tp.clients.length) : "",
@@ -1561,7 +1564,7 @@ function vpnFieldsHtml(type, f = {}, editing = false) {
     <div class="two">${inp("endpoint_address", "Endpoint address", f.endpoint_address, 'required placeholder="vpn.example.com"')}${inp("endpoint_port", "Endpoint port", f.endpoint_port || "51820", 'required inputmode="numeric"')}</div>
     <div class="two">${inp("wg_dns", "DNS", f.wg_dns)}${inp("wg_dns_bk", "Secondary DNS", f.wg_dns_bk)}</div>
     <div class="two">${inp("allowed_ips", "Allowed IPs", f.allowed_ips || "0.0.0.0/0")}${inp("persistent_keepalive", "Keepalive (s)", f.persistent_keepalive || "25")}</div>
-    <div class="two">${inp("mtu", "MTU", f.mtu || "1420")}<label class="checkline"><input type="checkbox" name="nat" ${f.nat === false ? "" : "checked"}> NAT</label></div>`;
+    <div class="two">${inp("mtu", "MTU", f.mtu || "1420")}<label class="checkline at-field"><input type="checkbox" name="nat" ${f.nat === false ? "" : "checked"}> NAT</label></div>`;
   if (type === "openvpn") return `
     ${editing ? `<p class="hint">The .ovpn file stays as uploaded; to replace it, delete and re-create the profile.</p>` : `<label>.ovpn file from your VPN provider <input type="file" name="ovpn_file" accept=".ovpn,.conf" required></label>`}
     <div class="two">${inp("username", "Username (if required)", f.username, 'autocomplete="off"')}${secret("password", "Password", false)}</div>`;
@@ -1638,22 +1641,22 @@ async function pollAlerts() {
 }
 setInterval(pollAlerts, 15000);
 setTimeout(pollAlerts, 3000);
-const TL_PAGE = 20;
+const TL_PAGE = 20, DEV_PAGE = 18;
 /* Pager under a paged list: "21-40 of 312", Previous / Next, and page numbers (first, last, and two either side of
    the current one, with … in the gaps). Only when there is more than one page. */
-function pager(total, page, pages) {
+function pager(total, page, pages, act = "tl-page", size = TL_PAGE, label = "Timeline pages") {
   if (pages <= 1) return "";
   const nums = [...new Set([1, page - 2, page - 1, page, page + 1, page + 2, pages])].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
   let out = "", prev = 0;
   for (const p of nums) {
     if (p - prev > 1) out += `<span class="pgap">…</span>`;
-    out += `<button class="pnum" data-act="tl-page" data-p="${p}"${p === page ? ' aria-current="page"' : ""}>${p}</button>`;
+    out += `<button class="pnum" data-act="${act}" data-p="${p}"${p === page ? ' aria-current="page"' : ""}>${p}</button>`;
     prev = p;
   }
-  const from = (page - 1) * TL_PAGE + 1, to = Math.min(total, page * TL_PAGE);
-  return `<nav class="pager" aria-label="Timeline pages"><span class="muted small">${from}–${to} of ${total}</span>
-    <div class="pbtns"><button class="pnum wide" data-act="tl-page" data-p="${page - 1}"${page <= 1 ? " disabled" : ""} aria-label="Previous page">${ico("chev")}</button>
-    ${out}<button class="pnum wide next" data-act="tl-page" data-p="${page + 1}"${page >= pages ? " disabled" : ""} aria-label="Next page">${ico("chev")}</button></div></nav>`;
+  const from = (page - 1) * size + 1, to = Math.min(total, page * size);
+  return `<nav class="pager" aria-label="${label}"><span class="muted small">${from}–${to} of ${total}</span>
+    <div class="pbtns"><button class="pnum wide" data-act="${act}" data-p="${page - 1}"${page <= 1 ? " disabled" : ""} aria-label="Previous page">${ico("chev")}</button>
+    ${out}<button class="pnum wide next" data-act="${act}" data-p="${page + 1}"${page >= pages ? " disabled" : ""} aria-label="Next page">${ico("chev")}</button></div></nav>`;
 }
 function renderActivity() {
   const el = $("#tab-activity"); if (!el) return;
@@ -1677,6 +1680,11 @@ function renderActivity() {
   const seg = `<div class="seg" role="group">${[["all", "All"], ["devices", "Devices"], ["network", "Network"]].map(([k, l]) =>
     `<button data-act="act-filter" data-f="${k}" aria-pressed="${filt === k}">${l}</button>`).join("")}</div>`;
   const online = r.devices.filter((d) => d.online).length;
+  // Devices seen: online first, then most recently seen; paged like the timeline so both cards stay the same height
+  const devs = r.devices.slice().sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || (b.last || 0) - (a.last || 0));
+  const dPages = Math.max(1, Math.ceil(devs.length / DEV_PAGE)), dPage = Math.min(Math.max(1, state.devPage || 1), dPages);
+  state.devPage = dPage;
+  const devsPage = devs.slice((dPage - 1) * DEV_PAGE, dPage * DEV_PAGE);
   el.innerHTML = `<div class="g4">
     ${tile({ icon: "alert", label: "New devices", value: r.alerts.length, unit: "to review", tone: r.alerts.length ? "warn" : "ok", meta: r.alerts.length ? "Trust or block them below" : "Nothing new" })}
     ${tile({ icon: "users", label: "Devices online", value: online, unit: `of ${r.devices.length} seen`, meta: `${r.devices.filter((d) => d.router === "tplink" && d.online).length} TP-Link · ${r.devices.filter((d) => d.router === "jio" && d.online).length} Jio` })}
@@ -1686,14 +1694,14 @@ function renderActivity() {
   ${r.alerts.length ? `<div class="mt">${card("alert", "New devices to review", `<ul class="seclist wrap">${r.alerts.slice().reverse().map(alertRow).join("")}</ul>
       <p class="hint">Trust keeps the device as known. Block cuts it off on the router it joined (TP-Link: internet access; Jio: Client Access Control). To name it, use the TP-Link Router or Jio Gateway page.</p>`,
       `<button class="btn small" data-act="act-trust" data-mac="">${ico("check")}Trust all</button>`)}</div>` : ""}
-  <div class="g2 mt">
+  <div class="g2 mt act-two">
     ${card("activity", "Timeline", evs.length ? `<ul class="seclist wrap timeline">${evsPage.map((e) => `<li class="${e.alert && !e.ack ? "bad" : ""}">
         <span class="sicon">${ico(EV_ICON[e.kind] || "info")}</span><div><strong>${esc(e.title)}</strong>${e.detail ? `<p>${esc(e.detail)}</p>` : ""}</div>
         <span class="muted small nowrap">${esc(when(e.t))} · ${esc(ROUTER_SHORT[e.router] || "")}</span></li>`).join("")}</ul>${pager(evs.length, page, pages)}`
       : `<div class="empty">Nothing yet - events appear while RouterDash is running</div>`, seg)}
-    ${card("users", `Devices seen (${r.devices.length})`, table(["Device", "Router", "IP", "Last seen", ""], r.devices.map((d) =>
+    ${card("users", `Devices seen (${r.devices.length})`, table(["Device", "Router", "IP", "Last seen", ""], devsPage.map((d) =>
       `<tr class="${d.online ? "" : "off"}">${tdh(`<strong>${esc(d.alias || d.name || "Unnamed device")}</strong><br><span class="mono muted small">${esc(d.mac)}</span>`)}${td(ROUTER_SHORT[d.router] || d.router, "nowrap")}${td(d.ip || "—", "mono nowrap")}
-       ${td(d.online ? "online" : when(d.last), "nowrap")}${tdh(d.trusted ? chip("ok", "known") : chip("warn", "new"))}</tr>`), "No devices yet"))}
+       ${td(d.online ? "online" : when(d.last), "nowrap")}${tdh(d.trusted ? chip("ok", "known") : chip("warn", "new"))}</tr>`), "No devices yet") + pager(devs.length, dPage, dPages, "dev-page", DEV_PAGE, "Device pages"))}
   </div>`;
   fillIcons(el); applyMeters(el);
 }
@@ -2842,12 +2850,14 @@ async function loadSettings() {
         <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
+      <div class="mt" id="st-settings"></div>
       <div class="mt" id="ag-settings"></div>
       <div class="mt">${card("info", "Where things are stored", s.server
         ? kv([["Database", s.config_path, 1], ["Passwords", "RouterDash's encrypted vault (AES-256-GCM)"], ["Vault key", s.vault, 1],
               ["Collects", "around the clock, from start-up - the round button at the top stops and starts it"]])
         : kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
     wirePwGen($("#tab-settings"));
+    loadSpeedSettings();
     loadAgSettings();
   } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
 }
@@ -3006,6 +3016,7 @@ $("#content").addEventListener("click", async (e) => {
       toast(`Connected · AdGuard Home v${String(r.status.version || "").replace(/^v/, "")} · protection ${r.status.protection ? "on" : "off"}`); }); break; }
     case "act-filter": state.activityFilter = b.dataset.f; state.actPage = 1; renderActivity(); break;
     case "tl-page": state.actPage = Number(b.dataset.p); renderActivity(); $("#tab-activity .timeline")?.closest(".card")?.scrollIntoView({ block: "nearest" }); break;
+    case "dev-page": state.devPage = Number(b.dataset.p); renderActivity(); $("#tab-activity .act-two > .card:last-child")?.scrollIntoView({ block: "nearest" }); break;
     case "act-notify": try { await Notification.requestPermission(); } catch (_) {} renderActivity(); break;
     case "act-trust": run(async () => { const r = await api("/api/activity/ack", { mac: b.dataset.mac, trust: true }); state.alertCount = r.alerts.length; await loadActivity(); toast(b.dataset.mac ? "Device trusted" : "All marked as known"); }); break;
     case "act-block": { const jio = b.dataset.router === "jio";
@@ -3674,11 +3685,23 @@ function devLimitCard(r) {
   const c = r.controls, l = c.limit;
   if (!c.online || !l) return card("zap", "Speed Limit", `<p class="muted">Not connected right now. The router sets a speed limit only on a connected device.</p>`);
   const cap = c.limit_max_kbps || {};
-  return card("zap", "Speed Limit", `<div class="duo limits"><div><div class="muted">${ico("down")} Download</div><div class="value small">${esc(l.on ? kbps(l.down_kbps) : "No limit")}</div></div>
-      <div><div class="muted">${ico("up")} Upload</div><div class="value small">${esc(l.on ? kbps(l.up_kbps) : "No limit")}</div></div></div>
-    <div class="row mt"><button class="btn small" data-act="dv-limit-edit">${ico("edit")}${l.on ? "Change limits" : "Set limits"}</button></div>
-    <p class="hint">${l.on ? "On" : "Off"} · the router caps this device's speed in each direction (up to ${esc(kbps(cap.down))}). ${c.limits_in_use} of ${c.limit_rules_max} devices have a limit.</p>`,
-    swBtn(l.on, "dv-limit-toggle", "", l.on ? "Turn the speed limit off" : "Turn the speed limit on"));
+  // One panel per direction: a ring showing the cap against the most the router allows (a full, faint ring when there
+  // is no limit), the cap in figures under it, and what that means
+  const side = (dir, label, v, max) => {
+    const set = l.on && v != null && v >= 0;
+    const pct = set && max ? Math.max(1, Math.min(100, (v / max) * 100)) : 100;
+    const C = 2 * Math.PI * 44;
+    return `<div class="lim ${dir}${set ? " set" : ""}"><span class="k">${ico(dir === "d" ? "down" : "up")}${label}</span>
+      <svg class="ring" viewBox="0 0 110 110" aria-hidden="true"><circle class="tr" cx="55" cy="55" r="44"/>
+        <circle class="ar" cx="55" cy="55" r="44" stroke-dasharray="${((pct / 100) * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 55 55)"/>
+        <text x="55" y="${set ? 60 : 67}" text-anchor="middle" class="${set ? "pc" : "inf"}">${set ? `${Math.round(pct)}%` : "∞"}</text></svg>
+      <span class="v">${set ? esc(kbps(v)) : "No Limit"}</span>
+      <span class="n">${set ? `of ${esc(kbps(max))} possible` : `Full speed, up to ${esc(kbps(max))}`}</span></div>`;
+  };
+  return card("zap", "Speed Limit", `<div class="lims">${side("d", "Download", l.down_kbps, cap.down)}${side("u", "Upload", l.up_kbps, cap.up)}</div>
+    <div class="lim-foot"><p class="hint">${l.on ? "On" : "Off"} · ${c.limits_in_use} of ${c.limit_rules_max} devices have a limit.</p>
+      <button class="btn small" data-act="dv-limit-edit">${ico("edit")}${l.on ? "Change limits" : "Set limits"}</button></div>`,
+    swBtn(l.on, "dv-limit-toggle", "", l.on ? "Turn the speed limit off" : "Turn the speed limit on"), "lim-card");
 }
 function devAccessCard(r) {
   const c = r.controls, iso = r.isolation, acc = r.access, p = c.priority;
@@ -4891,6 +4914,510 @@ $("#theme-toggle").addEventListener("click", () => {
 });
 new MutationObserver(syncThemeButton).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
+// ---- Speed Test ----------------------------------------------------------------------------------------
+/* Scheduled speedtest.net tests run on the server. state.speed holds the settings and the last 62 days of
+   results; the page, the Overview's Internet Speed tile and the Settings card all draw from it. */
+const SPT = { range: "7d", prov: "all", page: 1, poll: null, loadT: 0, servers: null };
+const SPT_PROV = { ookla: "speedtest.net" };
+const SPT_RANGES = { "24h": 86400e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3 };
+const SPT_RANGE_WORD = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" };
+const SPT_EVERY = { 30: "Every 30 minutes", 60: "Every hour", 120: "Every 2 hours", 180: "Every 3 hours", 360: "Every 6 hours", 720: "Every 12 hours", 1440: "Once a day" };
+const SPT_LEN = { quick: ["Quick", 6], standard: ["Standard", 10], thorough: ["Thorough", 15] };
+const sptOn = () => state.speed?.settings?.enabled === true;
+const sptF1 = (v) => (v == null || !isFinite(v) ? "—" : v >= 100 ? Math.round(v).toString() : v.toFixed(1));
+const sptPct = (a, b) => (a == null || !b ? null : Math.round((a / b) * 100));
+const sptQ = (arr, p) => { const s = arr.filter((v) => v != null && isFinite(v)).sort((a, b) => a - b); if (!s.length) return null; const i = (s.length - 1) * p, lo = Math.floor(i); return s[lo] + (s[Math.ceil(i)] - s[lo]) * (i - lo); };
+const sptMed = (a) => sptQ(a, 0.5);
+const sptMean = (a) => { const v = a.filter((x) => x != null && isFinite(x)); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
+const sptTime = (t, long) => new Date(t).toLocaleString([], long ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+const sptHour = (h) => `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
+const sptGrade = (rise) => (rise == null ? ["—", ""] : rise < 30 ? ["A", ""] : rise < 60 ? ["B", "b"] : rise < 200 ? ["C", "c"] : ["D", "d"]);
+const sptNiceStep = (raw) => { const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-6))), n = raw / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; };
+const sptOk = (a) => a.filter((x) => !x.fail);
+function sptRows() {     // every stored row, times in ms; skipped tests are kept for the table only
+  return (state.speed?.results || []).map((r) => ({ ...r, t: r.t * 1000, fail: r.status === "failed" ? (r.error || "Test failed") : null,
+    skip: r.status === "skipped" ? (r.error || "Skipped") : null, mb: r.bytes ? r.bytes / 1e6 : null }));
+}
+function sptPlan() { const s = state.speed?.settings || {}; return { down: s.plan_down || 100, up: s.plan_up || 100 }; }
+
+async function loadSpeed(render = true) {
+  try {
+    state.speed = await api("/api/speedtest?days=62"); SPT.loadT = Date.now();
+    if (!sptOn() && state.tab === "speedtest") { showTab("overview"); return; }
+    renderNav();
+    if (state.speed.running) sptWatch();
+    if (render) {
+      if (state.tab === "speedtest") renderSpeedtest();
+      if (state.tab === "overview" && state.summary) renderOverview(state.summary);
+    }
+  } catch (e) { if (state.tab === "speedtest") $("#tab-speedtest").innerHTML = errCard(e.message); }
+}
+// while a test runs: its phase every second, then the new result
+function sptWatch() {
+  if (SPT.poll) return;
+  SPT.poll = setInterval(async () => {
+    try {
+      const s = await api("/api/speedtest/status");
+      state.speed = { ...state.speed, ...s };
+      if (!s.running) { clearInterval(SPT.poll); SPT.poll = null; await loadSpeed(); const r = sptRows().pop(); if (r) toast(r.fail ? `Speed test failed: ${r.fail}` : r.skip ? `Speed test skipped: ${r.skip}` : `Speed test: ${sptF1(r.down)} down · ${sptF1(r.up)} up Mbps`, !!r.fail); return; }
+      sptRunLine();
+    } catch (_) { /* next tick */ }
+  }, 1000);
+}
+function sptRunLine() {
+  spLive();
+  const el = $("#st-runline"), r = state.speed?.running; if (!el) return;
+  const btn = $("[data-act='st-run']", $("#tab-speedtest"));
+  if (btn) btn.disabled = !!r;
+  el.innerHTML = r ? `<span class="st-live"><i></i>Testing · ${esc(r.phase)}${r.mbps != null ? ` <b>${sptF1(r.mbps)} Mbps</b>` : ""} · ${Math.round(r.elapsed || 0)} s</span>` : sptNextText();
+}
+function sptNextText() {
+  const s = state.speed?.settings, n = state.speed?.next_t;
+  if (!s) return "";
+  return n ? `Next Test <b>${sptTime(n * 1000, n * 1000 - Date.now() > 20 * 3600e3)}</b>` : "No test scheduled in the chosen hours and days";
+}
+
+// ---- Overview tile ----
+function speedTile(tp, tpOk) {
+  if (!sptOn()) return null;
+  const rows = sptRows().filter((x) => !x.skip), day = sptOk(rows.filter((x) => x.t > Date.now() - 86400e3)), plan = sptPlan();
+  const last = [...rows].reverse().find((x) => !x.fail);
+  const d = sptMean(day.map((x) => x.down)), u = sptMean(day.map((x) => x.up));
+  const pts = rows.slice(-24), W = 240, H = 30, top = Math.max(plan.down, plan.up, ...pts.filter((x) => !x.fail).map((x) => Math.max(x.down, x.up))) * 1.05;
+  const y = (v) => (H - 2 - (Math.min(v, top) / top) * (H - 4)).toFixed(1);
+  const path = (k) => pts.map((x, i) => `${i ? "L" : "M"}${((i / Math.max(1, pts.length - 1)) * W).toFixed(1)},${x.fail ? H - 2 : y(x[k])}`).join("");
+  const v6 = tp.wan?.ipv6 ? `<br>IPv6 <span class="mono">${esc(tp.wan.ipv6)}</span>` : "";
+  const body = day.length
+    ? `<div class="value"><div class="spd-pair">
+        <div><span class="k"><i class="stk d"></i>Download</span><span class="n">${sptF1(d)}<small>Mbps</small></span></div>
+        <div><span class="k"><i class="stk u"></i>Upload</span><span class="n">${sptF1(u)}<small>Mbps</small></span></div></div></div>
+      ${pts.length > 1 ? `<svg class="spd-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><line class="p" x1="0" x2="${W}" y1="${y(plan.down)}" y2="${y(plan.down)}"/><path class="u" d="${path("up")}"/><path class="d" d="${path("down")}"/></svg>` : ""}
+      <div class="meta">24 h average of ${day.length} test${day.length === 1 ? "" : "s"}${last ? ` · last ${sptTime(last.t)}, ${sptF1(last.ping)} ms` : ""}${v6}</div>`
+    : `<div class="value small">${state.speed?.running ? "Testing now…" : "No tests yet"}</div><div class="meta">${sptNextText()}${v6}</div>`;
+  const pc = sptPct(d, plan.down);
+  return `<div class="card tile spd-tile"><div class="top"><span class="label">Internet Speed</span><span class="chipicon ${day.length ? (pc >= 80 ? "ok" : "warn") : ""}">${ico("zap")}</span></div>
+    ${body}<div class="spd-foot"><span class="meta">${pc != null ? `${pc}% of your ${sptF1(plan.down)} Mbps plan` : ""}</span><button class="btn small" type="button" data-act="st-open">Details</button></div></div>`;
+}
+
+// ---- charts ----
+function sptTip(e, html) {
+  const tip = $("#tooltip"); tip.innerHTML = html; tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = e.clientX + 16, y = e.clientY - 12;
+  if (x + w > innerWidth - 8) x = e.clientX - w - 16;
+  if (y + h > innerHeight - 8) y = innerHeight - h - 8;
+  tip.style.left = `${Math.max(8, x)}px`; tip.style.top = `${Math.max(8, y)}px`;
+}
+const sptTipHide = () => { $("#tooltip").hidden = true; };
+/* Monotone cubic path through points (no overshoot above a peak or below a dip). */
+function sptCurve(pts) {
+  const n = pts.length; if (!n) return ""; if (n < 3) return pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
+  const dx = [], m = [], t = [];
+  for (let i = 0; i < n - 1; i++) { dx[i] = pts[i + 1][0] - pts[i][0] || 1e-6; m[i] = (pts[i + 1][1] - pts[i][1]) / dx[i]; }
+  t[0] = m[0]; t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (3 * (dx[i - 1] + dx[i])) / ((2 * dx[i] + dx[i - 1]) / m[i - 1] + (dx[i] + 2 * dx[i - 1]) / m[i]);
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[i + 1], h = dx[i] / 3;
+    d += `C${(x0 + h).toFixed(1)},${(y0 + t[i] * h).toFixed(1)} ${(x1 - h).toFixed(1)},${(y1 - t[i + 1] * h).toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`;
+  }
+  return d;
+}
+
+function sptLine(el, data, series, { unit, plan, h = 260, floor = 0 }) {
+  const okd = sptOk(data);
+  if (!okd.length) { el.innerHTML = `<p class="muted small st-empty">No completed tests in this period.</p>`; return; }
+  const W = el.clientWidth || 800, H = h, L = 40, R = 12, Tp = 22, B = 26, iw = W - L - R, ih = H - Tp - B;
+  const vals = okd.flatMap((x) => series.map((s) => x[s.k])).filter((v) => v != null);
+  const top = Math.max(floor, plan || 0, sptQ(vals, 0.97) || 0) * 1.12, step = sptNiceStep(top / 4), yMax = Math.ceil(top / step) * step || 10;
+  const t0 = data[0].t, t1 = Math.max(data[data.length - 1].t, t0 + 1);
+  const pad = data.length === 1 ? iw / 2 : 0;
+  const X = (t) => L + pad + ((t - t0) / (t1 - t0)) * (iw - 2 * pad), Y = (v) => Tp + ih - (Math.min(Math.max(v, 0), yMax) / yMax) * ih;
+  const ticks = []; for (let v = 0; v <= yMax + 1e-9; v += step) ticks.push(+v.toFixed(6));
+  const span = t1 - t0, xstep = span > 8 * 86400e3 ? 5 * 86400e3 : span > 2 * 86400e3 ? 86400e3 : span > 12 * 3600e3 ? 4 * 3600e3 : span > 3 * 3600e3 ? 3600e3 : 15 * 60e3, xt = [];
+  const tz = new Date().getTimezoneOffset() * 60e3;
+  for (let t = Math.ceil((t0 - tz) / xstep) * xstep + tz; t <= t1; t += xstep) xt.push(t);
+  const has = (s) => okd.filter((x) => x[s.k] != null);
+  const win = okd.length > 400 ? 9 : okd.length > 60 ? 5 : 1;
+  const pts = (s) => { const a = has(s); return a.map((x, i) => [X(x.t), Y(win > 1 ? sptMed(a.slice(Math.max(0, i - (win >> 1)), i + (win >> 1) + 1).map((y) => y[s.k])) : x[s.k])]); };
+  const rawPts = (s) => has(s).map((x) => [X(x.t), Y(x[s.k])]);
+  const gid = `g-${el.id || Math.random().toString(36).slice(2)}`;
+  const dots = okd.length <= 40;
+  const lastOf = (s) => { const a = has(s); return a[a.length - 1]; };
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map((s) => s.name).join(" and "))} over time">
+    <defs>${series.map((s) => `<linearGradient id="${gid}-${s.c}" x1="0" x2="0" y1="0" y2="1"><stop class="s0 ${s.c}" offset="0"/><stop class="s1 ${s.c}" offset="1"/></linearGradient>`).join("")}</defs>
+    <g class="grid">${ticks.map((v) => `<line class="${v ? "" : "base"}" x1="${L}" x2="${L + iw}" y1="${Y(v)}" y2="${Y(v)}"/>`).join("")}</g>
+    <g class="ax">${ticks.map((v) => `<text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`).join("")}<text x="${L - 8}" y="${Tp - 10}" text-anchor="end">${unit}</text>
+      ${xt.map((t) => `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${span > 2 * 86400e3 ? new Date(t).toLocaleDateString([], { day: "numeric", month: "short" }) : sptTime(t)}</text>`).join("")}</g>
+    ${series.filter((s) => has(s).length > 1).map((s) => { const p = pts(s); return `<path class="ar" fill="url(#${gid}-${s.c})" d="${sptCurve(p)} L${p[p.length - 1][0].toFixed(1)},${Y(0)} L${p[0][0].toFixed(1)},${Y(0)} Z"/>`; }).join("")}
+    ${plan ? `<line class="plan" x1="${L}" x2="${L + iw}" y1="${Y(plan)}" y2="${Y(plan)}"/>` : ""}
+    ${win > 1 ? series.map((s) => `<path class="ln raw ${s.c}" d="${rawPts(s).map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("")}"/>`).join("") : ""}
+    ${series.map((s) => `<path class="ln ${s.c}" d="${sptCurve(pts(s))}"/>`).join("")}
+    ${dots ? series.map((s) => has(s).slice(0, -1).map((x) => `<circle class="dot ${s.c}" cx="${X(x.t)}" cy="${Y(x[s.k])}" r="3"/>`).join("")).join("") : ""}
+    ${series.map((s) => { const x = lastOf(s); return x ? `<circle class="halo ${s.c}" cx="${X(x.t)}" cy="${Y(x[s.k])}" r="9"/><circle class="dot last ${s.c}" cx="${X(x.t)}" cy="${Y(x[s.k])}" r="4.5"/>` : ""; }).join("")}
+    ${data.filter((x) => x.fail).map((x) => `<path class="fail" d="M${X(x.t) - 4},${Y(0) - 4} l8,8 m0,-8 l-8,8"/>`).join("")}
+    <line class="xh" x1="0" x2="0" y1="${Tp}" y2="${Tp + ih}" visibility="hidden"/>
+    <g class="foc" visibility="hidden">${series.map((s) => `<circle class="dot foc ${s.c}" data-k="${s.k}" r="5"/>`).join("")}</g>
+    <rect class="hov" x="${L}" y="${Tp}" width="${iw}" height="${ih}"/></svg>`;
+  const rect = $(".hov", el), xh = $(".xh", el), foc = $(".foc", el);
+  rect.addEventListener("mousemove", (e) => {
+    const b = el.getBoundingClientRect(), mx = (e.clientX - b.left) * (W / b.width);
+    let best = data[0]; for (const x of data) if (Math.abs(X(x.t) - mx) < Math.abs(X(best.t) - mx)) best = x;
+    xh.setAttribute("x1", X(best.t)); xh.setAttribute("x2", X(best.t)); xh.setAttribute("visibility", "visible");
+    foc.setAttribute("visibility", best.fail ? "hidden" : "visible");
+    $$("circle", foc).forEach((c) => { const v = best[c.dataset.k]; c.setAttribute("cx", X(best.t)); c.setAttribute("cy", Y(v ?? 0)); c.setAttribute("visibility", v == null ? "hidden" : "inherit"); });
+    sptTip(e, `<div class="tiprow head"><span>${sptTime(best.t, true)}</span></div>` + (best.fail
+      ? `<div class="tiprow"><span>Test Failed</span><b>${esc(best.fail)}</b></div>`
+      : series.map((s) => `<div class="tiprow"><span><i class="stk ${s.c}"></i>${s.name}</span><b>${sptF1(best[s.k])} ${unit}</b></div>`).join("")
+        + (best.server ? `<div class="st-tnote">${esc(best.server)}${best.via ? ` · ${esc(best.via)}` : ""}</div>` : "")));
+  });
+  rect.addEventListener("mouseleave", () => { sptTipHide(); xh.setAttribute("visibility", "hidden"); foc.setAttribute("visibility", "hidden"); });
+}
+
+/* Servers list: scrolls inside a card as tall as the Latency card, with no scrollbar. A blinking down arrow at the
+   bottom shows there is more below, an up arrow at the top shows there is more above. Hovering an arrow glides the list
+   that way; clicking jumps most of a card's height. */
+function sptSrvScroll() {
+  const wrap = $("#tab-speedtest .sp-srvwrap"), box = wrap && $(".sp-srvs", wrap);
+  if (!box || box.dataset.wired) return;
+  box.dataset.wired = "1";
+  const up = $(".sp-more.up", wrap), dn = $(".sp-more.dn", wrap);
+  let raf = 0;
+  const sync = () => {
+    const max = box.scrollHeight - box.clientHeight;
+    up.hidden = !(max > 2 && box.scrollTop > 2);
+    dn.hidden = !(max > 2 && box.scrollTop < max - 2);
+    wrap.classList.toggle("fade-top", !up.hidden);
+    wrap.classList.toggle("fade-bot", !dn.hidden);
+  };
+  const stop = () => { cancelAnimationFrame(raf); raf = 0; };
+  const glide = (dir) => {
+    const step = () => {
+      const max = box.scrollHeight - box.clientHeight;
+      box.scrollTop = Math.min(max, Math.max(0, box.scrollTop + dir * 2.5));
+      if ((dir > 0 && box.scrollTop >= max - 1) || (dir < 0 && box.scrollTop <= 0)) { stop(); sync(); return; }
+      raf = requestAnimationFrame(step);
+    };
+    stop(); raf = requestAnimationFrame(step);
+  };
+  for (const [btn, dir] of [[up, -1], [dn, 1]]) {
+    btn.addEventListener("mouseenter", () => glide(dir));
+    btn.addEventListener("mouseleave", stop);
+    btn.addEventListener("click", () => { stop(); box.scrollBy({ top: dir * box.clientHeight * 0.8, behavior: "smooth" }); });
+  }
+  box.addEventListener("scroll", sync, { passive: true });
+  sync();
+  new ResizeObserver(sync).observe(box);
+}
+function sptHeat(el, rows) {
+  const data = sptOk(rows.filter((x) => x.t > Date.now() - 30 * 86400e3 && (SPT.prov === "all" || x.provider === SPT.prov)));
+  if (!data.length) { el.innerHTML = `<p class="muted small st-empty">The grid fills in as tests run at different hours.</p>`; return; }
+  const g = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => []));
+  data.forEach((x) => { const d = new Date(x.t); g[(d.getDay() + 6) % 7][d.getHours()].push(x); });
+  const avg = g.map((r) => r.map((c) => sptMean(c.map((x) => x.down)))), overall = sptMed(data.map((x) => x.down));
+  const all = avg.flat().filter((v) => v != null), lo = Math.min(...all), hi = Math.max(...all);
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], full = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  el.innerHTML = `<div class="st-heat">${avg.map((r, di) => `<div class="dl">${days[di]}</div>${r.map((v, h) => v == null ? `<div class="c none"></div>`
+      : `<div class="c" data-v="${v}" data-d="${di}" data-h="${h}"></div>`).join("")}`).join("")}
+    <div></div>${Array.from({ length: 24 }, (_, h) => `<div class="hl">${h % 3 ? "" : h}</div>`).join("")}</div>
+    <div class="st-heat-scale"><span>${sptF1(lo)} Mbps</span><span class="g"></span><span>${sptF1(hi)} Mbps</span><span class="push">download by hour of day · last 30 days</span></div>`;
+  // darker = faster; the slowest cells stay faint, so slow evenings show as a pale band
+  $$(".c[data-v]", el).forEach((c) => {
+    const f = (c.dataset.v - lo) / Math.max(1, hi - lo);
+    c.style.background = `color-mix(in srgb, var(--series-1) ${Math.round(14 + f * 86)}%, var(--panel-3))`;
+    const show = (e) => {
+      const di = +c.dataset.d, h = +c.dataset.h, cell = g[di][h], v = +c.dataset.v, diff = Math.round((v / overall - 1) * 100);
+      const ping = sptMed(cell.map((x) => x.ping)), low = Math.min(...cell.map((x) => x.down));
+      sptTip(e, `<div class="tiprow head"><span>${full[di]}s · ${sptHour(h)} – ${sptHour((h + 1) % 24)}</span></div>
+        <div class="tiprow"><span><i class="stk d"></i>Download</span><b>${sptF1(v)} Mbps</b></div>
+        <div class="tiprow"><span><i class="stk u"></i>Upload</span><b>${sptF1(sptMean(cell.map((x) => x.up)))} Mbps</b></div>
+        ${ping != null ? `<div class="tiprow"><span>Ping</span><b>${sptF1(ping)} ms</b></div>` : ""}
+        <div class="tiprow"><span>Slowest Test</span><b>${sptF1(low)} Mbps</b></div>
+        <div class="tiprow"><span>Tests</span><b>${cell.length}</b></div>
+        <div class="st-tnote ${diff <= -10 ? "bad" : diff >= 3 ? "good" : ""}">${diff === 0 ? "Same as your typical speed" : `${Math.abs(diff)}% ${diff < 0 ? "slower" : "faster"} than your typical ${sptF1(overall)} Mbps`}</div>`);
+      c.classList.add("on");
+    };
+    c.addEventListener("mouseenter", show); c.addEventListener("mousemove", show);
+    c.addEventListener("mouseleave", () => { sptTipHide(); c.classList.remove("on"); });
+  });
+}
+
+// ---- page ----
+/* A dial: a 240° arc filled to the speed, on a scale that reaches 125% of the plan (or the speed, if faster).
+   The tick marks the plan. The fill is set from JS (stroke-dashoffset), so it animates while a test runs. */
+const SP_SWEEP = 240;
+function spArc(cx, cy, r, a0, a1) {
+  const pt = (a) => { const t = ((a - 90) * Math.PI) / 180; return [cx + r * Math.cos(t), cy + r * Math.sin(t)]; };
+  const [x0, y0] = pt(a0), [x1, y1] = pt(a1);
+  return `M${x0.toFixed(2)},${y0.toFixed(2)} A${r},${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)},${y1.toFixed(2)}`;
+}
+function spDial(kind, label, value, plan, sub) {
+  const max = Math.max(plan * 1.25, value || 0), a0 = -SP_SWEEP / 2, planA = a0 + (plan / max) * SP_SWEEP;
+  const tick = (a, r1, r2) => { const t = ((a - 90) * Math.PI) / 180; return `M${(100 + r1 * Math.cos(t)).toFixed(2)},${(100 + r1 * Math.sin(t)).toFixed(2)} L${(100 + r2 * Math.cos(t)).toFixed(2)},${(100 + r2 * Math.sin(t)).toFixed(2)}`; };
+  const minor = Array.from({ length: 25 }, (_, i) => tick(a0 + (i / 24) * SP_SWEEP, 90, i % 6 ? 86 : 83)).join(" ");
+  return `<figure class="sp-dial ${kind}" data-kind="${kind}" data-max="${max}">
+    <svg viewBox="0 0 200 172" aria-hidden="true">
+      <path class="ticks" d="${minor}"/>
+      <path class="track" d="${spArc(100, 100, 72, a0, a0 + SP_SWEEP)}"/>
+      <path class="fill" pathLength="100" d="${spArc(100, 100, 72, a0, a0 + SP_SWEEP)}"/>
+      <path class="plan" d="${tick(planA, 62, 86)}"/>
+      <text class="plan-t" x="${(100 + 99 * Math.cos(((planA - 90) * Math.PI) / 180)).toFixed(1)}" y="${(100 + 99 * Math.sin(((planA - 90) * Math.PI) / 180) + 3).toFixed(1)}" text-anchor="middle">plan</text>
+    </svg>
+    <figcaption><span class="k">${kind === "d" ? "↓" : "↑"} ${label}</span><span class="v">${sptF1(value)}</span><span class="u">Mbps</span><span class="s">${sub}</span></figcaption>
+  </figure>`;
+}
+function spDialSet(fig, value) {      // fill a dial (animated by CSS)
+  if (!fig) return;
+  const max = +fig.dataset.max, f = value == null ? 0 : Math.max(0, Math.min(1, value / max));
+  const fill = $(".fill", fig); fill.style.strokeDasharray = "100 100"; fill.style.strokeDashoffset = String(100 - f * 100);
+}
+// while a test runs, the dials show it live
+function spLive() {
+  const r = state.speed?.running, hero = $(".sp-hero"); if (!hero) return;
+  hero.classList.toggle("running", !!r);
+  if (!r) return;
+  if (r.phase === "download" && r.mbps != null) SPT.liveDown = r.mbps;
+  const d = $(".sp-dial.d", hero), u = $(".sp-dial.u", hero);
+  const show = (fig, v, note) => { $(".v", fig).textContent = sptF1(v); $(".s", fig).textContent = note; spDialSet(fig, v); };
+  if (r.phase === "download") { show(d, r.mbps, "measuring…"); show(u, null, "next"); }
+  else if (r.phase === "upload") { show(d, SPT.liveDown, "done"); show(u, r.mbps, "measuring…"); }
+  else { show(d, null, r.phase || "starting"); show(u, null, "next"); }
+}
+function renderSpeedtest() {
+  const root = $("#tab-speedtest"); if (!root) return;
+  if (!state.speed) { root.innerHTML = `<div class="card"><p class="muted">Loading speed tests…</p></div>`; return; }
+  const plan = sptPlan(), s = state.speed.settings, all = sptRows(), T = all.filter((x) => !x.skip);
+  const now = Date.now(), span = SPT_RANGES[SPT.range];
+  const cur = T.filter((x) => x.t > now - span), prev = T.filter((x) => x.t > now - 2 * span && x.t <= now - span);
+  const c = sptOk(cur), p = sptOk(prev), last = [...T].reverse().find((x) => !x.fail);
+  const D = c.map((x) => x.down), U = c.map((x) => x.up), mD = sptMed(D), mU = sptMed(U);
+  const cv = (a) => { const m = sptMean(a); return a.length > 2 && m ? Math.sqrt(sptMean(a.map((v) => (v - m) ** 2))) / m : null; };
+  const steady = (a) => { const v = cv(a); return v == null ? "—" : v < 0.08 ? "Very Steady" : v < 0.15 ? "Steady" : v < 0.25 ? "Uneven" : "Erratic"; };
+  const tr = (a, b) => { const mb = sptMed(b), ma = sptMed(a); return mb && ma != null ? ((ma - mb) / mb) * 100 : null; };
+  const trD = tr(D, p.map((x) => x.down)), trU = tr(U, p.map((x) => x.up));
+  const meet = (a, k) => (a.length ? sptPct(a.filter((x) => x[k] >= plan[k] * 0.8).length, a.length) : null);
+  const fails = cur.filter((x) => x.fail);
+  const idle = sptMed(c.map((x) => x.ping)), loaded = sptMed(c.map((x) => x.loaded));
+  const rise = idle != null && loaded != null ? Math.max(0, loaded - idle) : null, [gr, gc] = sptGrade(rise);
+  const month = sptOk(T.filter((x) => x.t > now - 30 * 86400e3));
+  const byH = Array.from({ length: 24 }, (_, h) => sptMean(month.filter((x) => new Date(x.t).getHours() === h).map((x) => x.down)));
+  const known = byH.map((v, h) => [v, h]).filter(([v]) => v != null);
+  const slowH = known.length ? known.reduce((a, b) => (b[0] < a[0] ? b : a))[1] : null;
+  const eve = sptMean(byH.slice(19, 24)), rest = sptMean(byH.slice(0, 19)), eveDrop = eve != null && rest ? Math.round((1 - eve / rest) * 100) : null;
+  const rw = SPT_RANGE_WORD[SPT.range], pd = sptPct(mD, plan.down), pu = sptPct(mU, plan.up);
+  const verdict = mD == null ? ["No tests yet", `The first speedtest.net test runs ${sptNextText().replace(/<[^>]+>/g, "").replace(/^Next Test /, "at ") || "soon"}.`]
+    : mD >= plan.down * 0.85 ? ["On plan", `Typically ${sptF1(mD)} down and ${sptF1(mU)} up over the last ${rw}: ${pd}% of the ${sptF1(plan.down)} Mbps you pay for.`]
+    : mD >= plan.down * 0.6 ? ["A little under plan", `Typically ${sptF1(mD)} down and ${sptF1(mU)} up over the last ${rw}: ${pd}% of the ${sptF1(plan.down)} Mbps you pay for.`]
+    : ["Well under plan", `Typically ${sptF1(mD)} down over the last ${rw}: only ${pd}% of the ${sptF1(plan.down)} Mbps you pay for.`];
+  const tone = mD == null ? "" : mD >= plan.down * 0.85 ? "good" : mD >= plan.down * 0.6 ? "warn" : "bad";
+  const ins = [
+    eveDrop == null || known.length < 6 ? ["", "clock", "Times of day", "Not enough tests at different hours yet to compare them."]
+      : eveDrop >= 10 ? ["warn", "clock", `Evenings ${eveDrop}% slower`, `7–11 pm averages ${sptF1(eve)} Mbps against ${sptF1(rest)} the rest of the day; the slowest hour is ${sptHour(slowH)}.`]
+      : ["good", "clock", "No evening slowdown", `Speeds hold within ${Math.abs(eveDrop)}% across the day.`],
+    rise == null ? ["", "activity", "Busy-line latency", "No ping-under-load readings yet."]
+      : rise < 5 ? ["good", "activity", "Latency holds under load", `Ping stays at about ${sptF1(idle)} ms even while the line is full. Calls and games stay smooth during big downloads.`]
+      : [rise < 60 ? "good" : "warn", "activity", `Latency +${Math.round(rise)} ms under load`, rise < 30 ? "Calls and games stay smooth during big downloads." : rise < 60 ? "Video calls may stutter a little while someone downloads." : "Calls and games will lag while the line is busy."],
+    trD == null ? ["", "chart", "Trend", `Not enough history to compare with the previous ${rw} yet.`]
+      : [trD >= -3 ? "good" : "warn", "chart", `Download ${trD >= 0 ? "up" : "down"} ${Math.abs(trD).toFixed(0)}%`, `Against the previous ${rw}${trU != null ? `; upload ${trU >= 0 ? "up" : "down"} ${Math.abs(trU).toFixed(0)}%` : ""}.`],
+    fails.length ? ["bad", "info", `${fails.length} failed test${fails.length > 1 ? "s" : ""}`, `Latest ${sptTime(fails[fails.length - 1].t, true)}: ${esc(fails[fails.length - 1].fail)}.`]
+      : ["good", "check", "No outages", cur.length ? `All ${cur.length} test${cur.length === 1 ? "" : "s"} in the last ${rw} completed.` : "No tests in this period yet."],
+  ];
+  const insIco = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+  const bySrv = {}; cur.forEach((x) => { if (x.server) (bySrv[x.server] ||= []).push(x); });
+  const srvTop = Math.max(plan.down, ...c.map((x) => x.down));
+  const srvRows = Object.entries(bySrv).sort((a, b) => b[1].length - a[1].length || (b[1][b[1].length - 1]?.t || 0) - (a[1][a[1].length - 1]?.t || 0)).map(([name, a]) => { const o = sptOk(a), md = sptMed(o.map((x) => x.down));
+    return `<div class="sp-srv"><div class="n"><b>${esc(name.split(" · ")[0])}</b><small>${esc(name.split(" · ")[1] || "")}${a[0].km != null ? ` · ${Math.round(a[0].km)} km` : ""} · ${a.length} test${a.length === 1 ? "" : "s"}${a.length > o.length ? ` · ${a.length - o.length} failed` : ""}</small></div>
+      <div class="bar"><i class="stk d" data-w="${md == null ? 0 : Math.min(100, (md / srvTop) * 100)}"></i></div>
+      <div class="f">${sptF1(md)}<small>↓</small></div><div class="f">${sptF1(sptMed(o.map((x) => x.up)))}<small>↑</small></div><div class="f">${sptF1(sptMed(o.map((x) => x.ping)))}<small>ms</small></div></div>`; }).join("");
+  const table = all.filter((x) => x.t > now - span).reverse(), ST_PAGE = 10;
+  const tPages = Math.max(1, Math.ceil(table.length / ST_PAGE)), tPage = Math.min(Math.max(1, SPT.page || 1), tPages); SPT.page = tPage;
+  const rows = table.slice((tPage - 1) * ST_PAGE, tPage * ST_PAGE);
+  const fig = (k, a, b, fmt = sptF1, note = "") => `<div class="sp-fig"><span class="k">${esc(titleCase(k))}</span><span class="v">${a == null && b == null ? `<span class="muted">—</span>` : `${fmt(a)}<small>↓</small> ${fmt(b)}<small>↑</small>`}</span>${note ? `<span class="n">${note}</span>` : ""}</div>`;
+  const trF = (v) => (v == null ? "—" : `<span class="${v >= 0 ? "trend-up" : "trend-dn"}">${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(0)}%</span>`);
+  const pctF = (v) => (v == null ? "—" : `${v}%`);
+  const lp = (k) => (last ? sptPct(last[k], plan[k]) : null);
+  const relPct = cur.length ? sptPct(c.length, cur.length) : null;
+
+  root.innerHTML = `<div class="spt">
+  <section class="sp-hero ${tone}">
+    <div class="sp-dials">
+      ${spDial("d", "Download", last?.down, plan.down, last ? `${lp("down")}% of plan` : "no test yet")}
+      ${spDial("u", "Upload", last?.up, plan.up, last ? `${lp("up")}% of plan` : "no test yet")}
+    </div>
+    <div class="sp-verdict">
+      <div class="sp-when">${last ? `Latest Test · ${sptTime(last.t, true)} · ${esc(last.server || "")}${last.via ? ` · ${esc(last.via)}` : ""}` : "speedtest.net"}<span class="sp-livetag"><i></i>Testing Now</span></div>
+      <h2 class="sp-head">${esc(titleCase(verdict[0]))}</h2>
+      <p class="sp-lede">${verdict[1]}</p>
+      <dl class="sp-facts">
+        <div><dt>Ping</dt><dd>${sptF1(last?.ping)}<small>ms</small></dd><span>jitter ${sptF1(last?.jitter)} ms</span></div>
+        <div><dt>Under Load</dt><dd>${sptF1(last?.loaded)}<small>ms</small><b class="st-grade ${gc}" title="Responsiveness: how much ping rises while the line is full">${gr}</b></dd><span>${rise == null ? "not measured" : rise < 5 ? "no rise while busy" : `+${Math.round(rise)} ms while busy`}</span></div>
+        <div><dt>Reliability</dt><dd>${relPct == null ? "—" : relPct}<small>${relPct == null ? "" : "%"}</small></dd><span>${c.length} of ${cur.length} completed</span></div>
+        <div><dt>Plan Delivered</dt><dd>${pd == null ? "—" : pd}<small>${pd == null ? "" : "%"}</small></dd><span>typical, of ${sptF1(plan.down)}/${sptF1(plan.up)} Mbps</span></div>
+      </dl>
+      <div class="sp-act"><button class="btn primary" type="button" data-act="st-run"${state.speed.running ? " disabled" : ""}>${ico("zap")}Run Test Now</button><span class="st-next" id="st-runline"></span></div>
+    </div>
+  </section>
+
+  <div class="sp-bar"><h3>History</h3><span class="muted small">${esc(SPT_EVERY[s.every_min] || "Scheduled")} · speedtest.net · run from the computer RouterDash runs on</span>
+    <div class="seg" role="group" aria-label="Period">${Object.keys(SPT_RANGES).map((r) => `<button type="button" data-act="st-range" data-range="${r}" aria-pressed="${SPT.range === r}">${{ "24h": "24 Hours", "7d": "7 Days", "30d": "30 Days" }[r]}</button>`).join("")}</div></div>
+
+  <div class="card sp-main">
+    <div class="sp-figs">
+      ${fig("Typical", mD, mU, sptF1, `median of ${c.length} test${c.length === 1 ? "" : "s"}`)}
+      ${fig("Bad hour", sptQ(D, 0.1), sptQ(U, 0.1), sptF1, "1 test in 10 was slower")}
+      ${fig("Best", D.length ? Math.max(...D) : null, U.length ? Math.max(...U) : null)}
+      ${fig("Reaches 80% of plan", meet(c, "down"), meet(c, "up"), pctF)}
+      ${fig("Trend", trD, trU, trF, `vs the previous ${rw}`)}
+      <div class="sp-fig"><span class="k">Consistency</span><span class="v sm">${steady(D)}</span><span class="n">Download · Upload ${steady(U)}</span></div>
+    </div>
+    <div class="legend st-legend"><span><i class="stk d"></i>Download</span><span><i class="stk u"></i>Upload</span><span><i class="dash"></i>Your Plan</span><span class="st-failkey">✕ Failed Test</span></div>
+    <div class="chart st-chart" id="st-ch-speed"></div>
+  </div>
+
+  <div class="sp-two">
+    ${card("sparkle", "What the tests say", `<ul class="sp-ins">${ins.map(([cls, i, h, t]) => `<li class="${cls}"><span class="ic">${insIco(i)}</span><div><b>${titleCase(h)}</b><span>${t}</span></div></li>`).join("")}</ul>`)}
+    ${card("calendar", "When it's fast and slow", `<div id="st-ch-heat"></div>`)}
+  </div>
+  <div class="sp-two">
+    ${card("radar", "Latency", `<div class="legend st-legend"><span><i class="stk l"></i>Ping Under Load</span><span><i class="stk i"></i>Idle Ping</span></div><div class="chart st-chart" id="st-ch-lat"></div>`)}
+    ${card("globe", "Servers", srvRows ? `<div class="sp-srvwrap"><div class="sp-srvs">${srvRows}</div>
+        <button class="sp-more up" type="button" aria-label="Scroll the server list up" hidden>${ico("chev")}</button><button class="sp-more dn" type="button" aria-label="Scroll the server list down" hidden>${ico("chev")}</button></div><p class="muted small st-note">Medians, last ${rw}. Each test uses the nearby server with the lowest ping; one that reads much lower than the rest points at that server, not your line.</p>`
+      : `<p class="muted small">No tests in the last ${rw}.</p>`, "", "sp-srvcard")}
+  </div>
+  <div class="mt">${card("logs", "All results", table.length ? `<div class="tablewrap"><table class="st-res"><thead><tr><th>Time</th><th>Server</th><th class="num">Download</th><th class="num">Upload</th><th class="num">Ping</th><th class="num">Jitter</th><th class="num">Under Load</th><th class="num">Data</th></tr></thead><tbody>
+    ${rows.map((x) => x.fail || x.skip ? `<tr class="${x.fail ? "failrow" : "skiprow"}"><td>${sptTime(x.t, true)}</td><td colspan="7">${x.fail ? "Failed" : "Skipped"}: ${esc(x.fail || x.skip)}</td></tr>`
+      : `<tr><td>${sptTime(x.t, true)}${x.trigger === "manual" ? ` <span class="muted small">· manual</span>` : ""}</td><td><span class="st-src">${esc(x.server || "")}${x.via ? ` · ${esc(x.via)}` : ""}</span></td>
+        <td class="num ${x.down < plan.down * 0.8 ? "below" : ""}">${sptF1(x.down)}</td><td class="num ${x.up < plan.up * 0.8 ? "below" : ""}">${sptF1(x.up)}</td>
+        <td class="num">${sptF1(x.ping)}</td><td class="num">${sptF1(x.jitter)}</td><td class="num">${sptF1(x.loaded)}</td><td class="num">${x.mb != null ? `${Math.round(x.mb)} MB` : "—"}</td></tr>`).join("")}</tbody></table></div>
+    ${pager(table.length, tPage, tPages, "st-page", ST_PAGE, "Result pages")}<p class="muted small st-note">Speeds below 80% of your plan are marked.</p>`
+    : `<p class="muted small">No tests in this period yet. ${sptNextText()}.</p>`,
+    table.length ? `<div class="row"><button class="btn small" type="button" data-act="st-csv">${ico("download")}Export CSV</button></div>` : "")}</div></div>`;
+
+  $$("[data-w]", root).forEach((i) => { i.style.width = `${i.dataset.w}%`; });
+  // the dials sweep up to the latest result
+  $$(".sp-dial", root).forEach((f) => spDialSet(f, 0));
+  requestAnimationFrame(() => requestAnimationFrame(() => { spDialSet($(".sp-dial.d", root), last?.down); spDialSet($(".sp-dial.u", root), last?.up); spLive(); }));
+  sptRunLine();
+  sptLine($("#st-ch-speed"), cur, [{ k: "down", c: "d", name: "Download", area: true }, { k: "up", c: "u", name: "Upload" }], { unit: "Mbps", plan: plan.down, h: 260 });
+  sptLine($("#st-ch-lat"), cur, [{ k: "loaded", c: "l", name: "Under Load" }, { k: "ping", c: "i", name: "Idle" }], { unit: "ms", h: 230, floor: 20 });
+  sptSrvScroll();
+  sptHeat($("#st-ch-heat"), T);
+}
+function sptCsv() {
+  const now = Date.now(), span = SPT_RANGES[SPT.range];
+  const rows = sptRows().filter((x) => x.t > now - span && (SPT.prov === "all" || x.provider === SPT.prov));
+  const q = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const csv = [["time", "status", "server", "via", "download_mbps", "upload_mbps", "ping_ms", "jitter_ms", "loaded_ping_ms", "data_mb", "trigger", "note"].join(","),
+    ...rows.map((x) => [new Date(x.t).toISOString(), x.status, x.server, x.via, x.down, x.up, x.ping, x.jitter, x.loaded, x.mb != null ? x.mb.toFixed(1) : "", x.trigger, x.error].map(q).join(","))].join("\n");
+  const l = document.createElement("a"); l.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); l.download = `speedtests-${SPT.range}.csv`; l.click();
+  setTimeout(() => URL.revokeObjectURL(l.href), 5000);
+}
+
+// ---- Settings card ----
+function sptSlotsPerDay(s) {
+  const hm = (v) => { const [h, m] = String(v).split(":").map(Number); return h * 60 + m; };
+  const lo = hm(s.from), hi = hm(s.to), inside = (m) => (lo <= hi ? m >= lo && m <= hi : m >= lo || m <= hi);
+  const c = s.every_min < 60 ? Array.from({ length: 24 * 60 / s.every_min }, (_, i) => (i * s.every_min + (s.minute % s.every_min)))
+    : Array.from({ length: 24 }, (_, h) => h).filter((h) => (h - Math.floor(lo / 60)) % (s.every_min / 60) === 0).map((h) => h * 60 + s.minute);
+  return c.filter(inside).length * (s.days.length / 7);
+}
+function sptForm() {
+  const f = $("#st-form"); if (!f) return null;
+  const v = (n) => f.querySelector(`[name="${n}"]`);
+  return { every_min: +v("every_min").value, minute: +v("minute").value, from: v("from").value || "00:00", to: v("to").value || "23:59",
+    days: $$("input[name='day']", f).filter((i) => i.checked).map((i) => +i.value),
+    ookla_server: v("ookla_server").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
+    plan_down: +v("plan_down").value, plan_up: +v("plan_up").value, keep_days: +v("keep_days").value };
+}
+function sptEstimate() {
+  const el = $("#st-est"), d = sptForm(); if (!el || !d) return;
+  const okb = sptRows().filter((x) => !x.fail && !x.skip && x.bytes).slice(-48);
+  const lenNow = SPT_LEN[state.speed?.settings?.length || "standard"][1], lenNew = SPT_LEN[d.length][1];
+  const perMB = okb.length ? (sptMed(okb.map((x) => x.bytes)) / 1e6) * (lenNew / lenNow) : ((d.plan_down + d.plan_up) / 8) * lenNew * 0.9;
+  const n = sptSlotsPerDay(d), gb = (n * perMB) / 1000;
+  el.innerHTML = `At ${okb.length ? "today's speeds" : "your plan speed"} this uses about <b>${gb >= 10 ? Math.round(gb) : gb.toFixed(1)} GB a day</b> (${Math.round(n * 10) / 10} tests × ~${Math.round(perMB)} MB).`;
+}
+function renderSpeedSettings() {
+  const el = $("#st-settings"); if (!el || !state.speed) return;
+  const s = state.speed.settings, on = s.enabled;
+  const presets = [30, 100, 150, 300, 500, 1000], isPreset = s.plan_down === s.plan_up && presets.includes(s.plan_down);
+  const opt = (val, label, cur) => `<option value="${val}"${String(val) === String(cur) ? " selected" : ""}>${label}</option>`;
+  const servers = SPT.servers || [];
+  const srvOpts = opt("auto", "Automatic - lowest ping each time", s.ookla_server)
+    + servers.map((x) => opt(x.id, `${esc(x.sponsor)} · ${esc(x.name)} (${Math.round(x.km)} km)`, s.ookla_server)).join("")
+    + (s.ookla_server !== "auto" && !servers.some((x) => x.id === s.ookla_server) ? opt(s.ookla_server, `Server ${esc(s.ookla_server)}`, s.ookla_server) : "");
+  el.innerHTML = card("zap", "Speed Test", `<div class="sset" id="st-form">
+    <div class="k">${titleCase("Automatic tests")}<small>Off removes the Speed Test page and puts Public IPv6 back on the Overview.</small></div>
+    <div class="f"><button class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" type="button" data-act="st-enable" title="Turn automatic speed tests ${on ? "off" : "on"}"><i></i></button>${on ? "On" : "Off"}</div>
+    <div class="k">${titleCase("Your plan speed")}<small>What you pay your ISP for. Used for "% of plan", the dashed line on the charts and the 80% mark.</small></div>
+    <div class="f"><select name="plan_preset">${presets.map((p) => opt(p, p >= 1000 ? `${p / 1000} Gbps` : `${p} Mbps`, isPreset ? s.plan_down : "")).join("")}${opt("custom", "Custom…", isPreset ? "" : "custom")}</select>
+      <span class="plan-custom"><input type="number" name="plan_down" value="${s.plan_down}" min="1" step="any" aria-label="Plan download, Mbps"><span>Mbps down</span><input type="number" name="plan_up" value="${s.plan_up}" min="1" step="any" aria-label="Plan upload, Mbps"><span>Mbps up</span></span></div>
+    <div class="k">${titleCase("How often")}</div>
+    <div class="f"><select name="every_min">${Object.entries(SPT_EVERY).map(([k, l]) => opt(k, l, s.every_min)).join("")}</select>
+      <span>at minute</span><select name="minute">${[0, 15, 30, 45].map((m) => opt(m, `:${String(m).padStart(2, "0")}`, s.minute)).join("")}</select></div>
+    <div class="k">${titleCase("When")}<small>Outside these hours and days no test runs.</small></div>
+    <div class="f"><span>from</span><input type="time" name="from" value="${esc(s.from)}"><span>to</span><input type="time" name="to" value="${esc(s.to)}">
+      <span class="st-days">${["M", "T", "W", "T", "F", "S", "S"].map((d, i) => `<label title="${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][i]}"><input type="checkbox" name="day" value="${i}"${s.days.includes(i) ? " checked" : ""}><span>${d}</span></label>`).join("")}</span></div>
+    <div class="k">${titleCase("speedtest.net server")}</div>
+    <div class="f"><select name="ookla_server">${srvOpts}</select></div>
+    <div class="k">${titleCase("Test length")}<small>Longer tests are steadier but use more data.</small></div>
+    <div class="f"><select name="length">${Object.entries(SPT_LEN).map(([k, [l, sec]]) => opt(k, `${l} · about ${sec} s each way`, s.length)).join("")}</select></div>
+    <div class="k">${titleCase("Skip when busy")}<small>A test competes with whoever is using the line, and reads low.</small></div>
+    <div class="f"><label class="checkline"><input type="checkbox" name="skip_busy"${s.skip_busy ? " checked" : ""}> Skip a test if the home is already moving more than</label><input type="number" name="busy_mbps" value="${s.busy_mbps}" min="1" step="any" aria-label="Busy threshold, Mbps"><span>Mbps; try again in 10 minutes</span></div>
+    <div class="k">${titleCase("Keep results")}</div>
+    <div class="f"><select name="keep_days">${[[30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "Forever"]].map(([k, l]) => opt(k, l, s.keep_days)).join("")}</select></div>
+    <div class="k">${titleCase("Clear results")}<small>Deletes saved tests, for example readings taken over a slow Wi-Fi link or before a change.</small></div>
+    <div class="f"><select name="clear_scope" aria-label="Which results to clear">${[["all", "All results"], ["1", "Older than 1 day"], ["7", "Older than 7 days"], ["30", "Older than 30 days"]].map(([k, l]) => opt(k, l, "all")).join("")}</select>
+      <button class="btn small danger" type="button" data-act="st-clear">${ico("trash")}Clear</button></div>
+  </div>
+  <div class="st-est"><span id="st-est"></span><span>Tests run from the computer or server RouterDash runs on. On Wi-Fi the result includes that Wi-Fi link; a wired server measures the line itself.</span></div>`,
+  `<div class="row"><button class="btn small" type="button" data-act="st-run">${ico("zap")}Run a Test Now</button><button class="btn small primary" type="button" data-act="st-save">Save</button></div>`, "spt");
+  const f = $("#st-form");
+  f.addEventListener("input", (e) => {
+    if (e.target.name === "plan_preset" && e.target.value !== "custom") { f.querySelector("[name='plan_down']").value = e.target.value; f.querySelector("[name='plan_up']").value = e.target.value; }
+    if (e.target.name === "plan_down" || e.target.name === "plan_up") {
+      const d = +f.querySelector("[name='plan_down']").value, u = +f.querySelector("[name='plan_up']").value, sel = f.querySelector("[name='plan_preset']");
+      sel.value = d === u && presets.includes(d) ? String(d) : "custom";
+    }
+    sptEstimate();
+  });
+  f.addEventListener("change", sptEstimate);
+  sptEstimate();
+  if (!SPT.servers) api("/api/speedtest/servers").then((r) => { SPT.servers = r.servers || []; renderSpeedSettings(); }).catch(() => { SPT.servers = []; });
+}
+async function loadSpeedSettings() { if (!state.speed) await loadSpeed(false); renderSpeedSettings(); }
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-act^='st-']"); if (!b) return;
+  switch (b.dataset.act) {
+    case "st-open": showTab("speedtest"); break;
+    case "st-range": SPT.range = b.dataset.range; SPT.page = 1; renderSpeedtest(); break;
+    case "st-prov": SPT.prov = b.dataset.prov; SPT.page = 1; renderSpeedtest(); break;
+    case "st-page": SPT.page = Number(b.dataset.p); renderSpeedtest(); $("#tab-speedtest .st-res")?.closest(".card")?.scrollIntoView({ block: "nearest" }); break;
+    case "st-csv": sptCsv(); break;
+    case "st-run": busy(b, async () => {
+      const r = await api("/api/speedtest/run", {}); state.speed = { ...state.speed, ...r };
+      toast("Speed test started"); sptRunLine(); sptWatch(); }); break;
+    case "st-enable": busy(b, async () => {
+      const on = !state.speed.settings.enabled, r = await api("/api/speedtest/settings", { enabled: on });
+      state.speed = { ...state.speed, ...r }; renderNav(); renderSpeedSettings(); toast(on ? "Speed tests on" : "Speed tests off - Public IPv6 is back on the Overview"); }); break;
+    case "st-clear": {
+      const scope = $("#st-form [name='clear_scope']").value, days = scope === "all" ? null : +scope;
+      const what = days ? `speed test results older than ${days} day${days === 1 ? "" : "s"}` : "all saved speed test results";
+      if (!(await confirmBox("Clear speed test results", `Delete ${what}? This can't be undone.`, "Clear", true))) break;
+      busy(b, async () => { const r = await api("/api/speedtest/clear", { older_than_days: days }); await loadSpeed();
+        toast(r.cleared ? `Cleared ${r.cleared} result${r.cleared === 1 ? "" : "s"}` : "Nothing to clear"); }); break; }
+    case "st-save": busy(b, async () => {
+      const r = await api("/api/speedtest/settings", sptForm()); state.speed = { ...state.speed, ...r }; renderSpeedSettings();
+      toast(r.next_t ? `Saved · next test ${sptTime(r.next_t * 1000, true)}` : "Saved"); }); break;
+  }
+});
+let sptResizeT = 0;
+addEventListener("resize", () => { clearTimeout(sptResizeT); sptResizeT = setTimeout(() => { if (state.tab === "speedtest") renderSpeedtest(); }, 200); });
+// new scheduled results: the page every minute while open, the Overview tile every 5 minutes
+setInterval(() => { if (document.hidden || state.speed?.running) return;
+  const age = Date.now() - SPT.loadT; if ((state.tab === "speedtest" && age > 60e3) || age > 300e3) loadSpeed(); }, 15000);
+
 // ---- start --------------------------------------------------------------------------------------------
 (function start() {
   try { fillIcons(); syncThemeButton(); } catch (e) { console.error(e); }
@@ -4899,6 +5426,7 @@ new MutationObserver(syncThemeButton).observe(document.documentElement, { attrib
   $("#splash-steps").innerHTML = progressMarkup(null); applyMeters($("#splash-steps"));
   // start reading first, so nothing in the last-opened tab can stop the dashboard from loading
   loadCollect();
+  loadSpeed();
   loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security && !state.collect?.paused) loadSecurity(); }, 4000); });   // Security badge in the menu
   setInterval(() => { if (state.tab === "overview" && !document.hidden) loadMetrics(); }, 60000);   // the 24 h chart keeps up
   // the summary the server keeps reading in the background: picked up every minute on the read-only pages

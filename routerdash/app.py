@@ -31,6 +31,7 @@ from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
 from . import streams
+from . import speedtests
 from . import qlstream
 from . import tplink as tplink_mod
 from .tplink import TpLink, TplinkError, rewrite_endpoint
@@ -295,6 +296,16 @@ def _track_jio(clients: list, wan: dict | None = None) -> None:
                            "O5 is in service; anything else means the fibre link is down or re-registering.")
     except Exception:  # noqa: BLE001
         pass
+
+
+def _home_mbps():
+    """The home's current internet use (TP-Link WAN, down + up) in Mbps, or None without a fresh live reading."""
+    if not _live["samples"]:
+        return None
+    last = _live["samples"][-1]
+    if time.time() - last.get("t", 0) > 60:
+        return None
+    return ((last.get("down_bps") or 0) + (last.get("up_bps") or 0)) / 1e6
 
 
 def start_live() -> None:
@@ -2105,8 +2116,45 @@ def create_app(port: int) -> Flask:
         note(f"UDP {port} inbound, any destination")
         return jsonify(ok=True)
 
+    # ---- Speed Test ------------------------------------------------------------------------------------------
+    @app.get("/api/speedtest")
+    def speedtest_get():
+        days = min(max(float(request.args.get("days", 62)), 0.5), 400)
+        return jsonify(settings=speedtests.settings(), results=speedtests.results(days), **speedtests.status(),
+                       t=time.time())
+
+    @app.get("/api/speedtest/status")
+    def speedtest_status():
+        return jsonify(**speedtests.status())
+
+    @app.get("/api/speedtest/servers")
+    def speedtest_servers():
+        return jsonify(servers=speedtests.servers())
+
+    @app.post("/api/speedtest/run")
+    def speedtest_run():
+        if not speedtests.run_async(["ookla"]):
+            return jsonify(error="A test is already running."), 409
+        return jsonify(ok=True, **speedtests.status())
+
+    @app.post("/api/speedtest/clear")
+    @logged("app", "Speed Test results cleared")
+    def speedtest_clear():
+        days = (request.get_json(silent=True) or {}).get("older_than_days")
+        n = speedtests.clear(float(days) if days not in (None, "", 0) else None)
+        note(f"{n} result{'s' if n != 1 else ''}" + (f" older than {days} days" if days else ""))
+        return jsonify(cleared=n)
+
+    @app.post("/api/speedtest/settings")
+    @logged("app", "Speed Test settings")
+    def speedtest_settings():
+        cfg = speedtests.save_settings(request.get_json() or {})
+        note("on" if cfg["enabled"] else "off")
+        return jsonify(settings=cfg, **speedtests.status())
+
     activity.info("app", "RouterDash started", f"port {port}")
     start_live()
+    speedtests.start(store, _home_mbps)
     return app
 
 
