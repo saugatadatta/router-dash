@@ -11,6 +11,7 @@ const state = { summary: null, wg: null, logs: { source: "activity", entries: []
 // ---- icons (24px stroke) ----------------------------------------------------
 const P = {
   grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  signout: "M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11",
   router: "M3 14h18v5H3zM7 16.5h.01M11 16.5h.01M8 10a5.6 5.6 0 0 1 8 0M5.5 7.5a9 9 0 0 1 13 0",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9S14.5 18.4 12 21c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z",
   chart: "M4 20V10M10 20V4M16 20v-7M22 20H2",
@@ -103,6 +104,10 @@ function wgPeers(peers, connected) {
     <ul class="wgp-list">${peers.map((p) => `<li class="${on(p) ? "on" : ""}" data-peer="${esc(p.name)}"><i></i><b>${esc(p.name)}</b>
       <span class="mono">${esc((p.address || "").split(",")[0].replace(/\/32$/, ""))}</span><span class="wgp-st">${on(p) ? "online" : "offline"}</span></li>`).join("")}</ul>`;
 }
+/* App Sign-In: when the server says this browser isn't signed in (signed out elsewhere, the password changed, or the
+   7 days ran out), go to the sign-in page instead of showing errors. */
+{ const f = window.fetch.bind(window);
+  window.fetch = async (...a) => { const r = await f(...a); if (r.status === 401 && r.headers.get("X-RouterDash-Auth") === "required") location.replace("/login"); return r; }; }
 async function api(path, body) {
   const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-RouterDash-Token": TOKEN }, body: JSON.stringify(body) };
   const r = await fetch(path, opts);
@@ -552,7 +557,7 @@ async function loadSummary(fresh = false, first = false, only = null) {
     const s = await api("/api/summary" + (fresh ? `?fresh=1${only ? `&only=${only}` : ""}` : ""));
     state.summary = s;
     renderAll();
-    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span>`;
+    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span>${authOutBtn()}`;
     renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.pending ? "reading" : s.jio?.error ? "error" : "done", took: s.timing?.jio } });
     if (fresh && !first) toast(only === "tplink" ? "TP-Link Router refreshed" : "Both routers refreshed");
     if (s.jio?.pending) { clearTimeout(state.summaryRetry); state.summaryRetry = setTimeout(() => loadSummary(), 1500); }   // TP-Link is in; the Jio Gateway is still signing in
@@ -2711,26 +2716,47 @@ async function loadAgSettings() {
   const el = $("#ag-settings"); if (!el) return;
   let list = [], ov = {};
   try { list = (await api("/api/adguard/servers")).servers; } catch (e) { el.innerHTML = errCard(e.message); return; }
-  if (list.length) { try { for (const s of (await api("/api/adguard/overview")).servers) ov[s.id] = s; } catch (_) { /* shown as unknown */ } }
-  const st = (s) => { const o = ov[s.id]; if (!o) return chip("neutral", "not checked");
-    return o.error ? chip("bad", "not reachable") : chip("ok", `connected · v${String(o.version || "").replace(/^v/, "")}`); };
-  const rows = list.map((s) => `<div class="agsrv"><strong>${esc(s.name)}</strong><span class="mono small">${esc(s.url)}</span>${st(s)}
-    <span class="row"><button class="btn small" data-act="ag-edit" data-id="${esc(s.id)}">${ico("edit")}Edit</button>
-    <button class="btn small icon danger" data-act="ag-del" data-id="${esc(s.id)}" data-name="${esc(s.name)}" aria-label="Remove ${esc(s.name)}">${ico("trash")}</button></span></div>`).join("");
-  const e = state.agEdit || {};
-  el.innerHTML = card("dns", "AdGuard Home servers", `${rows || `<p class="muted">None yet. Add each AdGuard Home server you run - the SecureDNS page shows them together.</p>`}
-    <form class="form agform" data-form="ag-save">
-      <input type="hidden" name="id" value="${esc(e.id || "")}">
-      <div class="agfields"><label>Name <input name="name" required maxlength="40" value="${esc(e.name || "")}" placeholder="e.g. Cloud server"></label>
-      <label>Address <input name="url" required value="${esc(e.url || "")}" placeholder="https://dns.example.com"></label>
-      <label>Username <input name="username" value="${esc(e.username || "")}" placeholder="admin" autocomplete="off"></label>
-      <label>Password <input name="password" type="password" autocomplete="new-password" placeholder="${e.id ? "•••••••• (leave blank to keep)" : "kept in the vault"}"></label></div>
-      <div class="row"><button class="btn primary" type="submit">${ico("check")}${e.id ? "Save changes" : "Test and add"}</button>
-        <button class="btn" type="button" data-act="ag-test">${ico("power")}Test connection</button>
-        ${e.id ? `<button class="btn ghost" type="button" data-act="ag-cancel">Cancel</button>` : ""}</div>
-      <p class="hint">RouterDash reads status, statistics and the query log, and saves a server only once it answers. The one change it makes is turning protection off and on, from the SecureDNS page, when you ask. The password is kept like the router passwords (${state.collect?.server ? "RouterDash's encrypted vault" : "Windows Credential Manager"}).</p>
-    </form>`, list.length ? `<span class="muted small">${list.length} server${list.length > 1 ? "s" : ""}</span>` : "");
+  if (list.length) { try { for (const s of (await api("/api/adguard/overview")).servers) ov[s.id] = s; } catch (_) { /* shown as not checked */ } }
+  const n = (v) => Number(v || 0).toLocaleString();
+  const row = (s) => {
+    const o = ov[s.id], bad = !!o?.error, up = !!o && !bad;
+    const ver = up && o.version ? `AdGuard Home v${String(o.version).replace(/^v/, "")}` : "";
+    const prot = !up ? "—" : o.protection ? "On" : o.paused_ms ? "Paused" : "Off";
+    const pct = up && o.queries ? Math.round((o.blocked / o.queries) * 100) : 0;
+    return `<li class="ags ${up ? "up" : bad ? "down" : "unk"}">
+      <span class="ags-mark">${ico("dns")}</span>
+      <div class="ags-id"><b>${esc(s.name)}</b><span class="mono">${esc(s.url)}</span></div>
+      <dl class="ags-facts">
+        <div><dt>Status</dt><dd class="st"><i class="dot"></i>${up ? "Connected" : bad ? "Not reachable" : "Not checked"}<small>${up ? esc(ver) : bad ? esc(String(o.error).slice(0, 80)) : "&nbsp;"}</small></dd></div>
+        <div><dt>Protection</dt><dd class="${up ? (o.protection ? "on" : "off") : ""}">${prot}<small>${!up ? "&nbsp;" : o.protection ? "Filtering and blocking" : o.paused_ms ? `${Math.ceil(o.paused_ms / 60000)} min left` : "Answers without blocking"}</small></dd></div>
+        <div><dt>Queries</dt><dd>${up ? `${n(o.queries)}<small>${pct}% blocked · ${o.avg_ms} ms average</small>` : `—<small>&nbsp;</small>`}</dd></div>
+      </dl>
+      <div class="ags-ctl"><button class="btn small icon" type="button" data-act="ag-edit" data-id="${esc(s.id)}" title="Edit ${esc(s.name)}" aria-label="Edit ${esc(s.name)}">${ico("edit")}</button>
+        <button class="btn small icon danger" type="button" data-act="ag-del" data-id="${esc(s.id)}" data-name="${esc(s.name)}" title="Remove ${esc(s.name)}" aria-label="Remove ${esc(s.name)}">${ico("trash")}</button></div>
+    </li>`;
+  };
+  const vault = state.collect?.server ? "RouterDash's encrypted vault" : "Windows Credential Manager";
+  el.innerHTML = card("dns", "AdGuard Home Servers", `${list.length ? `<ul class="ags-list">${list.map(row).join("")}</ul>`
+      : `<div class="ags-empty"><b>No servers yet</b><p>Add each AdGuard Home server you run, and the SecureDNS page shows them together.</p></div>`}
+    <p class="hint ags-note">RouterDash reads status, statistics and the query log. The one change it makes is turning protection off and on, from the SecureDNS page, when you ask. Passwords are kept in ${vault}.</p>`,
+    `<button class="btn small primary" type="button" data-act="ag-add">${ico("plus")}Add Server</button>`);
   fillIcons(el);
+}
+function agDialog(e = {}) {
+  const vault = state.collect?.server ? "RouterDash's encrypted vault" : "Windows Credential Manager";
+  formDialog({ title: e.id ? `Edit ${e.name}` : "Add AdGuard Home Server", ok: e.id ? "Save" : "Test and Add",
+    body: `<input type="hidden" name="id" value="${esc(e.id || "")}">
+      <label>Name <input name="name" required maxlength="40" value="${esc(e.name || "")}" placeholder="e.g. Cloud server"></label>
+      <label>Address <input name="url" required value="${esc(e.url || "")}" placeholder="https://dns.example.com"></label>
+      <div class="two"><label>Username <input name="username" value="${esc(e.username || "")}" placeholder="admin" autocomplete="off"></label>
+      <label>Password <input name="password" type="password" autocomplete="new-password" placeholder="${e.id ? "Leave blank to keep" : "AdGuard Home password"}"></label></div>
+      <div class="row"><button class="btn small" type="button" data-act="ag-test">${ico("power")}Test Connection</button></div>
+      <p class="hint">RouterDash saves a server only once it answers. The password is kept in ${vault}.</p>`,
+    onSubmit: async (d) => {
+      const r = await api("/api/adguard/servers", d);
+      state.agEdit = null; state.ag = null; loadAgSettings();
+      return `${d.name} saved · AdGuard Home v${String(r.status.version || "").replace(/^v/, "")}`;
+    } });
 }
 async function agSaveForm(f) {
   const d = Object.fromEntries(new FormData(f));
@@ -3489,7 +3515,7 @@ function pwAgeLine(s, r) {
 async function loadSettings() {
   try {
     const s = await api("/api/settings");
-    $("#tab-settings").innerHTML = `<div class="g2">${["jio", "tplink"].map((r) => card(r === "tplink" ? "router" : "fiber", NAMES[r], `
+    $("#tab-settings").innerHTML = `${setTabsBar()}<div class="set-pane" data-pane="routers"><div class="g2">${["jio", "tplink"].map((r) => card(r === "tplink" ? "router" : "fiber", NAMES[r], `
       <form class="form" data-form="save" data-router="${r}">
         <label>Address <input name="host" value="${esc(s[r].host)}" required></label>
         ${r === "jio" ? `<label>Username <input name="username" value="${esc(s[r].username)}" required></label>` : ""}
@@ -3505,18 +3531,103 @@ async function loadSettings() {
         <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
-      <div class="mt" id="st-settings"></div>
-      <div class="mt" id="nd-settings"></div>
-      <div class="mt" id="ag-settings"></div>
-      <div class="mt">${card("info", "Where things are stored", s.server
+      </div>
+      <div class="set-pane" data-pane="signin" id="auth-settings"></div>
+      <div class="set-pane" data-pane="securedns" id="ag-settings"></div>
+      <div class="set-pane" data-pane="speed" id="st-settings"></div>
+      <div class="set-pane" data-pane="netmap" id="nd-settings"></div>
+      <div class="set-pane" data-pane="storage">${card("info", "Where things are stored", s.server
         ? kv([["Database", s.config_path, 1], ["Passwords", "RouterDash's encrypted vault (AES-256-GCM)"], ["Vault key", s.vault, 1],
               ["Collects", "around the clock, from start-up - the round button at the top stops and starts it"]])
         : kv([["Hosts", s.config_path, 1], ["Activity log", s.activity_path, 1], ["Passwords", "Windows Credential Manager, service “RouterDash”"]]))}</div>`;
+    setTabShow(); fillIcons($(".set-tabs"));
     wirePwGen($("#tab-settings"));
+    loadAuthSettings();
     loadSpeedSettings();
     loadAgSettings();
     loadNmDist().then(renderDistSettings);
   } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
+}
+
+// ---- Settings tabs ------------------------------------------------------------------------------------
+const SET_TABS = [["routers", "Routers", "router"], ["signin", "Sign-In", "lock"], ["securedns", "SecureDNS", "dns"],
+  ["speed", "Speed Test", "zap"], ["netmap", "Network Map", "radar"], ["storage", "Storage", "info"]];
+function setTabCur() {
+  if (!state.setTab) { try { state.setTab = localStorage.getItem("rd-set-tab"); } catch (_) {} }
+  if (!SET_TABS.some((t) => t[0] === state.setTab)) state.setTab = "routers";
+  return state.setTab;
+}
+const setTabsBar = () => `<nav class="set-tabs" role="tablist" aria-label="Settings">${SET_TABS.map(([id, label, icon]) =>
+  `<button type="button" role="tab" data-act="set-tab" data-v="${id}" aria-selected="${id === setTabCur()}">${ico(icon)}${label}</button>`).join("")}</nav>`;
+function setTabShow() {
+  const cur = setTabCur();
+  $$("#tab-settings .set-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.v === cur)));
+  $$("#tab-settings .set-pane").forEach((p) => { p.hidden = p.dataset.pane !== cur; });
+}
+
+// ---- App Sign-In (Settings) ---------------------------------------------------------------------------
+async function loadAuthState() {
+  try { state.auth = await api("/api/auth"); } catch (_) { state.auth = null; }
+  const f = $("#side-foot .side-out"), want = !!state.auth?.enabled;
+  if (!!f !== want && $("#side-foot span")) { f?.remove(); if (want) $("#side-foot").insertAdjacentHTML("beforeend", authOutBtn()); fillIcons($("#side-foot")); }
+}
+const authOutBtn = () => (state.auth?.enabled ? `<button class="side-out" type="button" data-act="auth-out">${ico("signout")}Sign Out</button>` : "");
+async function loadAuthSettings() {
+  const host = $("#auth-settings"); if (!host) return;
+  await loadAuthState();
+  const a = state.auth;
+  if (!a) { host.innerHTML = ""; return; }
+  const since = a.since ? new Date(a.since * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+  host.innerHTML = card("lock", "App Sign-In", a.enabled ? `
+    <div class="au">
+      <div class="au-state on"><span class="au-mark">${ico("lock")}</span>
+        <div><b>On</b><span>Since ${esc(since)} · every browser needs the password</span></div></div>
+      <dl class="au-facts">
+        <div><dt>Password</dt><dd>Kept only as a scrypt hash. It can't be read back, even by you.</dd></div>
+        <div><dt>Sign-ins</dt><dd>Last ${a.lifetime_days} days per browser. Changing the password signs every other browser out.</dd></div>
+        <div><dt>Wrong passwords</dt><dd>${a.max_fails} in a row locks that address for ${a.lock_min} min. Every refused attempt is logged in the console.</dd></div>
+      </dl>
+      <div class="row au-acts"><button class="btn" type="button" data-act="auth-change">${ico("key")}Change Password</button>
+        <button class="btn" type="button" data-act="auth-out">${ico("signout")}Sign Out</button>
+        <button class="btn danger" type="button" data-act="auth-off">${ico("x")}Turn Off</button></div>
+    </div>` : `
+    <div class="au">
+      <div class="au-state off"><span class="au-mark">${ico("lock")}</span>
+        <div><b>Off</b><span>Anyone who can open RouterDash's address can use it</span></div></div>
+      <p class="hint au-lede">Turn this on to ask for a password in every browser. The password is kept only as a scrypt hash,
+        sign-ins are signed with HMAC-SHA256, and ${a.max_fails} wrong passwords in a row lock that address for ${a.lock_min} min.
+        Every refused attempt is logged in the console.</p>
+      <div class="row au-acts"><button class="btn primary" type="button" data-act="auth-on">${ico("lock")}Turn On Sign-In</button></div>
+    </div>`, a.enabled ? chip("ok", "on") : chip("", "off"));
+  fillIcons(host);
+}
+function authDialog(kind) {
+  const min = state.auth?.min_len || 10;
+  const pwField = (name, label, ac) => `<label>${label} <input name="${name}" type="password" autocomplete="${ac}" minlength="${name === "current" ? 1 : min}" maxlength="128" required></label>`;
+  const warn = `<div class="au-warn">${ico("alert")}<div><b>There's no way to recover this password.</b>
+      If you forget it, you're locked out of RouterDash. Keep it in a password manager or write it down somewhere safe.</div></div>
+    <label class="checkline"><input type="checkbox" name="ack" required> <span>I'll remember it. I understand there's no recovery.</span></label>`;
+  const after = async () => { await loadAuthSettings(); };
+  if (kind === "on") formDialog({ title: "Turn On Sign-In", ok: "Turn On",
+    body: `${pwField("new", "Password", "new-password")}${pwField("confirm", "Confirm password", "new-password")}
+      <p class="hint">At least ${min} characters. A few unrelated words make a strong one.</p>${warn}`,
+    onSubmit: async (d) => {
+      if (d.new !== d.confirm) throw new Error("The two passwords don't match.");
+      await api("/api/auth/password", { new: d.new, confirm: d.confirm }); await after();
+      return "Sign-in is on. Other browsers now need the password";
+    } });
+  else if (kind === "change") formDialog({ title: "Change Sign-In Password", ok: "Change",
+    body: `${pwField("current", "Current password", "current-password")}${pwField("new", "New password", "new-password")}${pwField("confirm", "Confirm new password", "new-password")}
+      <p class="hint">At least ${min} characters. Every other browser is signed out.</p>${warn}`,
+    onSubmit: async (d) => {
+      if (d.new !== d.confirm) throw new Error("The two new passwords don't match.");
+      await api("/api/auth/password", { current: d.current, new: d.new, confirm: d.confirm }); await after();
+      return "Password changed. Other browsers are signed out";
+    } });
+  else formDialog({ title: "Turn Off Sign-In", ok: "Turn Off", danger: true, small: true,
+    body: `${pwField("current", "Current password", "current-password")}
+      <p class="hint">Anyone who can open RouterDash's address will be able to use it again.</p>`,
+    onSubmit: async (d) => { await api("/api/auth/off", { current: d.current }); await after(); return "Sign-in is off"; } });
 }
 
 /* Password generator in each "Change router password" form. Made in the browser (crypto.getRandomValues), shown only;
@@ -3672,7 +3783,8 @@ $("#content").addEventListener("click", async (e) => {
       $("#ag-status").value = "all"; $("#ag-reason").value = "all"; $("#ag-search").value = ""; agPoll(true); break; }
     case "ag-row": { const a = agState(); a.open = a.open === b.dataset.k ? null : b.dataset.k; drawAgRows(); break; }
     case "ag-settings": showTab("settings"); break;
-    case "ag-edit": run(async () => { const s = (await api("/api/adguard/servers")).servers.find((x) => x.id === b.dataset.id); state.agEdit = s || null; loadAgSettings(); }); break;
+    case "ag-edit": run(async () => { const s = (await api("/api/adguard/servers")).servers.find((x) => x.id === b.dataset.id); if (s) agDialog(s); }); break;
+    case "ag-add": agDialog(); break;
     case "ag-cancel": state.agEdit = null; loadAgSettings(); break;
     case "ag-del": if (await confirmBox("Remove AdGuard Home server", `Remove ${b.dataset.name} from RouterDash? Nothing changes on the server itself.`, "Remove", true))
       run(async () => { await api("/api/adguard/servers/delete", { id: b.dataset.id }); state.ag = null; toast("Removed"); loadAgSettings(); }); break;
@@ -3892,6 +4004,11 @@ $("#content").addEventListener("click", async (e) => {
     case "logs-reload": run(loadLogs); break;
     case "logs-clear": if (await confirmBox("Clear activity log", "Remove all RouterDash activity entries?", "Clear", true)) run(async () => { await api("/api/logs/clear", {}); await loadLogs(); }); break;
     case "test": run(async () => { const r = await api("/api/test", { router: b.dataset.router }); toast(r.ok ? "Login works" : r.message, !r.ok); }); break;
+    case "set-tab": state.setTab = b.dataset.v; try { localStorage.setItem("rd-set-tab", state.setTab); } catch (_) {} setTabShow(); break;
+    case "auth-on": authDialog("on"); break;
+    case "auth-change": authDialog("change"); break;
+    case "auth-off": authDialog("off"); break;
+    case "auth-out": run(async () => { await api("/api/auth/logout", {}); location.replace("/login"); }); break;
   }
 });
 document.addEventListener("change", (e) => {
@@ -6686,6 +6803,7 @@ setInterval(() => { if (document.hidden || state.speed?.running) return;
   $("#splash-steps").innerHTML = progressMarkup(null); applyMeters($("#splash-steps"));
   // start reading first, so nothing in the last-opened tab can stop the dashboard from loading
   loadCollect();
+  loadAuthState();
   loadSpeed();
   loadNmDist();
   loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security && !state.collect?.paused) loadSecurity(); }, 4000); });   // Security badge in the menu

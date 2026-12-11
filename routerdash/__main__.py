@@ -7,6 +7,25 @@ from . import runtime
 from .app import create_app
 
 
+def _access_log(wsgi):
+    """Waitress logs no requests; print one line per request in the same form as the desktop's server, e.g.
+    127.0.0.1 - - [12/Dec/2026 01:42:41] "GET /api/vpn HTTP/1.1" 200 -  (written when the reply starts)."""
+    import sys
+    import time
+
+    def app(environ, start_response):
+        def start(status, headers, exc_info=None):
+            qs = environ.get("QUERY_STRING")
+            line = (f'{environ.get("REMOTE_ADDR", "-")} - - [{time.strftime("%d/%b/%Y %H:%M:%S")}] '
+                    f'"{environ.get("REQUEST_METHOD")} {environ.get("PATH_INFO", "")}{"?" + qs if qs else ""} '
+                    f'{environ.get("SERVER_PROTOCOL", "HTTP/1.1")}" {status.split(" ", 1)[0]} -')
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+            return start_response(status, headers, exc_info) if exc_info else start_response(status, headers)
+        return wsgi(environ, start)
+    return app
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="routerdash", description="Local dashboard for Jio + TP-Link routers")
     p.add_argument("--port", type=int, default=int(os.environ.get("ROUTERDASH_PORT", 8765)))
@@ -22,7 +41,8 @@ def main() -> None:
         print(f"RouterDash (server mode) listening on {args.host}:{args.port} - data in {runtime.DATA_DIR}", flush=True)
         # send_bytes=1: send each write at once instead of holding ~18 KB back (the live query-log stream sends small
         # lines one by one); threads cover the long-lived stream connections plus normal requests.
-        serve(app, host=args.host, port=args.port, threads=24, ident="RouterDash", channel_timeout=120, send_bytes=1)
+        serve(_access_log(app.wsgi_app), host=args.host, port=args.port, threads=24, ident="RouterDash",
+              channel_timeout=120, send_bytes=1)
         return
     url = f"http://127.0.0.1:{args.port}/"
     print(f"RouterDash running at {url}  (Ctrl+C to stop)")

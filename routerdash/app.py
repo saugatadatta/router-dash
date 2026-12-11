@@ -20,9 +20,10 @@ from functools import wraps
 
 import qrcode
 import qrcode.image.svg
-from flask import Flask, Response, abort, jsonify, render_template, request, send_file, stream_with_context
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, stream_with_context
 
 from . import adguard as adguard_mod
+from . import auth as auth_mod
 from .activity import ActivityLog
 from .events import Tracker, norm_mac
 from . import jio as jio_mod
@@ -46,6 +47,8 @@ else:
     store = Store()
     activity = ActivityLog(store.path.parent / "activity.jsonl")
     tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
+AUTH = auth_mod.Auth(store)                  # optional app sign-in (Settings -> App Sign-In)
+_OPEN_PATHS = frozenset({"/login", "/api/auth/login", "/static/style.css", "/static/theme.js", "/static/login.js"})  # reachable signed out
 
 
 # ---- Stop / Start: RouterDash can be told to leave both routers alone (the red button in the header) -------------
@@ -524,6 +527,12 @@ def logged(router: str, action: str):
     return deco
 
 
+def _who() -> str:
+    ip = request.remote_addr or "?"
+    fwd = request.headers.get("CF-Connecting-IP") or (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return f"{ip} (for {fwd})" if fwd and fwd != ip else ip
+
+
 def note(detail: str) -> None:
     request._rd_detail = detail  # picked up by @logged
 
@@ -546,6 +555,19 @@ def create_app(port: int) -> Flask:
         if request.method != "GET":
             if request.headers.get("X-RouterDash-Token") != TOKEN or not request.is_json:
                 abort(403)
+        # App sign-in (off unless set in Settings): everything but the sign-in page and the files it needs.
+        if AUTH.enabled() and not AUTH.signed_in(request.cookies.get(auth_mod.COOKIE)):
+            path = request.path
+            # signed out, only the sign-in page and the few files it draws with are served - never app.js or any data
+            if path in _OPEN_PATHS or (path.startswith("/static/fonts/") and path.endswith(".woff2")):
+                return None
+            auth_mod.say(f"DENIED {_who()} {request.method} {request.full_path.rstrip('?')} - not signed in")
+            if path.startswith("/api/"):
+                r = jsonify(error="Sign in to RouterDash", auth="required")
+                r.status_code = 401
+                r.headers["X-RouterDash-Auth"] = "required"
+                return r
+            return redirect("/login")
 
     @app.after_request
     def headers(resp):
@@ -572,6 +594,93 @@ def create_app(port: int) -> Flask:
     @app.get("/")
     def index():
         return render_template("index.html", token=TOKEN)
+
+    # ---- app sign-in ----------------------------------------------------------------
+    def _secure() -> bool:
+        return request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+    @app.get("/login")
+    def login_page():
+        if not AUTH.enabled() or AUTH.signed_in(request.cookies.get(auth_mod.COOKIE)):
+            return redirect("/")
+        return render_template("login.html", token=TOKEN)
+
+    @app.post("/api/auth/login")
+    def auth_login():
+        who = _who()
+        if not AUTH.enabled():
+            return jsonify(ok=True)
+        wait = AUTH.locked_for(who)
+        if wait:
+            auth_mod.say(f"REFUSED sign-in from {who} - locked for {wait // 60 + 1} more min")
+            return jsonify(error=f"Too many wrong passwords. Try again in {wait // 60 + 1} min."), 429
+        if not AUTH.verify((request.get_json() or {}).get("password", "")):
+            left = AUTH.failed(who)
+            if left:
+                auth_mod.say(f"FAILED sign-in from {who} - wrong password ({left} {'try' if left == 1 else 'tries'} left)")
+                return jsonify(error="Wrong password." + (f" {left} {'try' if left == 1 else 'tries'} left." if left <= 2 else "")), 401
+            auth_mod.say(f"LOCKED {who} for {auth_mod.LOCK // 60} min after {auth_mod.MAX_FAILS} wrong passwords")
+            activity.add("error", "app", "Sign-in locked", f"{who}: {auth_mod.MAX_FAILS} wrong passwords, locked for {auth_mod.LOCK // 60} min")
+            return jsonify(error=f"Too many wrong passwords. Try again in {auth_mod.LOCK // 60} min."), 429
+        AUTH.succeeded(who)
+        auth_mod.say(f"signed in: {who}")
+        r = jsonify(ok=True)
+        AUTH.issue(r, _secure())
+        return r
+
+    @app.post("/api/auth/logout")
+    def auth_logout():
+        auth_mod.say(f"signed out: {_who()}")
+        r = jsonify(ok=True)
+        AUTH.clear(r)
+        return r
+
+    @app.get("/api/auth")
+    def auth_status():
+        c = AUTH.cfg()
+        return jsonify(enabled=bool(c.get("hash")), since=c.get("since"), lifetime_days=auth_mod.LIFETIME // 86400,
+                       min_len=auth_mod.MIN_LEN, max_fails=auth_mod.MAX_FAILS, lock_min=auth_mod.LOCK // 60)
+
+    def _check_current(body) -> None:
+        if not AUTH.enabled():
+            return
+        who = _who()
+        wait = AUTH.locked_for(who)
+        if wait:
+            raise ValueError(f"Too many wrong passwords. Try again in {wait // 60 + 1} min.")
+        if not AUTH.verify(body.get("current", "")):
+            left = AUTH.failed(who)
+            auth_mod.say(f"FAILED password check from {who} in Settings ({left} {'try' if left == 1 else 'tries'} left)")
+            raise ValueError("The current password is wrong.")
+        AUTH.succeeded(who)
+
+    @app.post("/api/auth/password")
+    def auth_set_password():
+        body = request.get_json() or {}
+        pw = body.get("new") or ""
+        if not auth_mod.MIN_LEN <= len(pw) <= auth_mod.MAX_LEN:
+            raise ValueError(f"Use {auth_mod.MIN_LEN}-{auth_mod.MAX_LEN} characters.")
+        if pw != body.get("confirm"):
+            raise ValueError("The two passwords don't match.")
+        was_on = AUTH.enabled()
+        _check_current(body)
+        AUTH.set_password(pw)
+        what = "App sign-in password changed" if was_on else "App sign-in turned on"
+        auth_mod.say(f"{what} by {_who()} - every other browser is signed out")
+        activity.add("ok", "app", what, "every other browser is signed out")
+        r = jsonify(ok=True)
+        AUTH.issue(r, _secure())                       # this browser stays signed in
+        return r
+
+    @app.post("/api/auth/off")
+    def auth_off():
+        _check_current(request.get_json() or {})
+        AUTH.turn_off()
+        auth_mod.say(f"App sign-in turned off by {_who()}")
+        activity.add("ok", "app", "App sign-in turned off", "anyone who can reach RouterDash can use it")
+        r = jsonify(ok=True)
+        AUTH.clear(r)
+        return r
 
     # ---- summary ------------------------------------------------------------------
     @app.get("/api/summary")
