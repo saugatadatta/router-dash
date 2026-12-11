@@ -552,7 +552,7 @@ async function loadSummary(fresh = false, first = false, only = null) {
     const s = await api("/api/summary" + (fresh ? `?fresh=1${only ? `&only=${only}` : ""}` : ""));
     state.summary = s;
     renderAll();
-    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span><span>TP-Link ${s.timing?.tplink ?? "?"}s · Jio ${s.timing?.jio ?? "?"}s</span>`;
+    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span>`;
     renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.pending ? "reading" : s.jio?.error ? "error" : "done", took: s.timing?.jio } });
     if (fresh && !first) toast(only === "tplink" ? "TP-Link Router refreshed" : "Both routers refreshed");
     if (s.jio?.pending) { clearTimeout(state.summaryRetry); state.summaryRetry = setTimeout(() => loadSummary(), 1500); }   // TP-Link is in; the Jio Gateway is still signing in
@@ -1982,54 +1982,74 @@ async function loadVpn() {
 const vpnStatusChip = (p) => p.status === "connected" ? chip("ok", "connected", "check") : p.status === "connecting" ? chip("info", "connecting") : chip("neutral", p.enabled ? "not connected" : "off");
 function renderVpn() {
   const v = state.vpn; if (!v) return;
-  const connected = v.profiles.filter((p) => p.status === "connected").length, using = v.assigned.filter((a) => a.enabled).length;
-  const stale = v.assigned.filter((a) => a.stale);
+  const all = v.mode === "all", using = v.assigned.filter((a) => a.enabled), stale = v.assigned.filter((a) => a.stale);
+  const on = v.profiles.filter(vpnOn), allName = esc(v.mode_server_des || v.profiles.find((p) => p.key === v.mode_server_key)?.name || "?");
   const profOpts = (cur) => v.profiles.map((p) => `<option value="${esc(p.key)}"${p.key === cur ? " selected" : ""}>${esc(p.name)}${p.enabled ? "" : " (off)"}</option>`).join("");
-  const sp = (p) => p.status === "connected" && (p.down_bps || p.up_bps) ? `↓ ${fmtMbps(p.down_bps)} · ↑ ${fmtMbps(p.up_bps)} Mbps` : "";
-  const badge = (p) => `<span class="vpb ${p.status === "connected" ? "on" : p.status === "connecting" ? "wait" : p.enabled ? "down" : ""}" title="${esc(`${p.name} · ${p.type_label} · ${p.status === "connected" ? "connected" : p.enabled ? p.status : "off"}`)}"><i></i>${esc(p.name)}</span>`;
-  const live1 = v.profiles.filter((p) => p.status === "connected").map(sp).filter(Boolean);
-  const allName = esc(v.mode_server_des || v.profiles.find((p) => p.key === v.mode_server_key)?.name || "?");
-  $("#tab-vpn").innerHTML = `
-  <div class="g4">
-    ${tile({ icon: "power", label: "VPN Merge", tone: v.enabled ? "ok" : "", id: "vpn-master",
-      valueHtml: `<span class="status-line"><button class="switch${v.enabled ? " on" : ""}" role="switch" aria-checked="${v.enabled}" data-act="vpn-enable" data-on="${v.enabled}" title="Turn VPN Merge ${v.enabled ? "off" : "on"}"><i></i></button>${v.enabled ? "On" : "Off"}</span>`,
-      meta: v.enabled ? "Devices listed below go out through their VPN" : "No device uses a VPN while this is off" })}
-    ${tile({ icon: "swap", label: "Mode", tone: v.mode === "all" ? "info" : "", small: true,
-      valueHtml: `<span class="vpm-v">${v.mode === "all" ? "All Clients Mode" : "Custom Mode"}</span>`,
-      meta: v.mode === "all" ? `Every device goes through <strong>${allName}</strong>` : "Each device uses the server picked for it",
-      extra: `<button class="btn small vpm-btn" data-act="vpn-mode-change">${ico("swap")}Change Mode</button>` })}
-    ${tile({ icon: "link", label: "VPN Profiles", tone: connected ? "ok" : "", small: true,
-      valueHtml: v.profiles.length ? `<span class="vpbs">${v.profiles.map(badge).join("")}</span>` : "None yet",
-      meta: v.profiles.length ? `${connected} of ${v.profiles.length} connected${live1.length ? ` · ${live1.join("; ")}` : ""}` : "Add one in Server List below" })}
-    ${tile({ icon: "users", label: "Devices Using a VPN", value: v.mode === "all" ? "All" : using, unit: v.mode === "all" ? "devices" : `of ${v.assigned.length} listed`,
-      tone: stale.length ? "warn" : "", meta: v.mode === "all" ? `Every device → ${esc(v.mode_server_des || "?")}` : stale.length ? `${stale.length} device(s) point to a deleted profile` : "Only the devices you pick" })}
-  </div>
-  <div class="mt">${card("link", "Server List", table(["Status", "Name", "Type", "Server", "Kill switch", "On", ""], v.profiles.map((p) => `<tr class="${p.enabled ? "" : "off"}">
-      <td>${vpnStatusChip(p)}</td><td><strong>${esc(p.name)}</strong></td><td>${chip("neutral", p.type_label)}</td>
-      <td class="mono">${esc(p.server)}${p.port ? `:${esc(p.port)}` : ""}</td>
-      <td>${p.kill_switch == null ? "—" : chip(p.kill_switch ? "info" : "neutral", p.kill_switch ? "on" : "off")}</td>
-      <td><button class="switch${p.enabled ? " on" : ""}" role="switch" aria-checked="${p.enabled}" data-act="vpn-prof-toggle" data-key="${esc(p.key)}" data-on="${p.enabled}" data-label="${esc(p.name)}" title="${p.enabled ? "Disconnect" : "Connect"} ${esc(p.name)}"><i></i></button></td>
-      <td class="actions"><button class="btn small" data-act="vpn-prof-edit" data-key="${esc(p.key)}">${ico("gear")}Edit</button>
-        <button class="btn small icon danger" title="Delete" aria-label="Delete profile" data-act="vpn-prof-del" data-key="${esc(p.key)}" data-label="${esc(p.name)}">${ico("trash")}</button></td></tr>`), "No VPN profiles yet"),
-    `<div class="row"><button class="btn small" data-act="vpn-reload">${ico("refresh")}Reload</button><button class="btn small primary" data-act="vpn-prof-new">${ico("plus")}New profile</button></div>`)}</div>`;
-  // the Client List, laid out like the router's own: current mode with Change Mode, then each device with its server
-  // (and that server's connection state), VPN Access and remove
-  const MODE = v.mode === "all" ? ["All Clients Mode", "In this mode, all clients will be connected to the selected VPN server."]
-    : ["Custom Mode", "In this mode, you can assign different VPN servers to your clients individually."];
   const profOf = (key) => v.profiles.find((p) => p.key === key);
-  const stLine = (p) => p ? `<span class="vpst ${p.status === "connected" ? "on" : ""}">${p.status === "connected" ? "Connected" : p.status === "connecting" ? "Connecting…" : "Disconnected"}</span>` : `<span class="vpst warn">Server deleted - pick another</span>`;
-  $("#tab-vpn").innerHTML += `<div class="mt">${card("users", "Client List", `
-    <p class="muted small vplead">${MODE[0]}: ${MODE[1].replace(/^In this mode, /, "").replace(/^./, (c) => c.toUpperCase())}</p>
-    ${v.mode === "all" ? `<p class="hint">Every device on the Home Network goes through ${allName}. The router doesn't work as a VPN Server in this mode.</p>`
-      : `<div class="vplist">` + table(["Device Info", "Server", "VPN Access", "Modify"], v.assigned.map((a) => { const sp = profOf(a.server_key);
-        return `<tr>
+  const usersOf = (p) => all ? (v.mode_server_key === p.key ? null : []) : v.assigned.filter((a) => a.server_key === p.key);
+  const stWord = (p) => !v.enabled ? "VPN Merge off" : vpnStatus(p) === "connected" ? "Connected" : vpnStatus(p) === "connecting" ? "Connecting…" : p.enabled ? "Not connected" : "Off";
+  const arrows = `<i class="dk dn">${ico("down")}</i>`, arrowsUp = `<i class="dk up">${ico("up")}</i>`;
+  // top row: the switch with each tunnel's state, the mode drawn as who goes where, live tunnel speed, the devices
+  const tunState = (p) => !v.enabled ? ["", "Off"] : vpnOn(p) ? ["on", "Connected"] : vpnStatus(p) === "connecting" ? ["wait", "Connecting"] : p.enabled ? ["bad", "Not connected"] : ["", "Off"];
+  const more = (n, shown) => n > shown ? `<li class="more">+${n - shown} more</li>` : "";
+  const tunList = v.profiles.length ? `<ul class="vpk-list">${v.profiles.slice(0, 4).map((p) => { const [c, w] = tunState(p);
+    return `<li class="${c}"><i></i><b>${esc(p.name)}</b><span>${w}</span></li>`; }).join("")}${more(v.profiles.length, 4)}</ul>` : `<p class="vpk-none">No tunnels yet</p>`;
+  const devList = all ? `<ul class="vpk-list"><li class="${v.enabled && on.some((p) => p.key === v.mode_server_key) ? "on" : ""}"><i></i><b>Every device</b><span>${allName}</span></li></ul>`
+    : v.assigned.length ? `<ul class="vpk-list">${v.assigned.slice(0, 4).map((a) => { const t = profOf(a.server_key), live1 = v.enabled && a.enabled && t && vpnOn(t);
+      return `<li class="${live1 ? "on" : a.enabled ? "" : "dim"}"><i></i><b>${esc(a.name || a.mac)}</b><span>${!t ? "No tunnel" : a.enabled ? esc(t.name) : "Off"}</span></li>`; }).join("")}${more(v.assigned.length, 4)}</ul>`
+    : `<p class="vpk-none">No devices added yet</p>`;
+  const tiles = `<div class="g4 vpn-tiles">
+    ${tile({ icon: "power", label: "VPN Merge", tone: v.enabled ? "ok" : "", id: "vpn-master", cls: "vpk",
+      valueHtml: `<span class="status-line"><button class="switch${v.enabled ? " on" : ""}" role="switch" aria-checked="${v.enabled}" data-act="vpn-enable" data-on="${v.enabled}" title="Turn VPN Merge ${v.enabled ? "off" : "on"}"><i></i></button>${v.enabled ? "On" : "Off"}</span>`,
+      extra: `<div class="vpk-body">${tunList}</div>`,
+      meta: v.enabled ? `${on.length} of ${v.profiles.length} ${v.profiles.length === 1 ? "tunnel" : "tunnels"} connected` : "No device uses a VPN while this is off" })}
+    ${tile({ icon: "swap", label: "Mode", tone: all ? "info" : "", small: true, cls: "vpk",
+      valueHtml: `<span class="vpm-v">${all ? "All Devices" : "Selected Devices"}</span>`,
+      extra: `<div class="vpk-body">${vpnRouteSvg(v)}</div>`,
+      meta: `<div class="vpk-foot"><span>${all ? `All through ${allName}` : "Each device, its own tunnel"}</span><button class="btn small" data-act="vpn-mode-change">${ico("swap")}Change</button></div>` })}
+    ${tile({ icon: "activity", label: "Tunnel Speed", id: "vpn-speed", tone: on.length ? "ok" : "", cls: "vpk",
+      valueHtml: on.length ? tputHtml(on.reduce((a, p) => a + (p.down_bps || 0) + (p.up_bps || 0), 0)) : tileValue("Idle"),
+      extra: on.length ? `<div class="vpk-body"><div class="vpk-dirs">
+          <div><span class="k"><i class="dk dn">${ico("down")}</i>Download</span><span class="n"><b id="vpn-k-dn">${fmtMbps(on.reduce((a, p) => a + (p.down_bps || 0), 0))}</b><small>Mbps</small></span></div>
+          <div><span class="k"><i class="dk up">${ico("up")}</i>Upload</span><span class="n"><b id="vpn-k-up">${fmtMbps(on.reduce((a, p) => a + (p.up_bps || 0), 0))}</b><small>Mbps</small></span></div></div>
+        <div class="spark nolegend vpk-spark" id="spark-vpn"></div></div>` : `<div class="vpk-body"><p class="vpk-none">${v.enabled ? "No tunnel is connected" : "Turn VPN Merge on to use a tunnel"}</p></div>`,
+      meta: on.length ? (on.length > 2 ? `Through ${on.length} tunnels at once` : `Through ${esc(on.map((p) => p.name).join(" and "))}`) : "" })}
+    ${tile({ icon: "users", label: "Devices Using a VPN", value: all ? "All" : using.length, unit: all ? "devices" : `of ${v.assigned.length} listed`,
+      tone: stale.length ? "warn" : "", cls: "vpk", extra: `<div class="vpk-body">${devList}</div>`,
+      meta: stale.length ? `${stale.length} ${stale.length === 1 ? "device points" : "devices point"} to a deleted tunnel` : all ? "Change Mode to pick devices one by one" : "Switch VPN Access in Devices below" })}
+  </div>`;
+  // tunnels: one row each - who it is, live speed with its last 2 minutes, who goes through it, controls
+  const tunnels = v.profiles.length ? `<ul class="vpt-list">${v.profiles.map((p, i) => { const u = usersOf(p), live1 = vpnOn(p), st = stWord(p);
+    const who = u === null ? "Every device on the Home Network" : u.length ? u.map((a) => `<span class="${a.enabled ? "" : "off"}">${esc(a.name || a.mac)}</span>`).join("") : `<span class="off">No device picks it</span>`;
+    return `<li class="vpt${live1 ? " on" : ""}${p.enabled ? "" : " disabled"}" data-vpt="${i}">
+      <div class="vpt-id"><div class="vpt-name"><i class="vpt-dot"></i><strong>${esc(p.name)}</strong><span class="vpt-st">${st}</span></div>
+        <dl class="vpt-facts"><div><dt>Server</dt><dd class="mono">${esc(p.server || "—")}${p.port ? `:${esc(p.port)}` : ""}</dd></div>
+          <div><dt>Type</dt><dd>${esc(p.type_label)}</dd></div><div><dt>Kill switch</dt><dd>${p.kill_switch == null ? "—" : p.kill_switch ? "On" : "Off"}</dd></div></dl></div>
+      <div class="vpt-live"><div class="vpt-nums"><span>${arrows}<b class="vpt-dn">${live1 ? fmtMbps(p.down_bps || 0) : "—"}</b></span><span>${arrowsUp}<b class="vpt-up">${live1 ? fmtMbps(p.up_bps || 0) : "—"}</b></span><small>Mbps</small></div>
+        ${live1 ? `<div class="spark nolegend vpt-spark"></div>` : `<div class="vpt-idle">${v.enabled ? (p.enabled ? "Waiting for the tunnel to connect" : "Switched off") : "VPN Merge is off"}</div>`}</div>
+      <div class="vpt-who"><span class="k">Devices</span><div class="vpt-devs">${who}</div></div>
+      <div class="vpt-ctl"><button class="switch${p.enabled ? " on" : ""}" role="switch" aria-checked="${p.enabled}" data-act="vpn-prof-toggle" data-key="${esc(p.key)}" data-on="${p.enabled}" data-label="${esc(p.name)}" title="${p.enabled ? "Disconnect" : "Connect"} ${esc(p.name)}"><i></i></button>
+        <button class="btn small icon" title="Edit ${esc(p.name)}" aria-label="Edit ${esc(p.name)}" data-act="vpn-prof-edit" data-key="${esc(p.key)}">${ico("edit")}</button>
+        <button class="btn small icon danger" title="Delete ${esc(p.name)}" aria-label="Delete ${esc(p.name)}" data-act="vpn-prof-del" data-key="${esc(p.key)}" data-label="${esc(p.name)}">${ico("trash")}</button></div></li>`; }).join("")}</ul>`
+    : `<div class="empty">No VPN tunnels yet. Add a WireGuard, OpenVPN, PPTP or L2TP profile from your VPN provider.</div>`;
+  // devices: which tunnel each one uses, whether it is on, and what it is moving right now
+  const devices = all ? `<p class="vp-all">Every device on the Home Network goes through <strong>${allName}</strong>. The TP-Link Router can't work as a VPN server in this mode; switch to Selected Devices to pick devices one by one.</p>`
+    : `<div class="vplist">` + table(["Device", "Tunnel", "Right Now", "VPN Access", ""], v.assigned.map((a) => { const sp = profOf(a.server_key), st = sp ? stWord(sp) : "";
+      return `<tr class="${a.enabled ? "" : "off"}" data-vpc="${esc(a.mac)}">
       <td><div class="vpdev"><svg class="vpdev-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${nmIcon(a.type || "")}"/></svg><div class="dev"><strong>${esc(a.name || a.mac)}</strong><span class="mono muted small">${esc(a.mac)}</span></div></div></td>
-      <td><div class="vpsrv"><select data-act="vpn-assign-profile" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}" aria-label="Server for ${esc(a.name)}">${a.stale ? `<option value="" selected>- Please Select -</option>` : ""}${profOpts(a.server_key)}</select>${stLine(sp)}</div></td>
-      <td><button class="switch${a.enabled ? " on" : ""}" role="switch" aria-checked="${a.enabled}" aria-label="VPN Access for ${esc(a.name)}" data-act="vpn-assign-toggle" data-mac="${esc(a.raw_mac)}" data-on="${a.enabled}" data-label="${esc(a.name)}" ${a.stale ? "disabled title=\"Select a server for this device first\"" : ""}><i></i></button></td>
-      <td class="actions"><button class="btn small icon danger" title="Remove from VPN Merge" aria-label="Remove ${esc(a.name)}" data-act="vpn-unassign" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}">${ico("trash")}</button></td></tr>`; }), "No client devices yet") + `</div>`}`,
-    v.mode === "all" ? `<button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button>`
-      : `<div class="row"><button class="btn small primary" data-act="vpn-assign-new">${ico("plus")}Add Devices</button><button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button></div>`)}</div>`;
+      <td><div class="vpsrv"><select data-act="vpn-assign-profile" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}" aria-label="Tunnel for ${esc(a.name)}">${a.stale ? `<option value="" selected>- Please Select -</option>` : ""}${profOpts(a.server_key)}</select>
+        ${sp ? `<span class="vpst ${vpnOn(sp) ? "on" : ""}">${st}</span>` : `<span class="vpst warn">Tunnel deleted - pick another</span>`}</div></td>
+      <td><span class="vpc-now">${arrows}<b class="vpc-dn">—</b>${arrowsUp}<b class="vpc-up">—</b><small>Mbps</small><span class="vpc-off">Offline</span></span></td>
+      <td><button class="switch${a.enabled ? " on" : ""}" role="switch" aria-checked="${a.enabled}" aria-label="VPN Access for ${esc(a.name)}" data-act="vpn-assign-toggle" data-mac="${esc(a.raw_mac)}" data-on="${a.enabled}" data-label="${esc(a.name)}" ${a.stale ? `disabled title="Pick a tunnel for this device first"` : ""}><i></i></button></td>
+      <td class="actions"><button class="btn small icon danger" title="Remove from VPN Merge" aria-label="Remove ${esc(a.name)}" data-act="vpn-unassign" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}">${ico("trash")}</button></td></tr>`; }), "No devices yet - add the ones that should use a VPN") + `</div>`;
+  $("#tab-vpn").innerHTML = `${tiles}
+    <div class="mt">${card("link", "Tunnels", tunnels,
+      `<div class="row"><button class="btn small" data-act="vpn-reload">${ico("refresh")}Reload</button><button class="btn small primary" data-act="vpn-prof-new">${ico("plus")}New Profile</button></div>`)}</div>
+    <div class="mt">${card("users", "Devices", devices,
+      all ? `<button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button>`
+        : `<div class="row"><button class="btn small primary" data-act="vpn-assign-new">${ico("plus")}Add Devices</button><button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button></div>`)}</div>`;
   fillIcons($("#tab-vpn"));
+  pbVpnTab();
 }
 /* Profile form - fields follow the profile type, like the router's own dialog. */
 const VPN_TYPES = [["wireguard", "WireGuard"], ["openvpn", "OpenVPN"], ["pptpvpn", "PPTP"], ["l2tpvpn", "L2TP/IPsec"]];
@@ -3980,7 +4000,7 @@ function pbOrder(rows) {
   else { pb.order = pb.order.filter((m) => by.has(m)); rows.forEach((c) => { if (!pb.order.includes(c.mac)) pb.order.push(c.mac); }); }
   return pb.order.map((m) => by.get(m));
 }
-const PB_TABS = new Set(["traffic", "overview", "tplink", "jio"]);     // the Network Map runs its own animation loop
+const PB_TABS = new Set(["traffic", "overview", "tplink", "jio", "vpn"]);     // the Network Map runs its own animation loop
 function pbStart() { if (!pb.raf && PB_TABS.has(state.tab)) pb.raf = requestAnimationFrame(pbTick); }
 function pbTick() { pb.raf = 0; if (!PB_TABS.has(state.tab) || document.hidden) return; pbPaint(); pb.raf = requestAnimationFrame(pbTick); }
 /* A value that only changes now and then (the Jio Gateway's CPU / memory, read every 15 s) glides to each new reading
@@ -4015,6 +4035,7 @@ function pbPaint(force = false) {
   const now = performance.now(); if (!force && now - pb.lastDom < 120) return; pb.lastDom = now;
   if (state.tab === "netmap") pbMap(); else if (state.tab === "traffic") pbTraffic();
   else if (state.tab === "overview") pbOverview(); else if (state.tab === "tplink") pbTplink(); else if (state.tab === "jio") pbJio();
+  else if (state.tab === "vpn") pbVpnTab();
 }
 /* The Jio Gateway is read about every 25-30 s (a read takes a while), so its line is played back about that far
    behind: there is then always a next reading to run towards, and it flows like the TP-Link's instead of stepping. */
@@ -4066,6 +4087,81 @@ function pbJio() {
   }
 }
 const pbMbps = (dn, up) => `↓ ${fmtMbps(dn)} · ↑ ${fmtMbps(up)} Mbps`;
+/* VPN Merge tunnel speeds. The live stream carries them in each reading ("vpn": {profile key: [down, up, status]})
+   while a page is open; with an older RouterDash that doesn't, they are read every 2 s instead. Either way they play
+   back on the same clock as every other live number, so they flow instead of stepping. */
+function vpnSeries() {
+  const s = live.samples, last = s[s.length - 1];
+  if (last && last.vpn) {
+    const k = `${s.length}|${last.t}`;
+    if (pb.vsKey !== k) { pb.vsKey = k; pb.vs = s.filter((x) => x.vpn).map((x) => ({ t: x.t, v: x.vpn })); }
+    return pb.vs;
+  }
+  return pb.vpn || [];
+}
+const vpnNow = (key) => { const a = vpnSeries(); return a.length ? a[a.length - 1].v[key] || null : null; };
+const pbVpn = (key, i) => { const a = vpnSeries(); return a.length ? pbLerp(a, pbHead(), (x) => x.t, (x) => (x.v[key] || [0, 0])[i] || 0) : null; };
+const vpnActive = (v = state.vpn) => !!v?.enabled && (v.profiles || []).some((p) => p.enabled || p.status === "connected");
+function vpnPollMaybe() {
+  if (!["netmap", "vpn"].includes(state.tab) || document.hidden || !vpnActive()) return;
+  const last = live.samples[live.samples.length - 1];
+  if (last && last.vpn) return;                                       // the live stream carries them
+  if (pb.vpBusy || Date.now() - (pb.vpT || 0) < 2000) return;
+  pb.vpBusy = true; pb.vpT = Date.now();
+  api("/api/vpn/speeds").then((r) => {
+    const v = Object.fromEntries((r.profiles || []).map((x) => [x.key, [x.down_bps || 0, x.up_bps || 0, x.status]]));
+    pb.vpn = [...(pb.vpn || []), { t: r.t, v }].filter((x) => x.t >= r.t - 900);
+  }).catch(() => { pb.vpT = Date.now() + 28000; })                     // router busy: try again in 30 s
+    .finally(() => { pb.vpBusy = false; });
+}
+// a tunnel's speeds over the last 2 minutes, up to the play position, for its chart
+function vpnWin(keys, win = 120) {
+  const head = pbHead(), sum = (x, i) => keys.reduce((a, k) => a + ((x.v[k] || [0, 0])[i] || 0), 0);
+  const arr = vpnSeries().filter((x) => x.t <= head && x.t >= head - win - 4).map((x) => ({ t: x.t, down_bps: sum(x, 0), up_bps: sum(x, 1) }));
+  if (arr.length) arr.push({ t: head, down_bps: keys.reduce((a, k) => a + (pbVpn(k, 0) || 0), 0), up_bps: keys.reduce((a, k) => a + (pbVpn(k, 1) || 0), 0) });
+  return { arr, w: arr.length > 1 && head - arr[0].t >= win ? win : 0 };
+}
+function vpnRouteSvg(v) {
+  const all = v.mode === "all", W = 260, H = 112, TOP = 26;
+  const tuns = all ? v.profiles.filter((p) => p.key === v.mode_server_key)
+    : v.profiles.filter((p) => v.assigned.some((a) => a.server_key === p.key));
+  const ti = (a) => tuns.findIndex((p) => p.key === a.server_key);   // grouped by tunnel, so no two lines cross
+  const devs = all ? Array.from({ length: 6 }, () => null) : v.assigned.filter((a) => ti(a) >= 0).sort((a, b) => ti(a) - ti(b));
+  if (!tuns.length || !devs.length) return `<div class="vpk-route none">${all ? "Pick a tunnel for every device" : "No device has a tunnel yet"}</div>`;
+  const y = (i, n) => (n === 1 ? (TOP + H - 8) / 2 : TOP + (i * (H - 8 - TOP)) / (n - 1)), TX = 150;
+  const lines = devs.map((a, i) => { const k = all ? v.mode_server_key : a.server_key, ti = tuns.findIndex((p) => p.key === k), y0 = y(i, devs.length), y1 = y(ti, tuns.length);
+    const live1 = v.enabled && (all || a.enabled) && vpnOn(tuns[ti]);
+    return `<path class="${live1 ? "on" : all || a.enabled ? "idle" : "off"}" d="M16,${y0.toFixed(1)} C82,${y0.toFixed(1)} 86,${y1.toFixed(1)} ${TX - 8},${y1.toFixed(1)}"/>
+      <circle class="dev${live1 ? " on" : all || a.enabled ? "" : " off"}" cx="10" cy="${y0.toFixed(1)}" r="4.5"${a ? ` title="${esc(`${a.name || a.mac} → ${tuns[ti].name}${a.enabled ? "" : " (VPN Access off)"}`)}"` : ""}/>`; }).join("");
+  const nodes = tuns.map((p, i) => { const yy = y(i, tuns.length);
+    return `<circle class="tun${v.enabled && vpnOn(p) ? " on" : ""}" cx="${TX}" cy="${yy.toFixed(1)}" r="7"/><text x="${TX + 14}" y="${(yy + 4).toFixed(1)}">${esc(nmCut(p.name, 12))}</text>`; }).join("");
+  const heads = `<text class="hd" x="4" y="10">${all ? "Every device" : `${devs.length} ${devs.length === 1 ? "device" : "devices"}`}</text><text class="hd" x="${TX - 7}" y="10">${tuns.length === 1 ? "Tunnel" : `${tuns.length} tunnels`}</text>`;
+  return `<svg class="vpk-route" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(all ? `Every device goes through ${v.mode_server_des || "one tunnel"}` : `${devs.length} devices across ${tuns.length} tunnels`)}">${heads}${lines}${nodes}</svg>`;
+}
+function pbVpnTab() {
+  const v = state.vpn; if (!v) return;
+  vpnPollMaybe();
+  const set = (el, t) => { if (el && el.textContent !== t) el.textContent = t; };
+  const on = v.profiles.filter((p) => vpnOn(p)), keys = on.map((p) => p.key);
+  const dn = keys.reduce((a, k) => a + (pbVpn(k, 0) || 0), 0), up = keys.reduce((a, k) => a + (pbVpn(k, 1) || 0), 0);
+  const tile = $("#vpn-speed");
+  if (tile) { set($(".tput-n", tile), fmtMbps(dn + up)); set($("#vpn-k-dn"), fmtMbps(dn)); set($("#vpn-k-up"), fmtMbps(up));
+    const sp = $("#spark-vpn"); if (sp && !sp.matches(":hover") && keys.length) { const { arr, w } = vpnWin(keys, 600); sparkline(sp, arr, "thru", w); } }
+  v.profiles.forEach((p, i) => {
+    const row = $(`#tab-vpn [data-vpt="${i}"]`); if (!row) return;
+    const live1 = vpnOn(p);
+    row.classList.toggle("on", live1);
+    set($(".vpt-dn", row), live1 ? fmtMbps(pbVpn(p.key, 0) || 0) : "—"); set($(".vpt-up", row), live1 ? fmtMbps(pbVpn(p.key, 1) || 0) : "—");
+    const sp = $(".vpt-spark", row); if (sp && live1 && !sp.matches(":hover")) { const { arr, w } = vpnWin([p.key]); sparkline(sp, arr, "thru", w); }
+  });
+  const online = new Set((live.clients || []).map((c) => macKey(c.mac)));
+  $$("#tab-vpn [data-vpc]").forEach((r) => { const mac = r.dataset.vpc, d = pbCl(mac, 1), u = pbCl(mac, 2), box = $(".vpc-now", r);
+    const gone = !!live.clients && !online.has(macKey(mac)); if (box && box.classList.contains("gone") !== gone) box.classList.toggle("gone", gone);
+    set($(".vpc-dn", r), d == null ? "—" : fmtMbps(d)); set($(".vpc-up", r), u == null ? "—" : fmtMbps(u)); });
+}
+// connected now: the newest reading's status when there is one, else the last VPN Merge read
+const vpnStatus = (p) => vpnNow(p.key)?.[2] || p.status;
+const vpnOn = (p) => !!state.vpn?.enabled && vpnStatus(p) === "connected";
 function pbMap() {
   $$("#nm-map tspan[data-pb]").forEach((e) => {
     const k = e.dataset.pb; let t = null;
@@ -4079,13 +4175,19 @@ function pbMap() {
     else if (k.startsWith("g|")) { const x = (nm.model?.devs || []).find((q) => q.mac === k.slice(2)); if (x && x.sig != null) t = `${x.sig} dBm`; }
     else if (k.startsWith("d|")) { const dn = pbCl(k.slice(2), 1), up = pbCl(k.slice(2), 2); if (dn != null) t = pbMbps(dn, up); }
     else if (k.startsWith("s|")) { const b = k.slice(2), dn = (nm.model?.devs || []).filter((x) => x.net.k === b).reduce((a, x) => a + (pbCl(x.mac, 1) ?? x.down), 0); t = `↓ ${fmtMbps(dn)} Mbps`; }
+    else if (k.startsWith("v|")) { const x = (nm.model?.vm || []).find((q) => q.p.key === k.slice(2)); if (x?.on) t = pbMbps(pbVpn(x.p.key, 0) ?? x.down, pbVpn(x.p.key, 1) ?? x.up); }
     if (t != null && e.textContent !== t) e.textContent = t;
   });
+  const vt = $("#nm-side .nm-vmtot"), vms = (nm.model?.vm || []).filter((q) => q.on);
+  if (vt && vms.length) { const h = pbMbps(vms.reduce((a, q) => a + (pbVpn(q.p.key, 0) ?? q.down), 0), vms.reduce((a, q) => a + (pbVpn(q.p.key, 1) ?? q.up), 0)); if (vt.textContent !== h) vt.textContent = h; }
+  // the small hover tooltip keeps playing too
+  const tip = $("#nm-tip"); if (tip && !tip.hidden && nm.tipId) { const q = nmFind(nm.tipId); if (q) { const h = nmTipText(q); if (tip.innerHTML !== h) tip.innerHTML = h; } }
   const hv = (sel, v) => { const e = $(sel); if (e) { const h = `${fmtMbps(v)}<small>Mbps</small>`; if (e.innerHTML !== h) e.innerHTML = h; } };
   hv("#nm-hud .nm-hs.dn .v", pbTot("down_bps")); hv("#nm-hud .nm-hs.up .v", pbTot("up_bps"));
   const up2 = $("#nm-up2"); if (up2) up2.setAttribute("stroke-width", (2 + Math.min(8, Math.log2(1 + pbTot("down_bps") / 1048576))).toFixed(2));
   const d = nm.sel && nmFind(nm.sel);
   if (d && d.kind === "tp") { const dn = pbCl(d.mac, 1), up = pbCl(d.mac, 2); if (dn != null) { hv("#nm-p-now .dn .v", dn); hv("#nm-p-now .up .v", up); } }
+  if (d && d.kind === "vm" && d.on) { const dn = pbVpn(d.p.key, 0), up = pbVpn(d.p.key, 1); if (dn != null) { hv("#nm-p-now .dn .v", dn); hv("#nm-p-now .up .v", up); } }
 }
 function pbTraffic() {
   if (state.dev) { pbDevNow(); return; }
@@ -4127,12 +4229,12 @@ function ltPaint(dn, up) {
   put("dns", st.dn ? `Peak ${f(st.dn.peak)} · Avg ${f(st.dn.avg)}` : ""); put("ups", st.up ? `Peak ${f(st.up.peak)} · Avg ${f(st.up.avg)}` : "");
   put("sc", st.dn ? `Last ${st.mins} min · scale 0–${f(Math.max(st.dn.peak, st.up.peak, 0.5))} Mbps` : "");
 }
-function liveEvery() { return ["traffic", "netmap", "overview", "tplink"].includes(state.tab) && liveRate() === 2 && !(live.es && live.esOk) ? 1 : 5; }
+function liveEvery() { return ["traffic", "netmap", "overview", "tplink", "vpn"].includes(state.tab) && liveRate() === 2 && !(live.es && live.esOk) ? 1 : 5; }
 /* Network Map and Traffic: RouterDash pushes each TP-Link reading the moment it has it (one open connection), and the
    page plays them back smoothly. The poll still runs every 5 s for the rest (device history, Jio, Remote Access);
    if the stream can't be opened the page polls every second as before and tries the stream again 30 s later. */
 function liveStreamSync() {
-  const want = ["traffic", "netmap", "overview", "tplink"].includes(state.tab) && liveRate() === 2 && !state.collect?.paused && document.visibilityState === "visible";
+  const want = ["traffic", "netmap", "overview", "tplink", "vpn"].includes(state.tab) && liveRate() === 2 && !state.collect?.paused && document.visibilityState === "visible";
   if (!want) { if (live.es) { live.es.close(); live.es = null; live.esOk = false; } return; }
   if (live.es || Date.now() < (live.esRetry || 0) || typeof EventSource === "undefined") return;
   const es = live.es = new EventSource(`/api/live/stream?since=${live.since || 0}`); live.esOk = false;
@@ -4168,7 +4270,7 @@ async function pollLive() {
   if (document.visibilityState !== "visible" || live.polling) return;
   live.polling = true; live.lastPoll = Date.now();
   try {
-    const wantClients = state.tab === "traffic" || state.tab === "netmap";     // the map's popups show the last 10 minutes
+    const wantClients = ["traffic", "netmap", "vpn"].includes(state.tab);     // the map's popups show the last 10 minutes
     const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? `&clients=1&window=${state.tab === "netmap" ? 10 : liveWindow()}` : ""}`);
     live.jio = r.jio; live.tp = r.tplink;
     if (r.remote && r.remote.t !== live.remote?.t) {   // a background Remote Access check finished
@@ -5420,10 +5522,10 @@ function nmModel() {
   const vm = (v?.profiles || []).filter((p) => p.enabled || p.status === "connected").map((p) => {
     const users = v.mode === "all" ? null : (v.assigned || []).filter((a) => a.server_key === p.key);
     const using = users ? users.filter((a) => a.enabled).length : null;
-    const sp = state.vpnSpeed?.[p.key], st = sp?.status || p.status, on = vmOn && st === "connected";
+    const st = vpnStatus(p), on = vmOn && st === "connected";
     return { kind: "vm", id: "vm" + nmId(p.key), p, name: p.name, type: "VPN Merge", on, status: vmOn ? st : "off",
       users, using, all: v.mode === "all" && v.mode_server_key === p.key,
-      down: on ? (sp ? sp.down_bps : p.down_bps) || 0 : 0, up: on ? (sp ? sp.up_bps : p.up_bps) || 0 : 0 }; });
+      down: on ? pbVpn(p.key, 0) ?? p.down_bps ?? 0 : 0, up: on ? pbVpn(p.key, 1) ?? p.up_bps ?? 0 : 0 }; });
   return { tp, jio, last, devs, peers, jc, vm, vmRead: !!v, down: last.down_bps || 0, up: last.up_bps || 0, jioRead: !!state.jioClients };
 }
 // where everything goes: TP-Link devices in one sector per network around the router, spaced by signal
@@ -5443,7 +5545,8 @@ function nmLayout(m) {
   });
   m.peers.forEach((d, j) => { const ang = (186 + j * Math.min(12, 36 / Math.max(1, m.peers.length - 1))) * Math.PI / 180;
     pos[d.id] = [C[0] + 455 * Math.cos(ang), C[1] + 455 * Math.sin(ang), ang]; });
-  m.vm.forEach((d, j) => { pos[d.id] = [NM.JI[0] + 175, NM.JI[1] - 4 + j * 58, 0]; });
+  const vmN = Math.min(5, m.vm.length), vmTop = NM.JI[1] - 4 - Math.min(110, (vmN - 1) * 25);
+  m.vm.forEach((d, j) => { pos[d.id] = [NM.JI[0] + 175 + Math.floor(j / 5) * 170, vmTop + (j % 5) * 50, 0]; });
   m.jc.forEach((d, j, l) => { const ang = (l.length === 1 ? 190 : 150 + (j / (l.length - 1)) * 80) * Math.PI / 180;
     pos[d.id] = [J[0] + 88 * Math.cos(ang), J[1] + 88 * Math.sin(ang), ang]; });
   return { pos, sect };
@@ -5483,7 +5586,7 @@ function nmScene(m) {
     return `<path id="nm-bm-${d.id}" class="nm-beam dimmable ${cls}" data-for="${d.id}" d="M${from[0]},${from[1]} L${x.toFixed(1)},${y.toFixed(1)}"/>`; };
   const beams = m.devs.map((d) => { flow(`nm-bm-${d.id}`, mbps(d.down), `nm-n-${d.net.k} dn`, 1, [d.mac, 1]); flow(`nm-bm-${d.id}`, mbps(d.up), "up", -1, [d.mac, 2]); return `<g class="nm-n-${d.net.k}">${beam(d, C, "")}</g>`; }).join("")
     + m.peers.map((d) => `<g class="nm-n-vpn">${beam(d, C, "dash")}</g>`).join("")
-    + m.vm.map((d) => { flow(`nm-bm-${d.id}`, mbps(d.down), "nm-n-vpn dn", -1); flow(`nm-bm-${d.id}`, mbps(d.up), "up", 1);
+    + m.vm.map((d) => { flow(`nm-bm-${d.id}`, mbps(d.down), "nm-n-vpn dn", -1, ["vpn", d.p.key, 0]); flow(`nm-bm-${d.id}`, mbps(d.up), "up", 1, ["vpn", d.p.key, 1]);
       return `<g class="nm-n-vpn${d.on ? "" : " off"}">${beam(d, [JI[0] + 26, JI[1]], "dash")}</g>`; }).join("") + m.jc.map((d) => `<g class="nm-n-jio">${beam(d, J, "")}</g>`).join("");
   flow("nm-up1", mbps(m.down), "uplink dn", 1, ["*", "down_bps"]); flow("nm-up1", mbps(m.up), "up", -1, ["*", "up_bps"]);
   flow("nm-up2", mbps(m.down), "uplink dn", 1, ["*", "down_bps"]); flow("nm-up2", mbps(m.up), "up", -1, ["*", "up_bps"]);
@@ -5501,7 +5604,7 @@ function nmScene(m) {
       ${d.kind === "tp" ? `<circle class="nm-ping" cx="${X}" cy="${Y}" r="${r.toFixed(1)}"/><circle class="nm-glow" cx="${X}" cy="${Y}" r="${(r + 4).toFixed(1)}"/>` : ""}
       <circle class="body" cx="${X}" cy="${Y}" r="${r.toFixed(1)}"/><circle class="nm-focus" cx="${X}" cy="${Y}" r="${(r + 5).toFixed(1)}"/>${nmGlyph(ic, x, y, 13)}
       <text class="nm-lab" x="${lx}" y="${(y - 2).toFixed(1)}" text-anchor="${anc}">${esc(nmCut(d.name, 22))}</text>
-      <text class="nm-sm lod" x="${lx}" y="${(y + 13).toFixed(1)}" text-anchor="${anc}">${d.kind === "tp" ? `<tspan data-pb="n|${esc(d.mac)}">${esc(sub)}</tspan>` : d.kind === "vm" ? `<tspan data-pb="x">${esc(sub)}</tspan>` : esc(sub)}</text>
+      <text class="nm-sm lod" x="${lx}" y="${(y + 13).toFixed(1)}" text-anchor="${anc}">${d.kind === "tp" ? `<tspan data-pb="n|${esc(d.mac)}">${esc(sub)}</tspan>` : d.kind === "vm" ? `<tspan data-pb="v|${esc(d.p.key)}">${esc(sub)}</tspan>` : esc(sub)}</text>
       <text class="nm-xs" x="${lx}" y="${(y + 26).toFixed(1)}" text-anchor="${anc}">${d.kind === "tp" ? `${esc([d.type, d.ip].filter(Boolean).join(" · "))}${d.sig != null ? ` · <tspan data-pb="g|${esc(d.mac)}">${d.sig} dBm</tspan>` : ""}${d.dist ? ` · <tspan data-pb="z|${esc(d.mac)}">${esc(`${d.dist.short} · ${d.dist.word}`)}</tspan>` : ""}` : esc(xs.filter(Boolean).join(" · "))}</text></g>`; };
   const nodes = m.devs.map((d) => node(d, `nm-n-${d.net.k}`)).join("") + m.peers.map((d) => node(d, "nm-n-vpn")).join("") + m.vm.map((d) => node(d, "nm-n-vpn")).join("") + m.jc.map((d) => node(d, "nm-n-jio")).join("");
   // labels go under the hub; "above" puts them over it instead (the Internet hub, whose uplink runs down from it)
@@ -5599,11 +5702,11 @@ function nmBuild() {
   svg.addEventListener("mouseover", (e) => { const g = e.target.closest("[data-dev]"); if (!g || (nm.drag && nm.moved) || g.classList.contains("nm-hub")) return;
     nm.hovering = true; svg.classList.add("hovering"); svg.querySelectorAll(".dimmable").forEach((x) => x.classList.toggle("on", x.dataset.dev === g.dataset.dev || x.dataset.for === g.dataset.dev)); });
   svg.addEventListener("mouseout", (e) => { const g = e.target.closest("[data-dev]"); if (!g || g.contains(e.relatedTarget)) return;
-    nm.hovering = false; svg.classList.remove("hovering"); svg.querySelectorAll(".dimmable.on").forEach((x) => x.classList.remove("on")); $("#nm-tip").hidden = true; });
+    nm.hovering = false; svg.classList.remove("hovering"); svg.querySelectorAll(".dimmable.on").forEach((x) => x.classList.remove("on")); $("#nm-tip").hidden = true; nm.tipId = null; });
   svg.addEventListener("mousemove", (e) => { const g = e.target.closest("[data-dev]"), tip = $("#nm-tip");
     if (!g || nm.sel === g.dataset.dev || (nm.drag && nm.moved)) { tip.hidden = true; return; }
     const d = nmFind(g.dataset.dev); if (!d) { tip.hidden = true; return; }
-    tip.innerHTML = nmTipText(d); tip.hidden = false;
+    nm.tipId = d.id || g.dataset.dev; tip.innerHTML = nmTipText(d); tip.hidden = false;
     const st = stage.getBoundingClientRect(); tip.style.left = `${Math.min(e.clientX - st.left + 16, st.width - 290)}px`; tip.style.top = `${e.clientY - st.top + 16}px`; });
   $("#nm-mini").addEventListener("click", (e) => {
     const r = e.currentTarget.getBoundingClientRect(), s = Math.min(r.width / NM.W, r.height / NM.H);
@@ -5717,15 +5820,7 @@ function nmVpnMaybe() {
     .catch(() => { state.vpnT = Date.now(); })                        // try again in a minute
     .finally(() => { nm.vpnBusy = false; });
 }
-function nmVpnSpeedMaybe() {
-  const v = state.vpn;
-  if (state.tab !== "netmap" || nm.vspBusy || !v?.enabled || !(v.profiles || []).some((p) => p.enabled || p.status === "connected")
-    || Date.now() - (nm.vspT || 0) < 3000) return;
-  nm.vspBusy = true; nm.vspT = Date.now();
-  api("/api/vpn/speeds").then((r) => { state.vpnSpeed = Object.fromEntries((r.profiles || []).map((p) => [p.key, p])); })
-    .catch(() => { nm.vspT = Date.now() + 27000; })                   // older RouterDash or router busy: back off 30 s
-    .finally(() => { nm.vspBusy = false; });
-}
+function nmVpnSpeedMaybe() { vpnPollMaybe(); }
 function nmOpen() {
   if (!nm.built) nmBuild();
   nmRender(true);
@@ -5790,7 +5885,7 @@ function nmSideFill(el, m, nWeak, nBusy, cut = 0, nNet = 4) {   // row slots per
   const on = m.peers.filter((d) => d.on);
   const alsoHtml = `${row("hub-jio", "Jio Gateway", plural(m.jc.length, "device"), m.jioRead ? "connected to it directly" : "reading its client list…")}
     ${m.peers.length ? row(on[0]?.id || m.peers[0].id, "WireGuard", `${on.length} of ${m.peers.length}`, on.length ? esc(on.map((d) => d.name).join(", ")) : "no peer connected now") : note("No WireGuard peers")}
-    ${m.vm.length ? row(m.vm[0].id, "VPN Merge", m.vm.some((d) => d.on) ? `↓ ${fmtMbps(m.vm.reduce((a, d) => a + d.down, 0))} · ↑ ${fmtMbps(m.vm.reduce((a, d) => a + d.up, 0))} Mbps` : "not connected", esc(m.vm.map((d) => `${d.name} · ${nmVmUse(d)}`).join("; "))) : ""}`;
+    ${m.vm.length ? row(m.vm[0].id, "VPN Merge", m.vm.some((d) => d.on) ? `<span class="nm-vmtot">↓ ${fmtMbps(m.vm.reduce((a, d) => a + d.down, 0))} · ↑ ${fmtMbps(m.vm.reduce((a, d) => a + d.up, 0))} Mbps</span>` : "not connected", esc(m.vm.map((d) => `${d.name} · ${nmVmUse(d)}`).join("; "))) : ""}`;
   el.innerHTML = [`<section class="nm-sx grow"><h4>Internet<span>last 10 min</span></h4><div class="nm-chart">${nmChart({ hist })}</div></section>`,
     `<section class="nm-sx"><h4>Wi-Fi networks<span>traffic now</span></h4>${netHtml}</section>`,
     `<section class="nm-sx"><h4>Signal<span>${plural(wifi.length, "device")}</span></h4>${sigHtml}</section>`,
@@ -5816,7 +5911,7 @@ function nmRender(force = false) {
   // what nmFit keeps clear of the panels: the hubs and everything around the Jio Gateway and WireGuard
   const fb = [...svg.querySelectorAll(".nm-hub, .nm-n-vpn, .nm-jnets")].map((e) => { try { const b = e.getBBox(); return { x: b.x, y: b.y, width: b.width, height: b.height }; } catch { return null; } })
     .filter(Boolean).concat([{ x: NM.J[0] - 255, y: NM.J[1] - 85, width: 365, height: 190 },   // room kept for the Jio Gateway's own devices and their labels, read a few seconds later - so the map doesn't shrink when they arrive
-      { x: NM.JI[0] + 160, y: NM.JI[1] - 22, width: 230, height: 110 }]);                     // and for the VPN Merge tunnel(s) beside the Internet hub, read after the map opens
+      { x: NM.JI[0] + 160, y: NM.JI[1] - 22 - Math.min(110, (Math.min(5, m.vm.length) - 1) * 25), width: m.vm.length > 5 ? 400 : 230, height: 110 + 2 * Math.min(110, (Math.min(5, m.vm.length) - 1) * 25) }]);                     // and for the VPN Merge tunnel(s) beside the Internet hub, read after the map opens
   const fk = JSON.stringify(fb.map((b) => [b.x, b.y, b.width, b.height].map(Math.round)));
   if (fk !== nm.fitBoxKey) { nm.fitBoxKey = fk; nm.fitBoxes = fb; nm.fitVer = (nm.fitVer || 0) + 1; }
   // keep the animations' phase across redraws (a fresh element would restart them)
@@ -5837,7 +5932,7 @@ function nmAnimate(t) {
     const dim = $("#nm-map").classList.contains("hovering");
     for (const pr of nm.parts) {
       if (!pr.p || !pr.p.isConnected) { pr.p = document.getElementById(pr.path); pr.els = []; if (!pr.p) continue; pr.len = pr.p.getTotalLength(); }
-      if (pr.src) { const v = pr.src[0] === "*" ? pbTot(pr.src[1]) : pbCl(pr.src[0], pr.src[1]); if (v != null) pr.rate = v / 1048576; }
+      if (pr.src) { const v = pr.src[0] === "*" ? pbTot(pr.src[1]) : pr.src[0] === "vpn" ? (state.vpn?.enabled ? pbVpn(pr.src[1], pr.src[2]) : 0) : pbCl(pr.src[0], pr.src[1]); if (v != null) pr.rate = v / 1048576; }
       const k = `${pr.path}|${pr.dir}`; let st = nm.pph.get(k); if (!st) { st = { ph: Math.random(), n: 0 }; nm.pph.set(k, st); }
       const want = pr.rate <= 0.003 ? 0 : Math.max(1, Math.min(9, 1 + Math.log2(1 + pr.rate) * 1.5));
       st.n += (want - st.n) * Math.min(1, dt * 2.5);                                // the number of dots eases too
@@ -5865,9 +5960,9 @@ function nmFind(id) {
 }
 function nmTipText(d) {
   if (d.kind === "hub") return `<b>${{ "hub-net": "Internet", "hub-jio": "Jio Gateway", "hub-tp": "TP-Link Router" }[d.id]}</b><br>Click for details`;
-  if (d.kind === "tp") return `<b>${esc(d.name)}</b><br>${esc([d.type, d.net.label, d.sig != null ? `${d.sig} dBm (${nmSigWord(d.sig)})` : ""].filter(Boolean).join(" · "))}${d.dist ? `<br>${esc(d.dist.range)} from the router · ${esc(d.dist.word)}` : ""}<br>↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps · ${fmtBytes(d.used)} today`;
+  if (d.kind === "tp") return `<b>${esc(d.name)}</b><br>${esc([d.type, d.net.label, d.sig != null ? `${d.sig} dBm (${nmSigWord(d.sig)})` : ""].filter(Boolean).join(" · "))}${d.dist ? `<br>${esc(d.dist.range)} from the router · ${esc(d.dist.word)}` : ""}<br>↓ ${fmtMbps(pbCl(d.mac, 1) ?? d.down)} · ↑ ${fmtMbps(pbCl(d.mac, 2) ?? d.up)} Mbps · ${fmtBytes(d.used)} today`;
   if (d.kind === "wg") return `<b>${esc(d.name)}</b><br>WireGuard peer · ${d.on ? "connected now" : "not connected"}`;
-  if (d.kind === "vm") return `<b>${esc(d.name)}</b><br>VPN Merge · ${d.on ? `↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps` : "not connected"} · ${esc(nmVmUse(d))}`;
+  if (d.kind === "vm") return `<b>${esc(d.name)}</b><br>VPN Merge · ${d.on ? `↓ ${fmtMbps(pbVpn(d.p.key, 0) ?? d.down)} · ↑ ${fmtMbps(pbVpn(d.p.key, 1) ?? d.up)} Mbps` : "not connected"} · ${esc(nmVmUse(d))}`;
   return `<b>${esc(d.name)}</b><br>On the Jio Gateway · ${esc(d.c.link === "wifi" ? `Wi-Fi ${d.c.ssid || ""}` : "wired / DHCP lease")}`;
 }
 const nmBars = (sig) => `<i class="bars">${[1, 2, 3, 4].map((k) => `<b class="b${k}${k <= nmLvl(sig) ? " on" : ""}"></b>`).join("")}</i>`;
@@ -5945,7 +6040,7 @@ function nmPopBody(d) {
     ${kv2([["Status", d.on ? "Connected" : d.status === "off" ? "VPN Merge is off" : d.status === "connecting" ? "Connecting…" : "Not connected"],
       ["Server", d.p.server ? `${d.p.server}${d.p.port ? `:${d.p.port}` : ""}` : ""], ["Devices", nmVmUse(d)],
       ["Using it", d.users?.filter((a) => a.enabled).map((a) => a.name || a.mac).join(", ") || ""], ["Kill switch", d.p.kill_switch == null ? "" : d.p.kill_switch ? "on" : "off"]])}
-    <p class="muted small">Live tunnel speed as the TP-Link Router reports it, read every few seconds while the map is open. Devices sent through this tunnel reach the internet via ${esc(d.name)}.</p>
+    <p class="muted small">Live tunnel speed from the TP-Link Router, streamed with the rest of the map. Devices sent through this tunnel reach the internet via ${esc(d.name)}.</p>
     <button type="button" class="btn primary" data-nm="vpn">Open VPN Merge</button>`;
   if (d.kind === "jio") return `${x}<div><h3>${esc(d.name)}</h3><div class="meta">On the Jio Gateway · ${esc(d.c.link === "wifi" ? "Wi-Fi" : "wired / DHCP lease")}</div></div>
     ${kv2([["Wi-Fi", d.c.link === "wifi" ? [d.c.ssid, d.c.band].filter(Boolean).join(" · ") : ""], ["IPv4", d.c.ipv4], ["MAC", d.c.mac + (d.c.private_mac ? " (private)" : "")], ["Connected", d.c.connected || ""]])}

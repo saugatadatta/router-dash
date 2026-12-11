@@ -107,7 +107,8 @@ _live: dict = {"samples": deque(maxlen=2000), "last_req": 0.0, "error": None, "s
                "rate": 2,   # speeds every 2 s, streamed live (the old 2 s / 5 s choice is gone) "last_full": None,
                "jio_alive": None, "jio_last": 0.0, "traffic": None,
                # latest per-client rates + each client's history (last hour) for the row trend lines
-               "clients": [], "clients_t": 0.0, "client_hist": {}}
+               "clients": [], "clients_t": 0.0, "client_hist": {},
+               "vpn_next": 0.0}   # VPN Merge tunnel speeds: when to read them next (paused for a while if the read fails)
 CLIENT_HIST = 2000
 CLIENT_POINTS = 60         # a row's trend line: the chosen window averaged into this many points
 # A rename is held for 2 minutes so a live sample read just before the router applied it can't bring the old name back.
@@ -175,6 +176,14 @@ def _live_loop() -> None:
                     sample["full"] = 1           # a real CPU / memory reading (the 2 s samples repeat the last one)
                 else:
                     sample = {**(_live["last_full"] or {}), **t.speeds()}   # CPU / memory etc. from the last full sample
+                # VPN Merge tunnel speeds go with each reading while a page is open (one small read), so the Network
+                # Map and VPN Merge play them back like every other live number: {profile key: [down, up, status]}
+                if watching and time.time() >= _live["vpn_next"]:
+                    try:
+                        sample["vpn"] = {x["key"]: [x["down_bps"] or 0, x["up_bps"] or 0, x["status"]]
+                                         for x in t.vpn_speeds() if x["enabled"] or x["status"] == "connected"}
+                    except Exception:  # noqa: BLE001 - VPN Merge unreadable (older firmware, busy): keep the speeds without it
+                        _live["vpn_next"] = time.time() + 300
                 rates = sample.pop("client_rates", [])   # kept apart so the sample history stays small
                 _apply_renames(rates)
                 if full:
