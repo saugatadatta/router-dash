@@ -11,6 +11,7 @@ Both are AES-encrypted + signed the same way; only the body encoding differs.
 """
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
 import re
@@ -615,7 +616,7 @@ class TpLink:
     PRIORITY_PERIODS = {"1": "1 hour", "2": "2 hours", "4": "4 hours", "-1": "Always"}
 
     @staticmethod
-    def _priority_im(r: dict, enable: bool, period: str) -> dict:
+    def _priority_im(r: dict, enable: bool, period: str, mode: str = "period") -> dict:
         """The row the router UI sends for device priority (its QoS client table's toIM, timing = a period)."""
         tag = r.get("deviceTag", "")
         if r.get("isGuest") and re.fullmatch(r"2\.4G|5G|5G-1|5G-2|6G", str(tag)):
@@ -625,21 +626,248 @@ class TpLink:
               "trafficUsage": r.get("trafficUsage"), "enablePriority": enable}
         if r.get("status") is not None:
             im["status"] = r.get("status")
-        im.update({"timePeriod": period, "remainTime": r.get("remainTime"), "time_mode": "period",
+        im.update({"timePeriod": period, "remainTime": r.get("remainTime"), "time_mode": mode,
                    "time_begin": r.get("time_begin") or "10:00", "time_end": r.get("time_end") or "18:00",
                    "repeat_weeks": r.get("repeat_weeks") or "Mon,Tue,Wed,Thu,Fri", "enableLimit": r.get("enableLimit")})
         return im
 
     def set_priority(self, mac: str, on: bool, period: str = "-1") -> None:
-        """QoS > device priority: update {key, new, old} with the device's row before and after."""
+        """QoS > device priority, the way the router's own page does it:
+        - which devices have priority: batch_set_device with the WHOLE list [{mac, name, type}] (adding = the list
+          plus this device, removing = the list without it; offline priority devices stay in it);
+        - how long it lasts (1, 2, 4 hours or always): update {key, new, old} on a device that already has priority."""
         if period not in self.PRIORITY_PERIODS:
             raise TplinkError("Priority lasts 1, 2 or 4 hours, or always")
-        row = next((r for r in self._client_rows() if _mac(r.get("mac", "")) == _mac(mac)), None)
+        rows = self._client_rows()
+        m = _mac(mac)
+        row = next((r for r in rows if _mac(r.get("mac", "")) == m), None)
         if row is None:
             raise TplinkError("That device is not connected - the router sets priority on connected devices")
-        old = self._priority_im(row, bool(row.get("enablePriority")), str(row.get("timePeriod") or "-1"))
-        new = self._priority_im(row, on, period if on else str(row.get("timePeriod") or "-1"))
+        has = [r for r in rows if r.get("enablePriority")]
+        if bool(row.get("enablePriority")) != on:
+            keep = [r for r in has if _mac(r.get("mac", "")) != m] + ([row] if on else [])
+            self.call("admin/smart_network?form=game_accelerator", "batch_set_device",
+                      client_list=_js([{"mac": r.get("mac"), "name": r.get("deviceName", ""), "type": str(r.get("deviceType") or "").lower()} for r in keep]))
+        if not on:
+            return
+        row = next((r for r in self._client_rows() if _mac(r.get("mac", "")) == m), None)
+        if row is None or not row.get("enablePriority"):
+            raise TplinkError("The TP-Link Router did not turn priority on for this device - try again, or check QoS on the router")
+        cur = str(row.get("timePeriod") or "-1")
+        if row.get("time_mode") == "period" and cur == period:
+            return
+        old = self._priority_im(row, True, cur, row.get("time_mode") or "period")   # as the router has it now
+        new = self._priority_im(row, True, period)
         self.call("admin/smart_network?form=device_priority", "update", key=row.get("key"), new=_js(new), old=_js(old))
+
+    # ---- QoS (HomeShield > QoS) ----------------------------------------------------------------------------
+    # Read and written exactly as the router's own QoS page does (its saved web code):
+    #  - form=qos: read / write {enable on|off, up_band, max_up_band, up_unit, down_band, max_down_band, down_unit};
+    #    the write passes enable through as read - QoS is switched by set_app_qos {enable: true|false};
+    #  - form=app_qos: app_qos_info (limits, has_set_dpi_qos, qos_scene_info), get_app_list (the app catalog),
+    #    set_app_qos {qos_scene_info: JSON list} (any subset of scenes), delete_scene {scene_list: JSON [id]};
+    #  - scene: {id, name (base64 of UTF-8), priority (1.. for chosen, 0 otherwise), selected, icon, mode,
+    #    is_accelerating, category_list (a category whose every app is chosen), app_list (the other app ids),
+    #    accelerating_apps, is_all_apply}; a new custom scene gets a temporary id like "-48213957";
+    #  - clients: game_accelerator batch_set_device {client_list: JSON [{mac, name, type}]} = the WHOLE list,
+    #    then device_priority update {key, new, old} for how long (see set_priority).
+    QOS_BW = "admin/smart_network?form=qos"
+    QOS_APP = "admin/smart_network?form=app_qos"
+    QOS_ICONS = ("audio", "file", "game", "home", "light", "like", "media", "meeting", "music", "read", "sleep", "social")
+
+    def qos_catalog(self) -> list:
+        """The apps QoS knows, by category: [{name, id, apps: [{id, name}]}]. Read once a day."""
+        if time.time() - _QOS_CAT["t"] < 86400 and _QOS_CAT["list"]:
+            return _QOS_CAT["list"]
+        cats = self.call(self.QOS_APP, "get_app_list")
+        out = [{"name": c.get("name", ""), "id": c.get("category_id"),
+                "apps": [{"id": a.get("app_id"), "name": a.get("name", "")} for a in c.get("app_list") or []]}
+               for c in (cats if isinstance(cats, list) else [])]
+        if out:
+            _QOS_CAT.update(t=time.time(), list=out)
+        return out
+
+    @staticmethod
+    def _unb64(v: str) -> str:
+        try:
+            return base64.b64decode(str(v)).decode("utf-8")
+        except Exception:  # noqa: BLE001 - not base64: show it as it is
+            return str(v or "")
+
+    @staticmethod
+    def _qos_online(r: dict) -> bool:
+        return str(r.get("deviceTag", "")).lower() != "offline" and r.get("ip") not in (None, "", "0.0.0.0")
+
+    def qos(self) -> dict:
+        bw = self.call(self.QOS_BW) or {}
+        info = self.call(self.QOS_APP, "app_qos_info") or {}
+        cat = self.qos_catalog()
+        by_cat = {c["id"]: [a["id"] for a in c["apps"]] for c in cat}
+        names = {a["id"]: a["name"] for c in cat for a in c["apps"]}
+        scenes = []
+        for x in info.get("qos_scene_info") or []:
+            apps = list(x.get("app_list") or [])
+            for cid in x.get("category_list") or []:
+                apps += [a for a in by_cat.get(cid, []) if a not in apps]
+            scenes.append({"id": str(x.get("id")), "mode": x.get("mode", ""), "icon": x.get("icon", ""),
+                           "name": self._unb64(x.get("name", "")) if x.get("mode") == "custom" else "",
+                           "selected": bool(x.get("selected")), "priority": int(x.get("priority") or 0),
+                           "accelerating": bool(x.get("is_accelerating")), "all_apps": bool(x.get("is_all_apply")),
+                           "accelerating_apps": [names.get(a, a if isinstance(a, str) else str(a)) for a in x.get("accelerating_apps") or []],
+                           "apps": apps})
+        rows = self._client_rows()
+        clients = []
+        for r in rows:
+            if not r.get("enablePriority"):
+                continue
+            online, sched = self._qos_online(r), r.get("time_mode") == "schedule"
+            period, remain = str(r.get("timePeriod") or "-1"), int(r.get("remainTime") or 0)
+            clients.append({"mac": _mac(r.get("mac", "")), "name": r.get("deviceName", ""), "type": r.get("deviceType", ""),
+                            "online": online, "timing": "schedule" if sched else period, "remain_s": remain,
+                            "accelerating": online and (sched or period == "-1" or remain > 0)})
+        devs: dict = {}
+        for d in (self.safe(self.PCTRL, "getDevicesList") or {}).get("clientList") or []:
+            m = _mac(d.get("mac", ""))
+            if m:
+                devs[m] = {"mac": m, "name": d.get("name") or m, "type": d.get("clientType", ""), "online": bool(d.get("online")),
+                           "limit": False, "gaming": d.get("feature") == "gaming"}
+        for r in rows:
+            m = _mac(r.get("mac", ""))
+            d = devs.setdefault(m, {"mac": m, "name": r.get("deviceName") or m, "type": r.get("deviceType", ""), "online": False,
+                                    "limit": False, "gaming": False})
+            d["online"] = d["online"] or self._qos_online(r)
+            d["limit"] = r.get("enableLimit") == "on"
+        num = lambda v, d=0: int(float(v)) if str(v or "").replace(".", "", 1).isdigit() else d  # noqa: E731
+        return {"set_up": bool(info.get("has_set_dpi_qos")), "enabled": bw.get("enable") == "on",
+                "bandwidth": {"down": num(bw.get("down_band"), 1), "up": num(bw.get("up_band"), 1),
+                              "down_unit": bw.get("down_unit") or "mbps", "up_unit": bw.get("up_unit") or "mbps",
+                              "max_down": num(bw.get("max_down_band"), 1000), "max_up": num(bw.get("max_up_band"), 1000)},
+                "limits": {"scenes": num(info.get("selected_max_count"), 3), "custom": num(info.get("custom_scene_max_count"), 3),
+                           "apps": num(info.get("app_max_count"), 0)},
+                "scenes": scenes, "clients": clients,
+                "devices": sorted(devs.values(), key=lambda d: (not d["online"], (d["name"] or "~").lower()))}
+
+    def qos_state(self) -> dict:
+        """Just on / set up, for the device page's Priority row."""
+        bw = self.safe(self.QOS_BW) or {}
+        info = self.safe(self.QOS_APP, "app_qos_info") or {}
+        return {"enabled": bw.get("enable") == "on", "set_up": bool(info.get("has_set_dpi_qos"))}
+
+    def qos_enable(self, on: bool) -> None:
+        self.call(self.QOS_APP, "set_app_qos", enable=bool(on))
+
+    def qos_bandwidth(self, down, up, down_unit: str, up_unit: str) -> None:
+        cur = self.call(self.QOS_BW) or {}
+        for v, unit, mx, what in ((down, down_unit, cur.get("max_down_band"), "Download"), (up, up_unit, cur.get("max_up_band"), "Upload")):
+            if unit not in ("mbps", "kbps"):
+                raise TplinkError("Bandwidth is in Mbps or Kbps")
+            cap = int(float(mx or 1000)) * (1024 if unit == "kbps" else 1)
+            if not (isinstance(v, int) and 1 <= v <= cap):
+                raise TplinkError(f"{what} bandwidth must be 1 to {cap} {'Kbps' if unit == 'kbps' else 'Mbps'}")
+        self.call(self.QOS_BW, "write", enable=cur.get("enable", "off"), up_band=up, max_up_band=cur.get("max_up_band"), up_unit=up_unit,
+                  down_band=down, max_down_band=cur.get("max_down_band"), down_unit=down_unit)
+
+    def qos_scenes(self, scenes: list, deleted: list | None = None) -> None:
+        """Save the scene list: which are chosen and in what order, plus custom scenes made, changed or deleted."""
+        info = self.call(self.QOS_APP, "app_qos_info") or {}
+        raw = {str(x.get("id")): x for x in info.get("qos_scene_info") or []}
+        dels = [i for i in (str(d) for d in deleted or []) if raw.get(i, {}).get("mode") == "custom"]
+        chosen = sorted((x for x in scenes if x.get("selected") and str(x.get("id")) not in dels), key=lambda x: int(x.get("priority") or 99))
+        if len(chosen) > int(info.get("selected_max_count") or 3):
+            raise TplinkError(f"QoS speeds up {info.get('selected_max_count') or 3} scenes at most")
+        rank = {str(x.get("id")): i + 1 for i, x in enumerate(chosen)}
+        cat = self.qos_catalog()
+        out, custom = [], 0
+        for x in scenes:
+            sid = str(x.get("id"))
+            if sid in dels:
+                continue
+            if sid in raw:
+                y = dict(raw[sid])
+            elif re.fullmatch(r"-\d{1,9}", sid) and x.get("mode") == "custom":
+                y = {"id": sid, "name": "", "priority": 0, "selected": False, "icon": "audio", "mode": "custom", "is_accelerating": False,
+                     "category_list": [], "app_list": [], "accelerating_apps": [], "is_all_apply": False}
+            else:
+                continue
+            y["selected"], y["priority"] = sid in rank, rank.get(sid, 0)
+            if y.get("mode") == "custom":
+                custom += 1
+                name = str(x.get("name", "")).strip()
+                if not 1 <= len(name) <= 20:
+                    raise TplinkError("A scene name is 1 to 20 characters")
+                if x.get("icon") not in self.QOS_ICONS:
+                    raise TplinkError("Unknown scene icon")
+                apps = [int(a) for a in x.get("apps") or [] if str(a).lstrip("-").isdigit()]
+                if not apps:
+                    raise TplinkError(f"Choose at least one app for {name}")
+                mx = int(info.get("app_max_count") or 0)
+                if mx and len(apps) > mx:
+                    raise TplinkError(f"A scene holds {mx} apps at most")
+                cats, rest = [], list(apps)
+                for c in cat:                      # a category whose every app is chosen is sent as the category
+                    ids = [a["id"] for a in c["apps"]]
+                    if ids and all(a in apps for a in ids):
+                        rest = [a for a in rest if a not in ids]
+                        cats.append(c["id"])
+                y.update(name=base64.b64encode(name.encode("utf-8")).decode("ascii"), icon=x["icon"], category_list=cats, app_list=rest)
+            out.append(y)
+        if custom > int(info.get("custom_scene_max_count") or 3):
+            raise TplinkError(f"The router keeps {info.get('custom_scene_max_count') or 3} custom scenes at most")
+        if dels:
+            self.call(self.QOS_APP, "delete_scene", scene_list=_js([raw[i].get("id") for i in dels]))
+        self.call(self.QOS_APP, "set_app_qos", qos_scene_info=_js(out))
+
+    def qos_clients(self, clients: list) -> None:
+        """Which devices go first (the whole list, as the router's page sends it), then how long for each."""
+        want: dict = {}
+        for c in clients:
+            m, t = _mac(c.get("mac", "")), str(c.get("timing") or "-1")
+            if not m:
+                continue
+            if t not in self.PRIORITY_PERIODS and t != "schedule":
+                raise TplinkError("A client goes first for 1, 2 or 4 hours, or always")
+            want[m] = t
+        rows = self._client_rows()
+        by = {_mac(r.get("mac", "")): r for r in rows}
+        devs = {_mac(d.get("mac", "")): d for d in (self.safe(self.PCTRL, "getDevicesList") or {}).get("clientList") or []}
+        if set(want) != {m for m, r in by.items() if r.get("enablePriority")}:
+            lst = []
+            for m in want:
+                r, d = by.get(m), devs.get(m)
+                if r:
+                    lst.append({"mac": r.get("mac"), "name": r.get("deviceName", ""), "type": str(r.get("deviceType") or "").lower()})
+                elif d:
+                    lst.append({"mac": d.get("mac"), "name": d.get("name", ""), "type": str(d.get("clientType") or "").lower()})
+                else:
+                    raise TplinkError("The TP-Link Router doesn't know one of those devices any more - reload and try again")
+            self.call("admin/smart_network?form=game_accelerator", "batch_set_device", client_list=_js(lst))
+            by = {_mac(r.get("mac", "")): r for r in self._client_rows()}
+        for m, t in want.items():
+            r = by.get(m)
+            if t == "schedule" or not r or not r.get("enablePriority"):
+                continue
+            cur = str(r.get("timePeriod") or "-1")
+            if r.get("time_mode") == "period" and cur == t:
+                continue
+            old = self._priority_im(r, True, cur, r.get("time_mode") or "period")
+            self.call("admin/smart_network?form=device_priority", "update", key=r.get("key"), new=_js(self._priority_im(r, True, t)), old=_js(old))
+
+    def qos_setup(self, bandwidth: dict, scene_ids: list, clients: list) -> None:
+        """First-time setup, in the router's own order: bandwidth, QoS on, scenes, clients."""
+        self.qos_bandwidth(bandwidth.get("down"), bandwidth.get("up"), bandwidth.get("down_unit"), bandwidth.get("up_unit"))
+        self.qos_enable(True)
+        if scene_ids:
+            info = self.call(self.QOS_APP, "app_qos_info") or {}
+            ids = [str(i) for i in scene_ids]
+            have = [x for x in info.get("qos_scene_info") or []]
+            todo = [{"id": str(x.get("id")), "mode": x.get("mode"), "selected": str(x.get("id")) in ids,
+                     "priority": ids.index(str(x.get("id"))) + 1 if str(x.get("id")) in ids else 0,
+                     "name": self._unb64(x.get("name", "")), "icon": x.get("icon"),
+                     "apps": list(x.get("app_list") or []) + [a for c in self.qos_catalog() if c["id"] in (x.get("category_list") or []) for a in (y["id"] for y in c["apps"])]}
+                    for x in have]
+            self.qos_scenes(todo)
+        if clients:
+            self.qos_clients(clients)
 
     # ---- Device isolation (Security > IoT / device isolation) ---------------------------------------------
     def isolation(self) -> dict:
@@ -1864,6 +2092,7 @@ def _check_ipv4(a: str) -> None:
 
 
 _APP_CATS: dict = {"t": 0.0, "by_id": {}}
+_QOS_CAT: dict = {"t": 0.0, "list": []}   # QoS app catalog (get_app_list), read once a day
 
 
 def _dash(m: str) -> str:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -80,6 +81,10 @@ def set_paused(on: bool, minutes: int = 0) -> None:
 
 TOKEN = secrets.token_urlsafe(32)
 _cache: dict = {"t": 0.0, "data": None}
+# While the first read waits on the Jio Gateway's login (often ~10 s), the TP-Link half is already here: pages open
+# with it and fill in the Jio Gateway when its read finishes.
+_partial: dict = {"data": None}
+JIO_PENDING = "Signing in to the Jio Gateway…"
 _cache_lock = threading.Lock()
 _collect_lock = threading.Lock()
 CACHE_SECONDS = 60  # the Jio Gateway is slow (~10 s just to log in); Refresh forces a new read
@@ -99,7 +104,7 @@ JIO_KEEPALIVE = 60
 # 60 minutes of them. 2 s pace = 1800 points an hour, so the buffers are capped a little above that.
 LIVE_KEEP = 3660
 _live: dict = {"samples": deque(maxlen=2000), "last_req": 0.0, "error": None, "started": False,
-               "rate": 5 if (store.load().get("live_rate") == 5) else 2, "last_full": None,
+               "rate": 2,   # speeds every 2 s, streamed live (the old 2 s / 5 s choice is gone) "last_full": None,
                "jio_alive": None, "jio_last": 0.0, "traffic": None,
                # latest per-client rates + each client's history (last hour) for the row trend lines
                "clients": [], "clients_t": 0.0, "client_hist": {}}
@@ -167,6 +172,7 @@ def _live_loop() -> None:
                     sample = t.live()
                     last_full = time.time()
                     _live["last_full"] = {k: v for k, v in sample.items() if k != "client_rates"}
+                    sample["full"] = 1           # a real CPU / memory reading (the 2 s samples repeat the last one)
                 else:
                     sample = {**(_live["last_full"] or {}), **t.speeds()}   # CPU / memory etc. from the last full sample
                 rates = sample.pop("client_rates", [])   # kept apart so the sample history stays small
@@ -256,10 +262,11 @@ def _client_trend(h, window: float) -> list:
     a slot with no reading is skipped. Keeps the poll small whatever the pace."""
     if not h:
         return []
+    h = list(h)
     end = h[-1][2]
     start, size = end - window, window / CLIENT_POINTS
     slots: dict = {}
-    for d, u, t in h:
+    for d, u, t in list(h):          # a copy: the live thread may append while this runs
         if t < start:
             continue
         k = min(CLIENT_POINTS - 1, int((t - start) / size))
@@ -308,10 +315,41 @@ def _home_mbps():
     return ((last.get("down_bps") or 0) + (last.get("up_bps") or 0)) / 1e6
 
 
+# ---- AdGuard Home kept warm ----------------------------------------------------------------------------------
+# Read once at start-up (without waiting for the Jio Gateway's login), then every AG_WARM_EVERY s while RouterDash is
+# open in a browser: each server's status and statistics, and the query log reader keeps going at its slow pace. So
+# SecureDNS opens at once. Memory only - nothing from AdGuard is stored.
+AG_WARM_EVERY, AG_FRESH, AG_WATCH = 10, 15, 60
+_ag_warm: dict = {"each": None, "feed": None}
+
+
+def _ag_read_each(servers: list) -> list:
+    res = _ag_each(servers, lambda c: {"status": c.status(), "stats": c.stats()})
+    _ag_warm["each"] = (time.time(), [s["id"] for s in servers], res)
+    return res
+
+
+def _ag_warm_loop() -> None:
+    first = True
+    while True:
+        try:
+            if not paused() and (first or time.time() - _live["last_req"] <= AG_WATCH):
+                servers = ag_servers()
+                if servers:
+                    if _ag_warm["feed"]:
+                        _ag_warm["feed"].keep()
+                    _ag_read_each(servers)
+                first = False
+        except Exception:  # noqa: BLE001 - warming is a nicety; SecureDNS reads for itself when it can't
+            pass
+        time.sleep(AG_WARM_EVERY)
+
+
 def start_live() -> None:
     if not _live["started"]:
         _live["started"] = True
         threading.Thread(target=_live_loop, name="routerdash-live", daemon=True).start()
+        threading.Thread(target=_ag_warm_loop, name="routerdash-adguard-warm", daemon=True).start()
         threading.Thread(target=_wg_watchdog_loop, name="routerdash-wg-watchdog", daemon=True).start()
         # both versions: read both routers at start-up and every 5 min (summary, Jio clients, Jio CPU / memory), so
         # the dashboard opens at once from what is already collected
@@ -542,6 +580,22 @@ def create_app(port: int) -> Flask:
             if time.time() - t >= CACHE_SECONDS and not _collect_lock.locked():
                 threading.Thread(target=refresh_summary, name="routerdash-summary", daemon=True).start()
             return jsonify(d)
+        if not d and not fresh:
+            # Nothing read yet (start-up, or right after a change): start the read if it isn't running, and answer
+            # with the TP-Link half as soon as it is in rather than waiting for the Jio Gateway's login.
+            if not _collect_lock.locked():
+                threading.Thread(target=refresh_summary, name="routerdash-summary", daemon=True).start()
+            t0 = time.time()
+            while time.time() - t0 < 120:
+                with _cache_lock:
+                    d = _cache["data"]
+                if d:
+                    return jsonify(d)
+                if _partial["data"]:
+                    return jsonify(_partial["data"])
+                if time.time() - t0 > 1 and not _collect_lock.locked():
+                    break                                # the read ended with nothing cached: read in this request
+                time.sleep(0.15)
         return jsonify(refresh_summary(fresh=fresh, only=only))
 
     # ---- Stop / Start (the round button in the header), history, health ---------------------------------------
@@ -607,6 +661,35 @@ def create_app(port: int) -> Flask:
                        tplink={"session": tplink_mod._SHARED["c"] is not None},
                        remote=({"status": _remote["result"]["status"], "problems": _remote["result"]["problems"], "t": _remote["result"]["t"]}
                                if _remote["result"] else None))
+
+    @app.get("/api/live/stream")
+    def live_stream():
+        """Server-sent events: each TP-Link reading (overall speeds, CPU, memory ... and every device's rates) the
+        moment it is captured, so the Network Map and Traffic play it back smoothly instead of asking every second."""
+        since = float(request.args.get("since", 0) or 0)
+
+        def gen():
+            last_t, last_ct, last_ping = since, 0.0, time.time()
+            yield "retry: 3000\n\n"
+            while True:
+                now = time.time()
+                _live["last_req"] = now                      # a page is open (keeps the Jio session and AdGuard warm)
+                new = [x for x in list(_live["samples"]) if x["t"] > last_t]
+                ct, clients = _live["clients_t"], _live["clients"]
+                if new or ct > last_ct:
+                    if new:
+                        last_t = new[-1]["t"]
+                    msg = {"samples": new, "error": _live["error"], "rate": _live["rate"]}
+                    if ct > last_ct:
+                        last_ct = ct
+                        msg |= {"clients": clients, "clients_t": ct}
+                    last_ping = now
+                    yield f"data: {json.dumps(msg, separators=(',', ':'))}\n\n"
+                elif now - last_ping > 15:
+                    last_ping = now
+                    yield ": ping\n\n"
+                time.sleep(0.2)
+        return Response(stream_with_context(gen()), mimetype="text/event-stream", headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
 
     @app.get("/api/progress")
     def progress():
@@ -981,7 +1064,9 @@ def create_app(port: int) -> Flask:
         # Every server is read (the page lists them all, with their protection switches); the statistics are added
         # up for the chosen one(s) only.
         chosen = {s["id"] for s in _ag_pick(request.args.get("server", "all"))}
-        results = _ag_each(ag_servers(), lambda c: {"status": c.status(), "stats": c.stats()})
+        everyone, w = ag_servers(), _ag_warm["each"]
+        fresh = w and time.time() - w[0] < AG_FRESH and w[1] == [s["id"] for s in everyone]
+        results = w[2] if fresh else _ag_read_each(everyone)
         servers, parts = [], []
         for s, r, err in results:
             row = {"id": s["id"], "name": s["name"], "error": err, "selected": s["id"] in chosen}
@@ -1019,11 +1104,19 @@ def create_app(port: int) -> Flask:
         a = request.args
         limit = min(200, max(10, int(a.get("limit", 60) or 60)))
         search, reason, status = (a.get("search") or "").strip()[:200], a.get("reason", "all"), a.get("status", "all")
-        results = _ag_each(_ag_pick(a.get("server", "all")), lambda c: c.querylog(limit, search, reason, status))
+        picked = _ag_pick(a.get("server", "all"))
+        late = ql_feed.latest
+        if not search and reason == "all" and status == "all" and limit <= qlstream.FETCH and late and time.time() - late[0] < 6 \
+                and {s["id"] for s in picked} <= {s["id"] for s, _, _ in late[1]}:
+            ids = {s["id"] for s in picked}
+            results = [(s, (r or [])[:limit], e) for s, r, e in late[1] if s["id"] in ids]
+        else:
+            results = _ag_each(picked, lambda c: c.querylog(limit, search, reason, status))
         items = sorted((i for _, r, _ in results for i in (r or [])), key=lambda i: -i["t"])[:limit]
         return jsonify(items=items, errors=[{"name": s["name"], "error": e} for s, _, e in results if e], t=time.time())
 
     ql_feed = qlstream.Feed(lambda: ag_servers(), _ag_each)
+    _ag_warm["feed"] = ql_feed
 
     @app.get("/api/adguard/querylog/stream")
     def adguard_querylog_stream():
@@ -1397,6 +1490,30 @@ def create_app(port: int) -> Flask:
             note(f"{name}: {net} via {gw} ({b.get('network') or 'Local'})")
             return jsonify(ok=True, routing=j.routing() | {"t": time.time()})
 
+    @app.get("/api/jio/routes/<route_id>/dialog")
+    def jio_route_dialog(route_id):
+        """Read-only check: what the gateway's Edit dialog for this route holds (opened, never saved)."""
+        with jio_client().session() as j:
+            d = j.static_route_dialog(route_id)
+            d.pop("_html", None)
+            return jsonify(d)
+
+    @app.post("/api/jio/routes/<route_id>")
+    @logged("jio", "Routing: edit static route")
+    def jio_edit_route(route_id):
+        b = request.get_json() or {}
+        try:
+            net = ipaddress.IPv4Network((b.get("destination") or "").strip(), strict=True)
+        except ValueError:
+            abort(400, "Destination: a network like 192.168.0.0/24 (the address must be the start of the network)")
+        name, gw = (b.get("name") or "").strip(), (b.get("gateway") or "").strip()
+        active = bool(b.get("active", True))
+        with jio_client().session() as j:
+            j.edit_static_route(route_id, name, str(net.network_address), str(net.netmask), gw, int(b.get("metric") or 2),
+                                b.get("network") or "Local", active)
+            note(f"{name}: {net} via {gw or 'direct'} ({b.get('network') or 'Local'}, {'active' if active else 'inactive'})")
+            return jsonify(ok=True, routing=j.routing() | {"t": time.time()})
+
     @app.post("/api/jio/routes/<route_id>/delete")
     @logged("jio", "Routing: delete static route")
     def jio_delete_route(route_id):
@@ -1544,6 +1661,7 @@ def create_app(port: int) -> Flask:
                 "isolation": {"enabled": iso["enabled"], "isolated": any(x["mac"] == mac for x in iso["isolated"]),
                               "can": any(x["mac"] == mac for x in iso["candidates"]), "host": mac == iso["host_mac"]},
                 "access": {"blocked": blocked, "mode": acc["mode"], "enabled": acc["enabled"]},
+                "qos": t.qos_state(),
                 "names": {d["mac"]: d["name"] for d in t.known_devices()}}
 
     @app.get("/api/tplink/device")
@@ -1646,6 +1764,84 @@ def create_app(port: int) -> Flask:
             t.set_priority(mac, on, period)
             out = _device_payload(t, mac, _period_arg(b.get("period", "today")))
         note(f"{b.get('name') or mac}: {'on, ' + tplink_mod.TpLink.PRIORITY_PERIODS.get(period, period).lower() if on else 'off'}")
+        return jsonify(out)
+
+    # ---- QoS (Internet Config > QoS) ---------------------------------------------------------------------
+    @app.get("/api/tplink/qos")
+    def tp_qos():
+        with tplink_client().session() as t:
+            return jsonify(t.qos())
+
+    @app.get("/api/tplink/qos/apps")
+    def tp_qos_apps():
+        """The app catalog for custom scenes (about 2100 apps), only when a scene is being made or changed."""
+        with tplink_client().session() as t:
+            return jsonify(t.qos_catalog())
+
+    @app.post("/api/tplink/qos/enable")
+    @logged("tplink", "QoS: on / off")
+    def tp_qos_enable():
+        on = bool((request.get_json() or {}).get("on"))
+        with tplink_client().session() as t:
+            t.qos_enable(on)
+            out = t.qos()
+        note("on" if on else "off")
+        return jsonify(out)
+
+    def _qos_bw(b: dict) -> dict:
+        try:
+            return {"down": int(b.get("down")), "up": int(b.get("up")), "down_unit": str(b.get("down_unit")), "up_unit": str(b.get("up_unit"))}
+        except (TypeError, ValueError):
+            abort(400, "Bandwidth must be whole numbers")
+
+    @app.post("/api/tplink/qos/bandwidth")
+    @logged("tplink", "QoS: bandwidth")
+    def tp_qos_bandwidth():
+        bw = _qos_bw(request.get_json() or {})
+        with tplink_client().session() as t:
+            t.qos_bandwidth(bw["down"], bw["up"], bw["down_unit"], bw["up_unit"])
+            out = t.qos()
+        note(f"down {bw['down']} {bw['down_unit']}, up {bw['up']} {bw['up_unit']}")
+        return jsonify(out)
+
+    @app.post("/api/tplink/qos/scenes")
+    @logged("tplink", "QoS: scenes")
+    def tp_qos_scenes():
+        b = request.get_json() or {}
+        scenes, deleted = b.get("scenes"), b.get("deleted") or []
+        if not isinstance(scenes, list) or not isinstance(deleted, list):
+            abort(400, "scenes must be a list")
+        with tplink_client().session() as t:
+            t.qos_scenes(scenes, deleted)
+            out = t.qos()
+        names = lambda x: x["name"] or x["mode"].replace("_", " ")  # noqa: E731
+        sel = sorted((x for x in out["scenes"] if x["selected"]), key=lambda x: x["priority"])
+        note(", ".join(names(x) for x in sel) or "none chosen")
+        return jsonify(out)
+
+    @app.post("/api/tplink/qos/clients")
+    @logged("tplink", "QoS: clients")
+    def tp_qos_clients():
+        clients = (request.get_json() or {}).get("clients")
+        if not isinstance(clients, list):
+            abort(400, "clients must be a list")
+        with tplink_client().session() as t:
+            t.qos_clients(clients)
+            out = t.qos()
+        note(", ".join(c["name"] for c in out["clients"]) or "none")
+        return jsonify(out)
+
+    @app.post("/api/tplink/qos/setup")
+    @logged("tplink", "QoS: set up")
+    def tp_qos_setup():
+        b = request.get_json() or {}
+        bw, scenes, clients = _qos_bw(b.get("bandwidth") or {}), b.get("scenes") or [], b.get("clients") or []
+        if not isinstance(scenes, list) or not isinstance(clients, list):
+            abort(400, "scenes and clients must be lists")
+        with tplink_client().session() as t:
+            t.qos_setup(bw, scenes, clients)
+            out = t.qos()
+        note(f"{len(scenes)} scene(s), {len(clients)} client(s)")
         return jsonify(out)
 
     @app.get("/api/tplink/isolation")
@@ -2152,6 +2348,32 @@ def create_app(port: int) -> Flask:
         note("on" if cfg["enabled"] else "off")
         return jsonify(settings=cfg, **speedtests.status())
 
+    # ---- Network Map distance: the per-band model that turns Wi-Fi signal into metres --------------------------
+    @app.get("/api/netmap/distance")
+    def netmap_distance():
+        return jsonify(settings=_nm_distance(store))
+
+    @app.post("/api/netmap/distance")
+    @logged("app", "Network Map distance settings")
+    def netmap_distance_save():
+        data, cfg = request.get_json(silent=True) or {}, _nm_distance(store)
+        if "on" in data:
+            cfg["on"] = bool(data["on"])
+        for b in ("g24", "g5"):
+            if b not in data:
+                continue
+            v = data[b] if isinstance(data[b], dict) else {}
+            try:
+                ref, n = round(float(v.get("ref")), 1), round(float(v.get("n")), 2)
+            except (TypeError, ValueError):
+                return jsonify(error="Signal at 1 m and fall-off must be numbers."), 400
+            if not (-80 <= ref <= -10 and 1.5 <= n <= 6):
+                return jsonify(error="Signal at 1 m must be -80 to -10 dBm, fall-off 1.5 to 6."), 400
+            cfg[b] = {"ref": ref, "n": n, "cal": str(v.get("cal") or "")[:40]}
+        store.set_value("netmap_distance", cfg)
+        note(("on" if cfg["on"] else "off") + f" · 2.4 GHz {cfg['g24']['ref']} dBm / {cfg['g24']['n']} · 5 GHz {cfg['g5']['ref']} dBm / {cfg['g5']['n']}")
+        return jsonify(settings=cfg)
+
     activity.info("app", "RouterDash started", f"port {port}")
     start_live()
     speedtests.start(store, _home_mbps)
@@ -2159,6 +2381,19 @@ def create_app(port: int) -> Flask:
 
 
 # ---- helpers ------------------------------------------------------------------------------
+NM_DISTANCE = {"on": True, "g24": {"ref": -35.0, "n": 3.0, "cal": ""}, "g5": {"ref": -42.0, "n": 3.3, "cal": ""}}
+
+
+def _nm_distance(store) -> dict:
+    """Network Map distance model: typical values unless this home's own have been saved."""
+    saved = store.load().get("netmap_distance") or {}
+    cfg = {"on": bool(saved.get("on", True))}
+    for b in ("g24", "g5"):
+        v = saved.get(b) if isinstance(saved.get(b), dict) else {}
+        cfg[b] = {**NM_DISTANCE[b], **{k: v[k] for k in ("ref", "n", "cal") if k in v}}
+    return cfg
+
+
 PAUSED_MSG = "RouterDash is stopped - press the power button (top right) to read the routers again"
 
 
@@ -2398,8 +2633,19 @@ def _ag_public(s: dict) -> dict:
     return {k: s.get(k, "") for k in ("id", "name", "url", "username")}
 
 
+_ag_clients: dict = {}            # server id -> (details, client): one kept-open connection per AdGuard Home server
+_ag_clients_lock = threading.Lock()
+
+
 def _ag_client(s: dict) -> adguard_mod.AdGuard:
-    return adguard_mod.AdGuard(s["name"], s["url"], s.get("username", ""), store.get_secret(f"adguard:{s['id']}") or "")
+    key = (s["name"], s["url"], s.get("username", ""), store.get_secret(f"adguard:{s['id']}") or "")
+    with _ag_clients_lock:
+        hit = _ag_clients.get(s["id"])
+        if hit and hit[0] == key:      # same server, same login: reuse its connection (no new HTTPS handshake)
+            return hit[1]
+        client = adguard_mod.AdGuard(*key)
+        _ag_clients[s["id"]] = (key, client)
+        return client
 
 
 def _ag_from_body(b: dict) -> adguard_mod.AdGuard:
@@ -2510,8 +2756,15 @@ def collect(only: str | None = None, prev: dict | None = None) -> dict:
     threads = [threading.Thread(target=read, args=a) for a in which]
     for th in threads:
         th.start()
+    threads[0].join()                                   # the TP-Link Router: usually the quicker one
+    tp0 = out.get("tplink") or {"error": 1}
+    if len(which) == 2 and threads[1].is_alive() and "error" not in tp0:
+        _partial["data"] = {"time": time.time(), "tplink": tp0, "jio": {"error": JIO_PENDING, "pending": True},
+                            "timing": {"tplink": (out.get("timing") or {}).get("tplink")}, "checks": [],
+                            "suggested_endpoint": suggested_endpoint(tp0), "partial": True}
     for th in threads:
         th.join()
+    _partial["data"] = None
     if len(which) == 2 and "error" not in out.get("jio", {"error": 1}):
         threading.Thread(target=_prefetch_details, name="routerdash-jio-details", daemon=True).start()
     tp, jio = out.get("tplink", {}), out.get("jio", {})

@@ -648,6 +648,68 @@ class Jio:
             msg = _first(re.findall(r'(?is)class="msgError"[^>]*>\s*<p>(.*?)</p>', reply)) or "the route is not in the table afterwards"
             raise JioError(f"The Jio Gateway did not add the route: {_plain_text(msg)[:200]}")
 
+    ROUTE_FIELDS = ("routeName", "active", "dstIpAddr", "ipSNetMask", "interfaceName", "gwIpAddr", "metric")
+
+    def static_route_dialog(self, route_id: str) -> dict:
+        """Opens the row's Edit dialog the way the gateway's page does (Edit, then Cancel: nothing is saved) and
+        returns what it holds. Used before a save, and on its own to check the request format."""
+        if not any(r["id"] == route_id for r in self.routing_static()):
+            raise JioError("That route is not in the table")
+        n = _row_num(route_id, "route")
+        dialog = self.post({f"button.edit.route.staticRouting.{n}": "edit", "thispage": "staticRouting.html", "configRowId": n},
+                           "staticRouting.html", ajax=True)
+        values = form_values(dialog)
+        for sel in ("interfaceName", "active"):
+            m = re.search(rf'(?is)<select[^>]*name="{sel}"[^>]*>(.*?)</select>', dialog)
+            if m:
+                chosen = re.search(r'(?is)<option[^>]*selected[^>]*value="([^"]*)"|<option[^>]*value="([^"]*)"[^>]*selected', m.group(1))
+                if chosen:
+                    values[sel] = chosen.group(1) or chosen.group(2)
+        active_box = re.search(r'(?is)<input[^>]*name="active"[^>]*>', dialog)
+        if active_box and 'type="checkbox"' in active_box.group(0).lower():
+            values["active"] = "1" if re.search(r"\bchecked\b", active_box.group(0), re.I) else "0"
+        save = f"button.config.route.staticRouting.{n}"
+        return {"row": n, "save_button": save, "has_save": f'name="{save}"' in dialog,
+                "token": bool(re.search(r'id="tf1_popupform_hid_token"', dialog)),
+                "fields": {k: values.get(k) for k in self.ROUTE_FIELDS}, "missing": [k for k in self.ROUTE_FIELDS if k not in values],
+                "_html": dialog}
+
+    def edit_static_route(self, route_id: str, name: str, destination: str, mask: str, gateway: str, metric: int,
+                          network: str, active: bool) -> None:
+        """The gateway's own Edit dialog for the row, filled and saved, then read back."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name or ""):
+            raise JioError("Route name: letters, digits, - or _ (max 32)")
+        for v, what in ((destination, "Destination"), (mask, "Subnet mask")) + (((gateway, "Gateway"),) if gateway else ()):
+            try:
+                ipaddress.IPv4Address(v)
+            except ValueError:
+                raise JioError(f"{what} must be an IPv4 address") from None
+        try:
+            ipaddress.IPv4Network(f"{destination}/{mask}")
+        except ValueError:
+            raise JioError("Destination is not the start of that subnet (e.g. 192.168.0.0 / 255.255.255.0)") from None
+        if network not in ("Local", "Internet"):
+            raise JioError("Network must be Local or Internet")
+        if not 1 <= int(metric) <= 15:
+            raise JioError("Metric must be 1-15")
+        if any(r["name"] == name and r["id"] != route_id for r in self.routing_static()):
+            raise JioError(f"A route named {name} already exists")
+        self.page("staticRouting.html", fresh=True)
+        d = self.static_route_dialog(route_id)
+        if not d["has_save"] or not d["token"] or d["missing"]:
+            raise JioError("The Jio Gateway's Edit dialog is not the expected one, so nothing was saved"
+                           + (f" (missing: {', '.join(d['missing'])})" if d["missing"] else ""))
+        if not gateway and d["fields"].get("gwIpAddr"):
+            raise JioError("Gateway must be an IPv4 address")
+        reply = self.post({"thispage": "staticRouting.html", "token": _popup_token(d["_html"]), "routeName": name,
+                           "active": "1" if active else "0", "dstIpAddr": destination, "ipSNetMask": mask,
+                           "interfaceName": network, "gwIpAddr": gateway, "metric": str(int(metric)),
+                           d["save_button"]: "Save"}, "staticRouting.html")
+        row = next((r for r in self.routing()["static4"] if r["name"] == name), None)
+        if not row or row["active"] != bool(active) or row["destination"] != destination or str(row["metric"]) != str(int(metric)):
+            msg = _first(re.findall(r'(?is)class="msgError"[^>]*>\s*<p>(.*?)</p>', reply)) or "the table does not show the change"
+            raise JioError(f"The Jio Gateway did not save the route: {_plain_text(msg)[:200]}")
+
     def delete_static_route(self, route_id: str) -> None:
         if not any(r["id"] == route_id for r in self.routing_static()):
             raise JioError("That route is not in the table")

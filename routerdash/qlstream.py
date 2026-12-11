@@ -21,7 +21,8 @@ LAG_WINDOW = 60.0    # the delay follows how late queries reached RouterDash ove
 EVERY = 1.0          # how often the servers are asked
 FETCH = 150          # newest queries asked for per server per round
 KEEP = 90.0          # queries older than this leave the queue (every listener has had them by then)
-IDLE_STOP = 15.0     # the reader stops this long after the last listener has gone
+IDLE_STOP = 15.0     # the reader stops this long after the last listener has gone (or the last keep())
+KEEP_EVERY = 5.0     # how often the servers are asked while kept warm with nobody watching the log
 TICK = 0.05          # how often a listener looks for queries that are due
 PING = 15.0          # a comment line this often keeps the connection open through proxies
 
@@ -63,6 +64,13 @@ class Feed:
         self._last_listener = 0.0
         self._thread: threading.Thread | None = None
         self.errors: list = []
+        self.latest: tuple | None = None         # (time, [(server, items, error)]) of the newest round: the page's first fill
+
+    def keep(self) -> None:
+        """Keep reading with no listener (RouterDash is open in a browser), so SecureDNS opens with the log ready."""
+        with self._lock:
+            self._last_listener = max(self._last_listener, time.time() + 20)   # outlasts the gap to the next keep()
+        self._start()
 
     # ---- the reader ------------------------------------------------------------------------------------------------
     def _start(self) -> None:
@@ -88,6 +96,7 @@ class Feed:
                 results, self.errors = [], [{"name": "AdGuard Home", "error": str(e)}]
             else:
                 self.errors = [{"name": s["name"], "error": e} for s, _, e in results if e]
+                self.latest = (time.time(), results)
             now = time.time()
             fresh = []
             with self._lock:
@@ -104,7 +113,7 @@ class Feed:
                 # sent at once, a burst would come out together. The delay therefore follows how late queries
                 # arrive (the slowest of the last minute, plus a little), so every query is still in the future
                 # when it is queued and goes out at its real spacing.
-                for i in fresh:
+                for i in fresh if self._listeners else ():     # kept warm at the slow pace: not a sign of slow servers
                     self._lags.append((now, now - i["t"]))
                 while self._lags and self._lags[0][0] < now - LAG_WINDOW:
                     self._lags.popleft()
@@ -118,7 +127,7 @@ class Feed:
                     cut = now - 600
                     self._seen = {k: v for k, v in self._seen.items() if v >= cut}
             first = False
-            time.sleep(max(0.2, EVERY - (time.time() - t0)))
+            time.sleep(max(0.2, (EVERY if self._listeners else KEEP_EVERY) - (time.time() - t0)))
 
     # ---- a listener ------------------------------------------------------------------------------------------------
     def stream(self, ok):

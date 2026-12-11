@@ -60,13 +60,17 @@ const P = {
   kid: "M9 7a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 21v-4a6 6 0 0 1 12 0v4M18 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM15.5 21v-3a2.5 2.5 0 0 1 5 0v3",
   chevL: "M15 6l-6 6 6 6",
   radar: "M12 3a9 9 0 1 0 9 9M12 7.5a4.5 4.5 0 1 0 4.5 4.5M12 12l7-7M12 12h.01",
+  gauge: "M4.9 18a9 9 0 1 1 14.2 0M12 13l4-5M12 13h.01M7 13h.01M17 13h.01M12 7.5h.01",
+  music: "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+  headphones: "M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v6H5a1 1 0 0 1-1-1zM20 15h-3v6h2a1 1 0 0 0 1-1z",
+  bulb: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z",
 };
 const ico = (name, cls = "") => `<span class="ico ${cls}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[name] || P.info}"/></svg></span>`;
 const fillIcons = (root = document) => $$("[data-icon]", root).forEach((el) => { el.innerHTML = ico(el.dataset.icon).replace(/^<span class="ico ">|<\/span>$/g, ""); });
 
 const TABS = [
   { id: "overview", label: "Overview", icon: "grid", sub: "Both routers at a glance", group: "Monitor" },
-  { id: "netmap", label: "Network Map", icon: "radar", sub: "Every device on both routers: distance is Wi-Fi signal, moving dots are live traffic", group: "Monitor" },
+  { id: "netmap", label: "Network Map", icon: "radar", sub: "Every device on both routers: distance from Wi-Fi signal, moving dots are live traffic", group: "Monitor" },
   { id: "jio", label: "Jio Gateway", icon: "fiber", sub: "Main gateway · ISP fibre connection", group: "Monitor" },
   { id: "tplink", label: "TP-Link Router", icon: "router", sub: "Home router behind the Jio Gateway", group: "Monitor" },
   { id: "traffic", label: "Traffic", icon: "chart", sub: "Usage history from both routers", group: "Monitor" },
@@ -88,6 +92,17 @@ const TABS = [
 ];
 
 // ---- helpers -----------------------------------------------------------------
+const wgOnline = (n) => n ? `${n} Online` : "Zero Online";
+const wgValue = (n) => tileValue(n ? String(n) : "Zero", "Online");
+// Overview WireGuard: one bar segment per device (lit when connected), then a row each with its tunnel address
+function wgPeers(peers, connected) {
+  if (!peers.length) return `<div class="wgp-none muted small">No devices yet</div>`;
+  const on = (p) => connected.some((c) => c.user === p.name);
+  return `<div class="bandbar wgp-bar" role="img" aria-label="${connected.length} of ${peers.length} devices connected">${peers.map((p) =>
+      `<i class="seg${on(p) ? " on" : ""}" data-peer="${esc(p.name)}"></i>`).join("")}</div>
+    <ul class="wgp-list">${peers.map((p) => `<li class="${on(p) ? "on" : ""}" data-peer="${esc(p.name)}"><i></i><b>${esc(p.name)}</b>
+      <span class="mono">${esc((p.address || "").split(",")[0].replace(/\/32$/, ""))}</span><span class="wgp-st">${on(p) ? "online" : "offline"}</span></li>`).join("")}</ul>`;
+}
 async function api(path, body) {
   const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-RouterDash-Token": TOKEN }, body: JSON.stringify(body) };
   const r = await fetch(path, opts);
@@ -179,7 +194,9 @@ const table = (head, rows, empty = "Nothing here") => rows.length
   : `<div class="empty">${esc(empty)}</div>`;
 const td = (v, cls = "") => `<td class="${cls}">${esc(v)}</td>`;
 const tdh = (html, cls = "") => `<td class="${cls}">${html}</td>`;
-const errCard = (msg) => `<div class="card"><div class="card-head"><div class="t"><span class="chipicon bad">${ico("alert")}</span><h3>Router not readable</h3></div></div><p class="err">${esc(msg)}</p></div>`;
+const errCard = (msg) => msg === "Signing in to the Jio Gateway…"
+  ? `<div class="card"><div class="card-head"><div class="t"><span class="chipicon">${ico("clock")}</span><h3>Connecting</h3></div></div><p class="muted">${esc(msg)} This page fills in by itself.</p></div>`
+  : `<div class="card"><div class="card-head"><div class="t"><span class="chipicon bad">${ico("alert")}</span><h3>Router not readable</h3></div></div><p class="err">${esc(msg)}</p></div>`;
 
 // meter widths use inline style -> CSP blocks style attributes, so set them after render
 /* Meter widths travel as data-w (the page's CSP blocks style="..." attributes) and are applied here. */
@@ -304,6 +321,87 @@ new MutationObserver((muts) => {
 }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
 $$("select").forEach(enhanceSelect);
 
+// ---- suggestion lists: <input list="…"> gets RouterDash's own list (the browser's datalist popup is unstyled) ----
+let cbCur = null;
+function cbPop() {
+  let p = $("#cb-pop");
+  if (!p) { p = document.createElement("div"); p.id = "cb-pop"; p.className = "cs-pop cb-pop"; p.setAttribute("role", "listbox"); p.hidden = true;
+    p.addEventListener("pointerdown", (e) => e.preventDefault());            // keep focus in the field
+    p.addEventListener("click", (e) => { const o = e.target.closest(".cs-opt"); if (o && cbCur) cbChoose(cbCur, o.dataset.v); });
+    p.addEventListener("pointermove", (e) => { const o = e.target.closest(".cs-opt"); if (o && cbCur) cbActive(Number(o.dataset.i), false); }); }
+  return p;
+}
+function cbItems(inp, all = false) {
+  const dl = document.getElementById(inp.dataset.cbList);
+  const items = dl ? [...dl.options].map((o) => ({ v: o.value, l: o.label && o.label !== o.value ? o.label : o.textContent.trim() })).filter((x) => x.v) : [];
+  const q = inp.value.trim().toLowerCase();
+  return all || !q ? items : items.filter((x) => x.v.toLowerCase().includes(q) || (x.l || "").toLowerCase().includes(q));
+}
+function cbOpen(inp, all = false) {
+  const items = cbItems(inp, all);
+  if (!items.length) return cbClose();
+  const p = cbPop(), host = inp.closest("dialog[open]") || document.body;
+  if (p.parentElement !== host) host.appendChild(p);
+  cbCur = inp;
+  const cur = inp.value.trim().toLowerCase();
+  p.innerHTML = items.map((x, i) => `<div class="cs-opt${x.v.toLowerCase() === cur ? " sel" : ""}" role="option" id="cb-o${i}" data-i="${i}" data-v="${esc(x.v)}">
+    <span class="cb-v">${esc(x.v)}${x.l ? `<small>${esc(x.l)}</small>` : ""}</span>${x.v.toLowerCase() === cur ? CHECK_SVG : ""}</div>`).join("");
+  p.hidden = false;
+  const r = (inp.closest(".cb") || inp).getBoundingClientRect();
+  p.style.minWidth = p.style.maxWidth = `${r.width}px`;
+  const h = Math.min(p.scrollHeight, 300), below = innerHeight - r.bottom - 8, above = r.top - 8, up = below < Math.min(h, 200) && above > below;
+  p.style.maxHeight = `${Math.max(120, Math.min(300, up ? above : below))}px`;
+  p.style.left = `${Math.max(8, Math.min(r.left, innerWidth - r.width - 8))}px`;
+  p.style.top = up ? "" : `${r.bottom + 4}px`; p.style.bottom = up ? `${innerHeight - r.top + 4}px` : "";
+  inp.setAttribute("aria-expanded", "true"); inp.closest(".cb")?.classList.add("open");
+}
+function cbClose() {
+  if (!cbCur) return;
+  cbCur.setAttribute("aria-expanded", "false"); cbCur.closest(".cb")?.classList.remove("open"); cbCur.setAttribute("aria-activedescendant", "");
+  cbPop().hidden = true; cbCur = null;
+}
+function cbActive(i, scroll = true) {
+  const p = cbPop(); $$(".cs-opt.act", p).forEach((x) => x.classList.remove("act"));
+  const o = $(`#cb-o${i}`, p); if (!o) return;
+  o.classList.add("act"); cbCur?.setAttribute("aria-activedescendant", o.id); if (scroll) o.scrollIntoView({ block: "nearest" });
+}
+function cbChoose(inp, v) {
+  inp.value = v; cbClose(); inp.focus();
+  inp.dispatchEvent(new Event("input", { bubbles: true })); inp.dispatchEvent(new Event("change", { bubbles: true }));
+}
+function enhanceCombo(inp) {
+  if (inp._cb || !inp.getAttribute("list")) return;
+  inp._cb = true; inp.dataset.cbList = inp.getAttribute("list"); inp.setAttribute("list", "");
+  inp.setAttribute("role", "combobox"); inp.setAttribute("aria-autocomplete", "list"); inp.setAttribute("aria-expanded", "false"); inp.setAttribute("aria-controls", "cb-pop");
+  const w = document.createElement("span"); w.className = "cb"; inp.before(w); w.append(inp);
+  const t = document.createElement("button"); t.type = "button"; t.className = "cb-chev"; t.tabIndex = -1; t.setAttribute("aria-label", "Show suggestions");
+  t.innerHTML = CHEV_SVG; w.append(t);
+  t.addEventListener("pointerdown", (e) => e.preventDefault());
+  t.addEventListener("click", () => { if (cbCur === inp) cbClose(); else { inp.focus(); cbOpen(inp, true); } });
+  inp.addEventListener("click", () => { if (cbCur !== inp) cbOpen(inp, true); });
+  inp.addEventListener("input", (e) => { if (e.isTrusted) cbOpen(inp); });
+  inp.addEventListener("blur", () => setTimeout(() => { if (cbCur === inp && document.activeElement !== inp) cbClose(); }, 0));
+  inp.addEventListener("keydown", (e) => {
+    const open = cbCur === inp, n = $$(".cs-opt", cbPop()).length;
+    const cur = open ? Number($(".cs-opt.act", cbPop())?.dataset.i ?? -1) : -1;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); if (!open) return cbOpen(inp, true);
+      cbActive(Math.max(0, Math.min(n - 1, cur + (e.key === "ArrowDown" ? 1 : -1))));
+    } else if (e.key === "Enter" && open && cur >= 0) {
+      e.preventDefault(); cbChoose(inp, $(`#cb-o${cur}`, cbPop()).dataset.v);
+    } else if (e.key === "Escape" && open) { e.preventDefault(); e.stopPropagation(); cbClose(); }
+    else if (e.key === "Tab") cbClose();
+  });
+}
+document.addEventListener("pointerdown", (e) => { if (cbCur && !e.target.closest("#cb-pop") && !e.target.closest(".cb")?.contains(cbCur)) cbClose(); }, true);
+addEventListener("resize", () => cbClose());
+document.addEventListener("scroll", (e) => { if (cbCur && !(e.target instanceof Element && e.target.closest("#cb-pop"))) cbClose(); }, true);
+new MutationObserver((muts) => {
+  for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) (n.matches("input[list]") ? [n] : n.querySelectorAll("input[list]")).forEach(enhanceCombo);
+  if (cbCur && !cbCur.isConnected) { cbPop().hidden = true; cbCur = null; }
+}).observe(document.documentElement, { childList: true, subtree: true });
+$$("input[list]").forEach(enhanceCombo);
+
 // ---- navigation ----------------------------------------------------------------
 function renderNav() {
   const bad = (state.summary?.checks || []).filter((c) => c.level === "bad").length;
@@ -325,12 +423,30 @@ function syncRefreshLabel() {
   const tp = TP_TABS.has(state.tab), b = $("#refresh");
   b.setAttribute("aria-label", tp ? "Refresh the TP-Link Router" : "Refresh both routers"); b.title = tp ? "Refresh the TP-Link Router" : "Refresh both routers";
 }
+/* Page title: where you are ("Monitor / Jio Gateway") in one line, the page name drawn in with a short accent rule
+   under it, and the description as runs split by accent slashes. Redrawn only when the page changes. */
+// split on " · " and " - ", but never inside brackets ("(192.168.0.0/24 · home network)" stays whole)
+const ptRuns = (txt) => { const out = [""]; let depth = 0;
+  for (let i = 0; i < String(txt || "").length; i++) { const ch = txt[i];
+    if (ch === "(") depth++; else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (!depth && (txt.startsWith(" · ", i) || txt.startsWith(" - ", i))) { out.push(""); i += 2; continue; }
+    out[out.length - 1] += ch; }
+  return out.filter(Boolean); };
+function pageTitle(t) {
+  const h = $("#page-title"), s = $("#page-sub");
+  if (h.dataset.id === t.id) return;
+  h.dataset.id = t.id;
+  h.innerHTML = `<span class="pt-grp">${esc(t.group)}</span><span class="pt-sl" aria-hidden="true">/</span><span class="pt-t">${esc(t.label)}</span>`;
+  s.innerHTML = ptRuns(t.sub).map((r, i) => `<span class="${i ? "" : "pt-lead"}">${esc(r)}</span>`).join(`<i class="pt-cut" aria-hidden="true">/</i>`);
+  for (const el of [h, s]) { el.classList.remove("pt-in"); void el.offsetWidth; el.classList.add("pt-in"); }
+}
 function showTab(id, keepScroll = false) {
   if (id === "speedtest" && state.speed && !sptOn()) id = "overview";      // the page exists only while tests are on
   if (!$("#tab-speedtest")) { const sec = document.createElement("section"); sec.className = "tab"; sec.id = "tab-speedtest"; sec.hidden = true; $("#tab-traffic").after(sec); }
   state.tab = id;
+  setTimeout(() => { pbStart(); pbPaint(true); }, 0);     // playing cards show the play position from the first frame
   const t = TABS.find((x) => x.id === id) || TABS[0];
-  $("#page-title").textContent = t.label; $("#page-sub").textContent = t.sub;
+  pageTitle(t);
   const section = id === "routing-jio" ? "routing" : id;       // both LAN entries draw into the one LAN section
   if (id === "routing" || id === "routing-jio") {
     state.routeTab = id === "routing-jio" ? "jio" : "tplink";
@@ -437,9 +553,10 @@ async function loadSummary(fresh = false, first = false, only = null) {
     state.summary = s;
     renderAll();
     $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span><span>TP-Link ${s.timing?.tplink ?? "?"}s · Jio ${s.timing?.jio ?? "?"}s</span>`;
-    renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.error ? "error" : "done", took: s.timing?.jio } });
+    renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.pending ? "reading" : s.jio?.error ? "error" : "done", took: s.timing?.jio } });
     if (fresh && !first) toast(only === "tplink" ? "TP-Link Router refreshed" : "Both routers refreshed");
-    scheduleSummaryRetry(Boolean(s.tplink?.error || s.jio?.error));
+    if (s.jio?.pending) { clearTimeout(state.summaryRetry); state.summaryRetry = setTimeout(() => loadSummary(), 1500); }   // TP-Link is in; the Jio Gateway is still signing in
+    else scheduleSummaryRetry(Boolean(s.tplink?.error || s.jio?.error));
   } catch (e) { if (!e.paused) { toast("Refresh failed: " + e.message, true); scheduleSummaryRetry(true); } }
   finally {
     clearInterval(poll); state.loading = false;
@@ -488,20 +605,22 @@ function setLoadHalf(id, v) {
   const m = $(".meter > i", el); if (m) { m.style.width = `${v || 0}%`; m.parentElement.className = "meter" + loadTone(v); }
 }
 // TP-Link samples (every 5 s) with the Jio reading that was current at each moment
-function mergedLoad(k) {
+function mergedLoad(k, base = null) {
   const h = state.jioLoad?.history || [], key = k === "cpu" ? "cpu" : "mem";
   if (!h.length) return null;
+  if (base) { const jh = pbJioHead(); return base.map((s) => ({ ...s, ["j" + key]: pbLerp(h, s.t - (pbHead() - jh), (x) => x.t, (x) => x[key]) })); }
   let j = 0;
   return recent(10).map((s) => {
     while (j + 1 < h.length && h[j + 1].t <= s.t) j++;
     return { ...s, ["j" + key]: h[j][key] };
   });
 }
-function drawLoadSparks() {
+function drawLoadSparks(play = false) {
   for (const k of ["cpu", "mem"]) {
-    const el = $(`#spark-${k}`); if (!el) continue;
-    const m = mergedLoad(k);
-    sparkline(el, m || recent(10), m ? k + "2" : k);
+    const el = $(`#spark-${k}`); if (!el || (play && el.matches(":hover"))) continue;
+    const pw = play ? pbWin(600, true) : null, m = mergedLoad(k, pw?.arr);
+    if (m && play && m.length) { const j = pbJioLoad()[k]; if (j != null) m[m.length - 1]["j" + k] = j; }
+    sparkline(el, m || pw?.arr || recent(10), m ? k + "2" : k, pw?.w || 0);
   }
 }
 function renderOverview(s) {
@@ -521,23 +640,21 @@ function renderOverview(s) {
     tile({ icon: "users", label: "Clients", value: tpOk ? tp.clients.length : "—", unit: "on Home Network", id: "live-clients",
       extra: tpOk ? bandBar(tp.clients.filter((c) => /5G/i.test(c.link)).length, tp.clients.filter((c) => /2\.4/i.test(c.link)).length, tp.clients.length) : "",
       meta: tpOk ? `${jioOk ? jio.lan_clients.length : "?"} more on the Jio Gateway (Wi-Fi + wired)` : "" }),
-    tile({ icon: "key", label: "WireGuard", value: wg.enabled ? `${(wg.connected || []).length} online` : "Off", tone: wg.enabled ? "ok" : "bad", id: "live-wg",
-      extra: wg.enabled ? `<div class="peer-list">${(wg.peers || []).map((p) => { const on = (wg.connected || []).some((c) => c.user === p.name);
-        return `<span class="peer ${on ? "on" : ""}"><i></i>${esc(p.name)}</span>`; }).join("") || `<span class="muted small">No devices yet</span>`}</div>` : "",
+    tile({ icon: "key", label: "WireGuard", valueHtml: wg.enabled ? wgValue((wg.connected || []).length) : tileValue("Off"), tone: wg.enabled ? "ok" : "bad", id: "live-wg",
+      extra: wg.enabled ? wgPeers(wg.peers || [], wg.connected || []) : "",
       meta: wg.enabled ? `UDP ${esc(wg.port)} · ${wg.access === "home" ? "home network only" : "home + internet"}` : "" }),
     // row 2 - live: TP-Link Router health and throughput, today's traffic
     dualLoadTile("cpu", tp), dualLoadTile("mem", tp),
-    tile({ icon: "activity", label: "Live Throughput", value: tpOk ? fmtMbps(tp.speed.down_bps) : "—", unit: "Mbps ↓", id: "live-tput",
-      meta: tpOk ? `${fmtMbps(tp.speed.up_bps)} Mbps ↑ upload right now` : "", extra: `<div class="spark" id="spark"></div>` }),
-    tile({ icon: "chart", label: "Traffic Today", value: today.v, unit: today.u, tone: "violet", id: "live-traffic",
-      meta: tr.enabled ? `avg ${fmtBytes(tr.average)}/h · top: ${esc(tr.top_devices?.[0]?.name || "—")}` : "Traffic statistics off" }),
+    tile({ icon: "activity", label: "Live Throughput", valueHtml: tpOk ? tputHtml((tp.speed.down_bps || 0) + (tp.speed.up_bps || 0)) : tileValue("—"), id: "live-tput",
+      meta: tpOk ? "Download + upload right now" : "", extra: `<div class="spark" id="spark"></div>` }),
+    trafficTile(tr),
     // row 3 - services and the gateway
     tile({ icon: "disk", label: "NAS (USB)", value: st.free ? `${st.free}` : "No disk", unit: st.free ? "GB free" : "", meter: st.cap ? (st.used / st.cap) * 100 : null,
       meterTone: st.cap && st.used / st.cap > .9 ? "bad" : "", meta: tpOk ? `${esc(st.cap ? st.cap + " GB NVMe" : "")} · ${tp.storage.services.filter((x) => x.enabled).map((x) => esc(SERVICE_NAMES[x.protocol] || x.protocol)).join(" · ")}` : "" }),
     tile({ icon: "lock", label: "Secure DNS", value: sd.mode && sd.mode !== "none" ? sd.mode.toUpperCase() : "Off", unit: sd.strict ? "strict" : "", tone: sd.mode && sd.mode !== "none" ? "ok" : "warn",
       meta: esc((sd.servers || []).join(" · ") || "Queries leave unencrypted") }),
     tile({ icon: "fiber", label: "Jio Gateway", value: jioOk ? (wanPort.uptime ? wanPort.uptime.replace(/ Days? /, "d ").replace(/:\d\d$/, "") : "Online") : "—", small: false,
-      tone: jioOk ? "ok" : "bad", meta: jioOk ? `WAN uptime · GPON ${esc(jio.wan.gpon)} · ${esc(jio.model)}` : esc(jio.error || "") }),
+      tone: jioOk ? "ok" : jio.pending ? "" : "bad", meta: jioOk ? `WAN uptime · GPON ${esc(jio.wan.gpon)} · ${esc(jio.model)}` : esc(jio.error || "") }),
     tile({ icon: "shield", label: "Firewall · Jio Gateway", value: jioOk ? enabledRules : "—", unit: jioOk ? `of ${rules} rules on` : "",
       meta: jioOk ? `${jio.ipv6_rules.length} IPv6 · ${jio.ipv4_rules.length} IPv4 · ${jio.services.length} custom services` : "" }),
   ];
@@ -547,6 +664,7 @@ function renderOverview(s) {
     <div class="mt" id="metrics-card">${metricsCard()}</div>
     <div class="mt">${glanceBoard(s.checks || [])}</div>`;
   attachCharts($("#tab-overview"));
+  trBars();
   drawMetrics(); loadMetrics();
 }
 
@@ -566,53 +684,87 @@ function metricsCard() {
   const seg = `<div class="seg small" role="group" aria-label="Show the last">${[1, 6, 24].map((v) =>
     `<button data-act="metrics-hours" data-h="${v}" aria-pressed="${h === v}">${v} h</button>`).join("")}</div>`;
   return card("cpu", "CPU and memory", `<div class="chart-legend"><span><i class="sw s1"></i>CPU</span><span><i class="sw s2"></i>Memory</span>
-      <span class="muted small mright">TP-Link a point a minute · Jio a minute while you watch, every 5 min otherwise</span></div>
+      <span class="muted small mright">Live at the right edge · before that, TP-Link a point a minute, Jio every 1–5 min</span></div>
     <div class="metrics2"><div class="mchart" data-r="tplink"></div><div class="mchart" data-r="jio"></div></div>`, seg);
 }
 function drawMetrics() {
   const m = state.metrics; if (!m) return;
   $$("#metrics-card .mchart").forEach((el) => metricsChart(el, el.dataset.r, m[el.dataset.r] || [], m.now, m.hours || 24));
 }
+/* The stored points (a minute apart) end where the live readings begin: the right edge then follows the same
+   playback as the tiles above (TP-Link read every 5 s, Jio every ~25 s), so the line keeps moving instead of
+   waiting a minute for the next stored point. Nothing is made up: the tail runs through real readings only. */
 function metricsChart(el, router, pts, now, hours = 24) {
-  const W = 520, H = 150, L = 34, R = 8, T = 8, B = 20, span = hours * 3600, start = now - span;
-  const x = (t) => L + ((W - L - R) * (t - start)) / span, y = (v) => T + (H - T - B) * (1 - Math.max(0, Math.min(100, v)) / 100);
-  const gapAfter = router === "jio" ? 12 * 60 : 5 * 60;              // a missing stretch breaks the line, not bridges it
-  const line = (i) => { let d = "", prev = null;
-    for (const p of pts) { if (p[i] == null) { prev = null; continue; }
-      d += `${prev && p[0] - prev <= gapAfter ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[i]).toFixed(1)}`; prev = p[0]; }
-    return d; };
+  const W = 520, H = 150, L = 34, R = 8, T = 8, B = 20, name = router === "tplink" ? "TP-Link Router" : "Jio Gateway";
+  const y = (v) => T + (H - T - B) * (1 - Math.max(0, Math.min(100, v)) / 100);
+  el._m = { router, hist: pts, now, span: hours * 3600, W, H, L, R, T, B, y, gapAfter: router === "jio" ? 12 * 60 : 5 * 60, at: 0, tax: "" };
   let g = `<g class="grid">`;
   [0, 50, 100].forEach((v) => { g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`; });
   g += `</g><g class="axis">`;
   [0, 50, 100].forEach((v) => { g += `<text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}%</text>`; });
-  [0, 1, 2, 3, 4].forEach((k) => { const t = start + (span * k) / 4;
-    g += `<text x="${x(t)}" y="${H - 5}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}">${k === 4 ? "now" : new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>`; });
-  g += `</g>`;
-  const last = [...pts].reverse().find((p) => p[1] != null || p[2] != null);
-  const head = `<div class="mhead"><strong>${router === "tplink" ? "TP-Link Router" : "Jio Gateway"}</strong>
-    <span class="muted small">${last ? `CPU ${Math.round(last[1] ?? 0)}% · memory ${Math.round(last[2] ?? 0)}%` : "no readings yet"}</span></div>`;
-  el.innerHTML = `${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${router === "tplink" ? "TP-Link Router" : "Jio Gateway"} CPU and memory over the last ${hours === 1 ? "hour" : hours + " hours"}">${g}
-    <path class="mline s2" d="${line(2)}"/><path class="mline s1" d="${line(1)}"/>
-    ${last ? [[2, "s2"], [1, "s1"]].filter(([i]) => last[i] != null).map(([i, c]) => `<circle class="mend ${c}" r="4" cx="${x(last[0])}" cy="${y(last[i])}"/>`).join("") : ""}
+  g += `<g class="tax"></g></g>`;
+  el.innerHTML = `<div class="mhead"><strong>${name}</strong> <span class="muted small mval">no readings yet</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${name} CPU and memory over the last ${hours === 1 ? "hour" : hours + " hours"}">${g}
+    <path class="mline s2"/><path class="mline s1"/><circle class="mend s2" r="4" hidden/><circle class="mend s1" r="4" hidden/>
     <line class="mcross" y1="${T}" y2="${H - B}" hidden/><circle class="mdot s1" r="4" hidden/><circle class="mdot s2" r="4" hidden/>
     <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></svg>
-    ${pts.length ? "" : `<p class="muted small">RouterDash adds a point ${router === "tplink" ? "every minute" : "every few minutes"} while it runs.</p>`}`;
+    <p class="muted small mnone" hidden>RouterDash adds a point ${router === "tplink" ? "every minute" : "every few minutes"} while it runs.</p>`;
   const svg = $("svg", el), hit = $(".hit", el), tip = $("#tooltip");
-  if (!pts.length) return;
   hit.addEventListener("mousemove", (e) => {
-    const r = svg.getBoundingClientRect(), tx = start + (((e.clientX - r.left) * W) / r.width - L) / (W - L - R) * span;
-    let best = pts[0];
-    for (const p of pts) if (Math.abs(p[0] - tx) < Math.abs(best[0] - tx)) best = p;
-    const cx = x(best[0]); const cross = $(".mcross", el); cross.removeAttribute("hidden"); cross.setAttribute("x1", cx); cross.setAttribute("x2", cx);
+    const m = el._m, all = m.all || []; if (!all.length) return;
+    const r = svg.getBoundingClientRect(), tx = m.start + (((e.clientX - r.left) * W) / r.width - L) / (W - L - R) * m.span;
+    let best = all[0];
+    for (const q of all) if (Math.abs(q[0] - tx) < Math.abs(best[0] - tx)) best = q;
+    const cx = m.x(best[0]); const cross = $(".mcross", el); cross.removeAttribute("hidden"); cross.setAttribute("x1", cx); cross.setAttribute("x2", cx);
     [[".mdot.s1", 1], [".mdot.s2", 2]].forEach(([sel, i]) => { const c = $(sel, el); if (best[i] == null) return c.setAttribute("hidden", "");
       c.removeAttribute("hidden"); c.setAttribute("cx", cx); c.setAttribute("cy", y(best[i])); });
-    tip.innerHTML = `<div class="tiprow head"><span>${new Date(best[0] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><b></b></div>
+    tip.innerHTML = `<div class="tiprow head"><span>${new Date(best[0] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(m.span <= 3600 ? { second: "2-digit" } : {}) })}</span><b></b></div>
       <div class="tiprow"><span><i class="sw s1"></i>CPU</span><b>${best[1] == null ? "—" : Math.round(best[1]) + "%"}</b></div>
       <div class="tiprow"><span><i class="sw s2"></i>Memory</span><b>${best[2] == null ? "—" : Math.round(best[2]) + "%"}</b></div>`;
     tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 200) + "px"; tip.style.top = e.clientY + 14 + "px";
   });
   hit.addEventListener("mouseleave", () => { tip.hidden = true; $(".mcross", el).setAttribute("hidden", ""); $$(".mdot", el).forEach((c) => c.setAttribute("hidden", "")); });
+  metricsPaint(el, true);
 }
+/* The live readings after the last stored point, up to the play position, plus one in-between point at it. */
+function metricsTail(m) {
+  const lastT = m.hist.length ? m.hist[m.hist.length - 1][0] : 0;
+  if (m.router === "tplink") {
+    if (!live.samples.length) return { tail: [], now: m.now };
+    const head = pbHead(), tail = pbLoadPts().filter((x) => x.t > lastT && x.t < head).map((x) => [x.t, x.cpu, x.mem]);
+    if (head > lastT) tail.push([head, pbLoad("cpu"), pbLoad("mem")]);
+    return { tail, now: head };
+  }
+  const h = state.jioLoad?.history || [];
+  if (!h.length || state.jioLoad?.error) return { tail: [], now: Date.now() / 1000 };
+  const head = pbJioHead(), j = pbJioLoad(), tail = h.filter((x) => x.t > lastT && x.t < head).map((x) => [x.t, x.cpu, x.mem]);
+  if (head > lastT && j.cpu != null) tail.push([head, j.cpu, j.mem]);
+  return { tail, now: head };
+}
+function metricsPaint(el, force = false) {
+  const m = el._m; if (!m) return;
+  const t0 = performance.now(); if (!force && (t0 - m.at < 250 || el.matches(":hover"))) return; m.at = t0;
+  const { tail, now } = metricsTail(m), all = m.hist.concat(tail), { W, H, L, R, B, y, span } = m, start = now - span;
+  const x = (t) => L + ((W - L - R) * (t - start)) / span;
+  m.all = all; m.start = start; m.x = x;
+  const line = (i) => { let d = "", prev = null;
+    for (const q of all) { if (q[0] < start - 120) continue; if (q[i] == null) { prev = null; continue; }
+      d += `${prev && q[0] - prev <= m.gapAfter ? "L" : "M"}${x(q[0]).toFixed(1)},${y(q[i]).toFixed(1)}`; prev = q[0]; }
+    return d; };
+  $(".mline.s1", el).setAttribute("d", line(1)); $(".mline.s2", el).setAttribute("d", line(2));
+  const last = [...all].reverse().find((q) => q[1] != null || q[2] != null);
+  [[1, "s1"], [2, "s2"]].forEach(([i, c]) => { const dot = $(`.mend.${c}`, el);
+    if (!last || last[i] == null) return dot.setAttribute("hidden", "");
+    dot.removeAttribute("hidden"); dot.setAttribute("cx", x(last[0]).toFixed(1)); dot.setAttribute("cy", y(last[i]).toFixed(1)); });
+  const tx = last ? `CPU ${Math.round(last[1] ?? 0)}% · memory ${Math.round(last[2] ?? 0)}%` : "no readings yet", v = $(".mval", el);
+  if (v.textContent !== tx) v.textContent = tx;
+  $(".mnone", el).hidden = !!all.length;
+  const labels = [0, 1, 2, 3, 4].map((k) => k === 4 ? "now" : new Date((start + (span * k) / 4) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  const key = labels.join("|");
+  if (key !== m.tax) { m.tax = key;
+    $(".tax", el).innerHTML = labels.map((lab, k) => `<text x="${L + ((W - L - R) * k) / 4}" y="${H - 5}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}">${lab}</text>`).join(""); }
+}
+function metricsLive() { $$("#metrics-card .mchart").forEach((el) => metricsPaint(el)); }
 
 /* At a Glance: one board - a health bar, then each topic as a short list; problems open up in place. */
 const GLANCE_AREAS = [["internet", "Internet", "globe"], ["remote", "Remote access", "key"], ["privacy", "Privacy & DNS", "lock"],
@@ -642,21 +794,44 @@ function glanceBoard(all) {
   return `<div class="card glance">${head}<div class="glance-groups">${groups}</div></div>`;
 }
 
-/* Internet card: live-looking status, both address families with their reachability, ISP line. */
-function internetTile(jio, jioOk, wanPort) {
-  if (!jioOk) return tile({ icon: "globe", label: "Internet", value: "Unknown", tone: "bad", meta: esc(jio?.error || "Jio Gateway not read") });
-  const v6 = (jio.wan.ipv6[0] || "").split("/")[0], up = !!v6 && jio.wan.ipv6_state.toUpperCase() === "CONNECTED";
-  const v4up = jio.wan.ipv4_state.toUpperCase() === "CONNECTED";
-  const uptime = (wanPort.uptime || "").replace(/ Days? /, "d ").replace(/:(\d\d):\d\d$/, "h $1m");
-  return tile({ icon: "globe", label: "Internet", tone: up ? "ok" : "bad", cls: "net-tile",
-    valueHtml: `<span class="status-line"><span class="pulse ${up ? "ok" : "bad"}"></span>${up ? "Online" : "IPv6 down"}</span>`,
-    extra: `<div class="netrows">
-      <div class="netrow"><span class="fam">IPv4</span><span class="mono" title="${esc(jio.wan.ipv4)}">${esc(jio.wan.ipv4)}</span>
-        ${jio.wan.cgnat ? chip("warn", "CGNAT") : chip(v4up ? "ok" : "bad", v4up ? "public" : "down")}</div>
-      <div class="netrow"><span class="fam">IPv6</span><span class="mono" title="${esc(v6)}">${esc(shortV6(v6) || "none")}</span>
-        ${chip(up ? "ok" : "bad", up ? "public" : "down")}</div>
-    </div>`,
-    meta: `<span class="isp">${ico("fiber")} Jio Fibre · GPON ${esc(jio.wan.gpon)}${uptime ? ` · up ${esc(uptime)}` : ""}</span>` });
+/* Internet Health: is the connection steady? A verdict, the last week as seven day cells (a cell lights up on a day the
+   internet dropped - a router's link restarting or the Jio Gateway's address changing), latency from the latest speed
+   test, and how long the fibre has been up. The addresses live on the Network Path above. */
+const IH = { t: 0, drops: null, busy: false };
+async function ihLoad() {
+  if (IH.busy || Date.now() - IH.t < 5 * 60e3) return;
+  IH.busy = true;
+  try {
+    const a = await api("/api/activity");
+    IH.drops = (a.events || []).filter((e) => e.kind === "network" && /restarted|went down|offline|reconnect|IPv4 changed/i.test(e.title || ""))
+      .map((e) => ({ t: e.t * 1000, title: e.title }));
+    IH.t = Date.now();
+    const el = $("#inet-health"); if (el && state.summary) el.outerHTML = internetTile(state.summary.jio, state.summary.jio && !state.summary.jio.error, {}, true);
+  } catch { IH.t = Date.now() - 4 * 60e3; } finally { IH.busy = false; }
+}
+function internetTile(jio, jioOk, wanPort, fromLoad) {
+  if (!fromLoad) ihLoad();
+  if (!jioOk) return tile({ icon: "globe", label: "Internet Health", id: "inet-health", value: jio?.pending ? "Connecting" : "Unknown", tone: jio?.pending ? "" : "bad", meta: esc(jio?.error || "Jio Gateway not read") });
+  const up = (!jio.wan.ipv4_state || /^connected$/i.test(jio.wan.ipv4_state)) && !!jio.wan.ipv4;   // the internet itself, over IPv4
+  const port = wanPort?.uptime ? wanPort : (jio.stats?.ports || []).find((x) => x.port === "WAN") || {};
+  const uptime = (port.uptime || "").replace(/(\d+)\s*Days?\s+(\d+):(\d+):\d+/i, (_, dd, hh) => `${dd}d ${Number(hh)}h`);
+  // the last seven days, oldest first
+  const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+  const days = Array.from({ length: 7 }, (_, i) => { const st = day0.getTime() - (6 - i) * 864e5; return { st, en: st + 864e5, today: i === 6 }; });
+  const drops = IH.drops || [], week = drops.filter((x) => x.t >= days[0].st);
+  for (const dd of days) dd.n = week.filter((x) => x.t >= dd.st && x.t < dd.en);
+  const last = drops.length ? drops.reduce((m, x) => (x.t > m.t ? x : m)) : null;
+  const sp = (state.speed?.results || []).filter((r) => r.status === "ok" && r.ping != null).at(-1);
+  const verdict = !up ? ["bad", "Offline"] : IH.drops === null ? ["", "Checking"] : week.length ? ["warn", week.length === 1 ? "1 Drop" : `${week.length} Drops`] : ["ok", "Steady"];
+  const dayName = (dd) => dd.today ? "Today" : new Date(dd.st).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const cell = (dd) => `<i class="${dd.n.length ? "drop" : "fine"}${dd.today ? " today" : ""}" title="${esc(dayName(dd))}: ${dd.n.length ? esc(dd.n.map((x) => `${clock(x.t / 1000)} ${x.title}`).join("\n")) : "no drops"}">
+      <b>${dd.n.length || ""}</b><span>${esc(new Date(dd.st).toLocaleDateString(undefined, { weekday: "narrow" }))}</span></i>`;
+  return tile({ icon: "globe", label: "Internet Health", tone: verdict[0], id: "inet-health", cls: "ih-tile",
+    valueHtml: `<span class="status-line"><span class="pulse ${verdict[0] || "ok"}"></span>${verdict[1]}</span>`,
+    extra: `<div class="ih-week" aria-label="Drops in the last 7 days">${days.map(cell).join("")}</div>
+      ${sp ? `<div class="ih-lat" title="From the speed test at ${esc(clock(sp.t))}"><span><em>Latency</em><b>${Math.round(sp.ping)}</b> ms</span>
+        ${sp.jitter != null ? `<span><em>Jitter</em><b>${Math.round(sp.jitter)}</b> ms</span>` : ""}${sp.loaded != null ? `<span><em>Busy</em><b>${Math.round(sp.loaded)}</b> ms</span>` : ""}</div>` : ""}`,
+    meta: `${uptime ? `Fibre up ${esc(uptime)}` : "Jio Fibre"}${last ? ` · last drop ${esc(new Date(last.t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}` : IH.drops ? " · no drops on record" : ""}` });
 }
 /* Clients split by band: one segmented bar (no axis), parts named in the legend line under it. */
 function bandBar(n5, n24, total) {
@@ -666,46 +841,99 @@ function bandBar(n5, n24, total) {
 }
 /* Network Path: Internet → Jio Gateway → TP-Link Router → Home Network, with labelled links. */
 const shortV6 = (a) => { if (!a) return ""; const p = a.split(":"); return p.length > 5 ? `${p.slice(0, 2).join(":")}:…:${p.slice(-2).join(":")}` : a; };
+/* Network Path: four devices joined by two-lane cables. Download dashes run towards home (blue), upload dashes run
+   back out (orange); each lane's pace follows the live speed and a lane with nothing moving rests. The link type sits
+   above each cable and its subnet below. Narrow cards turn it on its side: devices down the left, cables running down. */
+/* every device at home: the TP-Link Router's clients plus the Jio Gateway's, leaving out the TP-Link Router itself
+   (it is one of the Jio Gateway's clients) */
+let npGpon = "";
+function npDevices(tp = state.summary?.tplink, jio = state.summary?.jio, tpLive) {
+  const tpN = tpLive ?? (tp && !tp.error ? tp.clients.length : 0), wan = tp && !tp.error ? tp.wan?.ipv4 : "";
+  const jioN = jio && !jio.error ? (jio.lan_clients || []).filter((c) => !wan || (c.ipv4 || c.ip) !== wan).length : 0;
+  return { n: tpN + jioN, title: `${tpN + jioN} devices: ${tpN} on the TP-Link Router, ${jioN} on the Jio Gateway` };
+}
+/* device drawings for the Network Path circles: a soft tinted body with a fine outline */
+const NP_ICO = {
+  internet: `<circle class="t" cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="3.9" ry="9"/><path d="M3.8 8.6h16.4M3.8 15.4h16.4"/>`,
+  gateway: `<rect class="t" x="2.8" y="9.5" width="18.4" height="8.6" rx="2.2"/><path d="M12 9.5V7.2a2.6 2.6 0 0 1 2.6-2.6h4.6"/><path d="M6.6 13.8h.01M9.3 13.8h.01M12 13.8h.01"/><path d="M15.4 13.8h2.6M6 18.1v1.7M18 18.1v1.7"/>`,
+  router: `<rect class="t" x="2.8" y="12" width="18.4" height="7.4" rx="2.1"/><path d="M6.2 12 4.9 5.2M17.8 12l1.3-6.8M12 12V7.4"/><path d="M9.6 5a3.4 3.4 0 0 1 4.8 0"/><path d="M6.6 15.7h.01M9.3 15.7h.01M12 15.7h.01M15.4 15.7h2.6"/>`,
+  // a house's weight sits in its wide body, so it reads low when boxed-centred: drawn a touch higher to look centred
+  home: `<g transform="translate(0 -1.1)"><path class="t" d="M5.4 10v10h13.2V10L12 4.6z"/><path d="M3.2 11.6 12 4.4l8.8 7.2"/><path d="M8.9 14.6a4.4 4.4 0 0 1 6.2 0M10.6 16.6a2 2 0 0 1 2.8 0"/><path d="M12 18.6h.01"/></g>`,
+};
+const npIco = (k) => `<svg class="np-svg" viewBox="0 0 24 24" aria-hidden="true">${NP_ICO[k]}</svg>`;
 function networkFlow(tp, jio) {
   const tpOk = tp && !tp.error, jioOk = jio && !jio.error, wg = tp?.wireguard || {}, st = tpOk ? storageNumbers(tp.storage) : {};
-  const row = (k, v, cls = "") => (v === undefined || v === null || v === "") ? "" : `<dt>${esc(k)}</dt><dd class="${cls}">${v}</dd>`;
-  const node = ({ icon, tone = "", title, sub, ok, rows }) => `
-    <div class="fnode">
-      <div class="fnode-top"><span class="chipicon ${tone}">${ico(icon)}</span>
-        <div class="fnode-title"><h4>${esc(title)}</h4><small>${esc(sub)}</small></div>
-        <span class="sdot ${ok === true ? "ok" : ok === false ? "bad" : ""}" title="${ok === true ? "OK" : ok === false ? "Problem" : "Unknown"}"></span></div>
-      <dl class="fkv">${rows.join("")}</dl>
-    </div>`;
-  const link = (top, bottom, ok) => `<div class="flink${ok === false ? " down" : ""}" aria-hidden="true"><span class="flabel">${esc(top)}</span><div class="fline"><i></i></div><span class="flabel sub">${esc(bottom)}</span></div>`;
-  const v6 = jioOk && jio.wan.ipv6.length;
-  return `<section class="card flow" aria-label="Network path">
+  const fact = (k, v) => (v === undefined || v === null || v === "") ? "" : `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`;
+  const tag = (tone, t) => `<em class="np-tag ${tone}">${esc(t)}</em>`;
+  const addr = (full, shown) => `<span class="mono" title="${esc(full || "")}">${esc(shown || full || "none")}</span>`;
+  const cable = (l) => !l ? "" : `
+      <div class="np-cable${l.ok === false ? " down" : ""}" aria-hidden="true">
+        <span class="np-lt"><b>${esc(l.name)}</b>${l.sub ? ` <span class="mono">${esc(l.sub)}</span>` : ""}</span>
+        <span class="np-lane dn"></span><span class="np-lane up"></span>
+        <span class="np-lb mono">${esc(l.addr || "")}</span>
+      </div>`;
+  const total = npDevices(tp, jio);
+  // the live Jio reading carries no fibre (GPON) state, so keep the last one the full reading gave
+  if (jioOk && jio.wan.gpon) npGpon = jio.wan.gpon;
+  const gpon = jioOk ? (jio.wan.gpon || npGpon) : "";
+  // Internet is fine when the Jio Gateway's IPv4 link is up and the fibre is in service (O5); unknown when not read
+  const v4Up = jioOk && (!jio.wan.ipv4_state || /^connected$/i.test(jio.wan.ipv4_state)) && !!jio.wan.ipv4;
+  const inetOk = jioOk ? v4Up && (!gpon || gpon === "O5") : undefined;
+  const node = ({ icon, title, sub, ok, facts, link, tab, count }) => {
+    const state = ok === true ? "working" : ok === false ? "problem" : "not read";
+    const dot = ok === true ? `<i class="np-ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 6.3 5 8.6l4.4-5"/></svg></i>`
+      : ok === false ? `<i class="np-bad"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 3.4l5.2 5.2M8.6 3.4 3.4 8.6"/></svg></i>` : "<i></i>";
+    const ic = tab ? `<button type="button" class="np-ic go" data-act="sec-go" data-tab="${tab}" title="Open ${esc(title)} (${state})" aria-label="Open ${esc(title)}">${npIco(icon)}${dot}${count ? `<b class="np-count" id="flow-total" title="${esc(count.title)}">${count.n}</b>` : ""}</button>`
+      : `<div class="np-ic" title="${esc(title)}: ${state}">${npIco(icon)}${dot}</div>`;
+    return `
+    <li class="np-node ${ok === true ? "ok" : ok === false ? "bad" : ""}">
+      ${ic}
+      ${cable(link)}
+      <div class="np-hd"><h4>${esc(title)}</h4><small>${esc(sub || "")}</small></div>
+      <dl class="np-facts">${facts.join("")}</dl>
+      ${link ? `<div class="np-vl${link.ok === false ? " down" : ""}"><b>${esc(link.name)}</b>${link.sub ? ` · <span class="mono">${esc(link.sub)}</span>` : ""}${link.addr ? ` · <span class="mono">${esc(link.addr)}</span>` : ""}</div>` : ""}
+    </li>`; };
+  const v6 = jioOk && jio.wan.ipv6.length, up = jioOk ? (jio.stats?.ports?.find((x) => x.port === "WAN")?.uptime || "") : "";
+  const upShort = up.replace(/(\d+)\s*Days?\s+(\d+):(\d+):\d+/i, (_, dd, hh) => `${dd}d ${Number(hh)}h`);
+  const tpS = tpOk ? Number(tp.wan?.uptime_s) : NaN;   // how long the TP-Link Router's link to the Jio Gateway has been up
+  const tpUp = tpS >= 0 ? (tpS >= 86400 ? `${Math.floor(tpS / 86400)}d ${Math.floor(tpS % 86400 / 3600)}h` : tpS >= 3600 ? `${Math.floor(tpS / 3600)}h ${Math.floor(tpS % 3600 / 60)}m` : `${Math.floor(tpS / 60)}m`) : "";
+  const lan = tpOk ? `${(tp.lan_ip || "192.168.0.1").split(".").slice(0, 3).join(".")}.0/24` : "";
+  return `<section class="card np" aria-label="Network path">
     <div class="card-head"><div class="t"><span class="chipicon">${ico("route")}</span><h3>Network Path</h3></div>
-      <span class="muted small">How traffic reaches your home</span></div>
-    <div class="flow-row">
-      ${node({ icon: "globe", tone: "violet", title: "Internet", sub: "Jio Fibre (ISP)", ok: jioOk ? !!v6 : undefined, rows: jioOk ? [
-        row("IPv4", `<span class="mono">${esc(jio.wan.ipv4)}</span> ${jio.wan.cgnat ? chip("warn", "CGNAT") : ""}`),
-        row("IPv6", v6 ? chip("ok", "public") : chip("bad", "down")),
-      ] : [row("Status", esc(jio?.error || "not read"))] })}
-      ${link("Fibre", jioOk ? `GPON ${jio.wan.gpon}` : "", jioOk ? jio.wan.gpon === "O5" : undefined)}
-      ${node({ icon: "fiber", title: "Jio Gateway", sub: `${jioOk ? jio.model : "JCO4032"} · main gateway`, ok: jioOk ? true : false, rows: jioOk ? [
-        row("WAN IPv6", `<span class="mono" title="${esc(jio.wan.ipv6[0] || "")}">${esc(shortV6((jio.wan.ipv6[0] || "").split("/")[0]))}</span>`),
-        row("Clients", `<span class="mono">192.168.29.1</span> · ${jio.lan_clients.length} device(s), Wi-Fi + wired`),
-        row("Firewall", `${jio.ipv6_rules.length} IPv6 · ${jio.ipv4_rules.length} IPv4 rules`),
-      ] : [row("Status", esc(jio?.error || "not read"))] })}
-      ${link("Ethernet", "192.168.29.0/24", tpOk && jioOk ? true : undefined)}
-      ${node({ icon: "router", title: "TP-Link Router", sub: tpOk ? tp.model : "Archer", ok: tpOk ? true : false, rows: tpOk ? [
-        row("WAN", `<span class="mono">${esc(tp.wan.ipv4)}</span>`),
-        row("IPv6", `<span class="mono" title="${esc(tp.wan.ipv6)}">${esc(shortV6(tp.wan.ipv6) || "none")}</span>`),
-        row("Load", `<span id="flow-load">CPU ${tp.cpu ?? "?"}% · Mem ${tp.mem ?? "?"}%</span>`),
-      ] : [row("Status", esc(tp?.error || "not read"))] })}
-      ${link("Wi-Fi · LAN", tpOk ? `${(tp.lan_ip || "192.168.0.1").split(".").slice(0, 3).join(".")}.0/24` : "", tpOk ? true : undefined)}
-      ${node({ icon: "home", tone: "ok", title: "Home Network", sub: tpOk ? `LAN ${tp.lan_ip}` : "", ok: tpOk ? true : undefined, rows: tpOk ? [
-        row("Clients", `<span id="flow-clients">${tp.clients.length}</span> · IPv4 only`),
-        row("WireGuard", wg.enabled ? `on · <span id="flow-wg">${(wg.connected || []).length}</span> connected` : "off"),
-        row("NAS", st.free ? `${st.free} GB free` : "no disk"),
-      ] : [] })}
-    </div>
+      <span class="np-live"><span class="np-key dn" title="Download">${ico("down")}</span><span id="flow-dn">—</span><span class="np-key up" title="Upload">${ico("up")}</span><span id="flow-up">—</span><span class="np-u">Mbps</span></span></div>
+    <ol class="np-row">
+      ${node({ icon: "internet", title: "Internet", sub: "Jio Fibre (ISP)", ok: inetOk,
+        link: { name: "Fibre", sub: gpon ? `GPON ${gpon}` : "", ok: jioOk && gpon ? gpon === "O5" : undefined },
+        facts: jioOk ? [fact("IPv4", `${addr(jio.wan.ipv4)} ${jio.wan.cgnat ? tag("warn", "CGNAT") : tag("ok", "public")}`),
+          fact("IPv6", v6 ? `${addr(jio.wan.ipv6[0], shortV6((jio.wan.ipv6[0] || "").split("/")[0]))} ${tag("ok", "public")}` : tag("bad", "down")),
+          fact("Up", upShort ? esc(upShort) : "")] : [fact("Status", esc(jio?.error || "not read"))] })}
+      ${node({ icon: "gateway", tab: "jio", title: "Jio Gateway", sub: `${jioOk ? jio.model : "JCO4032"} · main gateway`, ok: jioOk ? true : false,
+        link: { name: "Ethernet", ok: tpOk && jioOk ? !!tp.wan?.ipv4 : undefined, addr: "192.168.29.0/24" },
+        facts: jioOk ? [fact("LAN", addr("192.168.29.1")),
+          fact("Clients", `${jio.lan_clients.length} ${jio.lan_clients.length === 1 ? "device" : "devices"}`),
+          fact("Firewall", `${jio.ipv4_rules.length} IPv4 · ${jio.ipv6_rules.length} IPv6 rules`)] : [fact("Status", esc(jio?.error || "not read"))] })}
+      ${node({ icon: "router", tab: "tplink", title: "TP-Link Router", sub: tpOk ? tp.model : "Archer", ok: tpOk ? !!tp.wan?.ipv4 : false,
+        link: { name: "Wi-Fi · LAN", ok: tpOk ? true : undefined, addr: lan },
+        facts: tpOk ? [fact("WAN", addr(tp.wan.ipv4)),
+          fact("IPv6", addr(tp.wan.ipv6, shortV6(tp.wan.ipv6))),
+          fact("Up", tpUp ? esc(tpUp) : "")] : [fact("Status", esc(tp?.error || "not read"))] })}
+      ${node({ icon: "home", tab: "routing", count: total, title: "Home Network", sub: tpOk ? `LAN ${tp.lan_ip}` : "", ok: tpOk ? true : undefined,
+        facts: tpOk ? [fact("Clients", `<span id="flow-clients">${tp.clients.length}</span> · IPv4 only`),
+          fact("WireGuard", wg.enabled ? `on · <span id="flow-wg">${(wg.connected || []).length}</span> connected` : "off"),
+          fact("NAS", st.free ? `${st.free} GB free` : "no disk")] : [] })}
+    </ol>
   </section>`;
+}
+/* each lane's dashes move faster the more data it carries (one dash every ~1.1 s idle-ish, ~0.12 s at 100+ Mbps);
+   a lane carrying almost nothing rests */
+function flowPace(dn, up) {
+  const el = $(".np"); if (!el) return;
+  const pace = (bps) => Math.max(0.12, 1.1 - Math.log10(1 + bps / 1e6) * 0.5).toFixed(2) + "s";
+  const set = (k, v) => { if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v); };
+  set("--np-dn", pace(dn)); set("--np-up", pace(up));
+  el.classList.toggle("dn-idle", dn < 20e3); el.classList.toggle("up-idle", up < 20e3);
+  const w = (id, v) => { const t = $(id), tx = fmtMbps(v); if (t && t.textContent !== tx) t.textContent = tx; };
+  w("#flow-dn", dn); w("#flow-up", up);
 }
 
 // ---- TP-Link ----------------------------------------------------------------------------
@@ -782,12 +1010,12 @@ function renderTplink(tp) {
   const st = tp.storage, sd = tp.secure_dns, sn = storageNumbers(st);
   el.innerHTML = `<div class="g3">
     ${card("router", `TP-Link Router · ${tp.model}`, `${kv([["Hardware", tp.hardware], ["Firmware", tp.firmware], ["LAN", tp.lan_ip, 1], ["LAN MAC", tp.lan_mac, 1]])}
-      <div class="duo"><div><div class="muted" id="live-cpu-t">CPU ${tp.cpu ?? "?"}%</div><div class="meter"><i id="live-cpu" data-w="${tp.cpu || 0}"></i></div></div>
-      <div><div class="muted" id="live-mem-t">Memory ${tp.mem ?? "?"}%</div><div class="meter ${tp.mem > 85 ? "warn" : ""}"><i id="live-mem" data-w="${tp.mem || 0}"></i></div></div></div>
-      <div class="spark tall" id="spark-load"></div>`, `<span class="rchip done live"><span class="dot"></span>live</span>`)}
-    ${card("activity", "Live Throughput", `<div class="duo"><div><div class="muted">${ico("down")} Download</div><div class="tile"><div class="value" id="live-down">${fmtMbps(tp.speed.down_bps)}<span class="unit">Mbps</span></div></div></div>
-      <div><div class="muted">${ico("up")} Upload</div><div class="tile"><div class="value" id="live-up">${fmtMbps(tp.speed.up_bps)}<span class="unit">Mbps</span></div></div></div></div>
-      <div class="spark tall" id="spark-tp"></div>
+      <div class="duo ld-duo"><div><div class="ld-k"><i class="sw s1"></i><span id="live-cpu-t">CPU ${tp.cpu ?? "?"}%</span></div><div class="meter s1"><i id="live-cpu" data-w="${tp.cpu || 0}"></i></div></div>
+      <div><div class="ld-k"><i class="sw s2"></i><span id="live-mem-t">Memory ${tp.mem ?? "?"}%</span></div><div class="meter s2 ${tp.mem > 85 ? "warn" : ""}"><i id="live-mem" data-w="${tp.mem || 0}"></i></div></div></div>
+      <div class="spark tall nolegend" id="spark-load"></div>`, `<span class="rchip done live"><span class="dot"></span>live</span>`)}
+    ${card("activity", "Live Throughput", `<div class="duo"><div><div class="ld-k"><i class="sw s1"></i>Download</div><div class="tile"><div class="value" id="live-down">${fmtMbps(tp.speed.down_bps)}<span class="unit">Mbps</span></div></div></div>
+      <div><div class="ld-k"><i class="sw s2"></i>Upload</div><div class="tile"><div class="value" id="live-up">${fmtMbps(tp.speed.up_bps)}<span class="unit">Mbps</span></div></div></div></div>
+      <div class="spark tall nolegend" id="spark-tp"></div>
       <p class="hint" id="live-tp-hint">Updates every 5 s while this page is open.</p>`, `<span class="rchip done live" id="live-badge-tp"><span class="dot"></span>live</span>`)}
     ${card("globe", "Internet side (WAN)", kv([["IPv4", tp.wan.ipv4, 1], ["Gateway", tp.wan.gateway, 1], ["DNS", tp.wan.dns.join(", "), 1], ["Type", tp.wan.type], ["WAN MAC", tp.wan.mac, 1], ["Uptime", fmtUptime(tp.wan.uptime_s)]]))}
     ${card("link", "IPv6", kv([["Status", tp.wan.ipv6_enabled ? "on" : "off"], ["Address", tp.wan.ipv6 || "none", 1], ["Gateway", tp.wan.ipv6_gateway, 1], ["Type", tp.wan.ipv6_type], ["Prefix delegation", pd], ["LAN IPv6", tp.lan_ipv6.prefix || "none (IPv4 only)"]]))}
@@ -814,6 +1042,22 @@ function renderTplink(tp) {
 }
 
 // ---- Jio ---------------------------------------------------------------------------------
+/* "60 Days 02:39:35" -> 60 d 2 h 39 m, and the moment the link came up */
+function jioUpParts(u) { const m = String(u || "").match(/(\d+)\s*Days?\s+(\d+):(\d+):(\d+)/i) || String(u || "").match(/()(\d+):(\d+):(\d+)/);
+  return m ? { d: Number(m[1] || 0), h: Number(m[2]), m: Number(m[3]), s: Number(m[4]) } : null; }
+function jioUptime(u) { const p = jioUpParts(u); if (!p) return esc(u || "—");
+  const part = (v, unit) => `${v}<span class="unit">${unit}</span>`;
+  return [p.d ? part(p.d, p.d === 1 ? "day" : "days") : "", part(p.h, "h"), p.d ? "" : part(p.m, "min")].filter(Boolean).join(" "); }
+function jioSince(u, t) { const p = jioUpParts(u); if (!p || !t) return "";     // t: when the gateway reported it
+  const at = new Date(t * 1000 - ((p.d * 24 + p.h) * 3600 + p.m * 60 + p.s) * 1000);
+  return `<div class="jt-line"><span>Up since</span><b>${esc(at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</b></div>`; }
+/* the Jio Gateway's own clients, named, for its tile */
+function jioMini() {
+  const list = state.jioClients?.clients; if (!list) return `<div class="jt-line"><span>Reading clients…</span></div>`;
+  if (!list.length) return "";
+  return list.slice(0, 3).map((c) => `<div class="jt-dev">${ico(c.link === "wifi" ? "wifi" : "link")}<span>${esc(c.name || c.mac)}</span></div>`).join("")
+    + (list.length > 3 ? `<div class="jt-line"><span>+${list.length - 3} more</span></div>` : "");
+}
 function renderJio(j) {
   const el = $("#tab-jio");
   if (!j || j.error) { el.innerHTML = errCard(j?.error || "No data"); return; }
@@ -824,13 +1068,13 @@ function renderJio(j) {
       meta: "", extra: `<div class="spark" id="spark-jio-cpu"></div>` })}
     ${tile({ icon: "disk", label: "Memory · Jio Gateway", value: L ? Math.round(L.mem_used) : "—", unit: "%", id: "jio-mem-tile", meter: L ? L.mem_used : 0,
       meta: "", extra: `<div class="spark" id="spark-jio-mem"></div>` })}
-    ${tile({ icon: "fiber", label: "WAN Link", value: wanPort.uptime || "—", small: true, tone: j.wan.gpon === "O5" ? "ok" : "warn",
+    ${tile({ icon: "fiber", label: "WAN Link", value: "—", valueHtml: jioUptime(wanPort.uptime), tone: j.wan.gpon === "O5" ? "ok" : "warn", cls: "jt",
+      extra: `<div class="jt-body">${jioSince(wanPort.uptime, j.read_t)}<div class="jt-line"><span>Now</span><b id="jio-wan-now" class="dirv"><i class="dk dn" title="Download">${ico("down")}</i><span id="jwn-dn">—</span><i class="dk up" title="Upload">${ico("up")}</i><span id="jwn-up">—</span><small>Mbps</small></b></div></div>`,
       meta: `GPON ${esc(j.wan.gpon || "?")}${j.wan.gpon === "O5" ? " (in service)" : ""} · MAP-T ${j.mapt_enabled ? "on" : "off"}` })}
-    ${tile({ icon: "users", label: "Clients · Jio Gateway", value: j.lan_clients.length, unit: "devices", id: "jio-clients-tile",
-      meta: "Wi-Fi + wired, with a gateway address" })}
+    ${tile({ icon: "users", label: "Clients · Jio Gateway", value: j.lan_clients.length, unit: "devices", id: "jio-clients-tile", cls: "jt",
+      extra: `<div class="jt-body" id="jio-clients-mini">${jioMini()}</div>`, meta: "Wi-Fi + wired, with a gateway address" })}
   </div>
-  <h2>Internet</h2>
-  <div class="g3">
+  <div class="g3 mt">
     ${card("globe", "WAN IPv4", kv([["Address", `${j.wan.ipv4} / ${j.wan.ipv4_mask}`, 1], ["State", j.wan.ipv4_state], ["DNS", j.wan.dns4, 1]]) +
         `<p class="hint">${j.wan.cgnat ? "This is a CGNAT (shared private) address. Nothing on the internet can reach you over IPv4." : "Public IPv4."}</p>`,
         chip(j.wan.cgnat ? "warn" : "ok", j.wan.cgnat ? "CGNAT" : "public"))}
@@ -838,14 +1082,12 @@ function renderJio(j) {
         chip(j.wan.ipv6.length ? "ok" : "bad", j.wan.ipv6.length ? "online" : "down"))}
     ${card("home", "LAN IPv6", kv([["Gateway address", j.lan_ipv6.address, 1], ["Prefix length", `/${j.lan_ipv6.prefix_len}`], ["Prefix delegation", j.lan_ipv6.prefix_delegation ? "on" : "off"]]))}
   </div>
-  <h2>Gateway <span class="muted" id="jio-details-age"></span></h2>
-  <div class="g3">
-    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]))}
+  <div class="g3 mt">
+    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]), `<span class="row jio-age" id="jio-details-age"></span>`)}
     <div class="slot" id="jio-sys"></div>
     <div class="slot" id="jio-lan"></div>
   </div>
-  <h2>Wi-Fi &amp; Ports</h2>
-  <div class="g2">
+  <div class="g2 mt">
     ${card("wifi", "Wi-Fi networks", table(["SSID", "Security"], j.wifi.map((w) => `<tr>${td(w.ssid)}${td(w.security)}</tr>`)))}
     ${card("activity", "Port Health", table(["Port", "Packets in", "Packets out", "Dropped", "Errors", "Up"], (j.stats?.ports || []).map((p) => `<tr>${td(p.port)}${td(Number(p.rx_pkts).toLocaleString())}${td(Number(p.tx_pkts).toLocaleString())}${tdh(chip(p.drop_rx + p.drop_tx ? "warn" : "ok", String(p.drop_rx + p.drop_tx)))}${tdh(chip(p.err_rx + p.err_tx ? "bad" : "ok", String(p.err_rx + p.err_tx)))}${td(p.uptime)}</tr>`)) +
         `<p class="hint">Byte totals are left out on purpose: on this firmware they wrap at 4 GB and, measured against the live WAN speed, miss about 90% of the traffic (most of it takes a hardware fast path). Usage figures come from the TP-Link Router.</p>`)}
@@ -865,7 +1107,7 @@ async function pollJioLoad() {
     const r = await api("/api/jio/load");
     const changed = !state.jioLoad || r.t !== state.jioLoad.t || r.error !== state.jioLoad.error;
     state.jioLoad = r;
-    if (changed) { renderJioLoad(); if (state.tab === "netmap" && nm.sel === "hub-jio") nmPopUpdate(); }
+    if (changed) { renderJioLoad(); pbStart(); if (state.tab === "netmap" && nm.sel === "hub-jio") nmPopUpdate(); }
   } catch (_) { /* RouterDash itself unreachable - keep what is shown */ }
   finally { state.jioLoadBusy = false; }
 }
@@ -880,7 +1122,7 @@ async function pollJioLive() {
     if (!r.data || r.t === state.jioLiveT) return;
     state.jioLiveT = r.t;
     const j = state.summary?.jio;
-    if (j && !j.error) Object.assign(j, { wan: r.data.wan, lan_clients: r.data.lan_clients, stats: r.data.stats });
+    if (j && !j.error) Object.assign(j, { wan: r.data.wan, lan_clients: r.data.lan_clients, stats: r.data.stats, read_t: r.t });
     if (!state.jioClientsLoading) state.jioClients = { clients: r.data.clients, t: r.t };
     if (state.tab === "jio" && j && !j.error) renderJio(j);
   } catch (_) { /* RouterDash itself unreachable - keep what is shown */ }
@@ -911,7 +1153,7 @@ function renderJioLoad() {
 /* Extra Jio pages (system, time, LAN/DHCP, security, Wi-Fi clients): loaded when the tab is opened, cached 5 min. */
 /* Internet Config: the TP-Link Router's WAN settings, edited the way its own Internet / IPv6 pages save them. */
 async function loadInternet() {
-  state.internetError = null; renderInternet(true);
+  state.internetError = null; renderInternet(true); loadQos();
   try { state.internet = await api("/api/tplink/internet"); } catch (e) { state.internetError = e.message; }
   renderInternet();
 }
@@ -926,7 +1168,7 @@ function renderInternet(loading = false) {
   const el = $("#tab-internet"); if (!el) return;
   const n = state.internet;
   const reload = `<button class="btn small" data-act="internet-reload"${loading ? " disabled" : ""}>${ico("refresh")}${loading ? "Reading…" : "Reload"}</button>`;
-  if (!n) { el.innerHTML = state.internetError ? errCard(state.internetError) : `<div class="g2 stale">${["IPv4", "IPv6"].map((t) => card("globe", t, `<p class="muted">Reading from the TP-Link Router…</p>`)).join("")}</div>`; return; }
+  if (!n) { el.innerHTML = state.internetError ? errCard(state.internetError) : `<div class="g3 stale">${["IPv4", "IPv6", "WAN MAC Address"].map((t) => card("globe", t, `<p class="muted">Reading from the TP-Link Router…</p>`)).join("")}</div>`; return; }
   const v4 = n.ipv4, v6 = n.ipv6, sd = n.secure_dns, mac = n.mac;
   const up = (s) => chip(s === "connected" ? "ok" : "warn", s || "unknown");
   const dnsList = (a) => a.filter((x) => x && x !== "0.0.0.0" && x !== "::").map((x) => `<span class="mono">${esc(x)}</span>`).join("<br>") || "—";
@@ -952,8 +1194,251 @@ function renderInternet(loading = false) {
       ["Router's own", `<span class="mono">${esc(mac.default)}</span>`], ["This computer", `<span class="mono">${esc(mac.computer || "—")}</span>`],
       ...(mac.type === "custom" ? [["Custom", `<span class="mono">${esc(mac.custom)}</span>`]] : [])]), edit("internet-mac"));
   el.innerHTML = `<div class="toolbar"><span class="muted">Changes apply to the TP-Link Router's internet connection - it may reconnect for a few seconds.</span>${reload}</div>
-    <div class="g2 mt${loading ? " stale" : ""}">${v4Card}${v6Card}${sdCard}${macCard}</div>`;
+    <div class="g2 mt${loading ? " stale" : ""}">${v4Card}${v6Card}</div>
+    <div class="g2 mt qos-row2${loading ? " stale" : ""}" id="inet-row2"><div class="inet-stack">${macCard}${sdCard}</div>${qosCard()}</div>`;
 }
+// ---- QoS (the TP-Link Router's HomeShield > QoS) ----------------------------------------------------------------
+/* QoS gives chosen app groups ("scenes", in priority order) and chosen devices ("clients") the bandwidth first when
+   the connection is busy. It needs the line's real speeds. Everything is saved the way the router's own page saves it;
+   the router's "acceleration mode" is only which of the two lists are filled. */
+const QOS_ICONS = { audio: "headphones", file: "folder", game: "gamepad", home: "home", light: "bulb", like: "heart", media: "film",
+  meeting: "video", music: "music", read: "book", sleep: "moon", social: "users" };
+const QOS_MODE = { gaming: ["Gaming", "game", "Online games and game stores"], streaming_media: ["Streaming & Media", "media", "Video and music streaming"],
+  online_conferences: ["Online Conferences", "meeting", "Video calls and meetings"], social: ["Social", "social", "Social networks and chat"],
+  file_sharing: ["File Sharing", "file", "Cloud storage and downloads"] };
+const QOS_TIMING = { "1": "1 hour", "2": "2 hours", "4": "4 hours", "-1": "Always" };
+const qosTimingTxt = (c) => (c.timing === "-1" ? "Always" : c.timing === "schedule" ? "On a schedule (set on the router)" : `${QOS_TIMING[c.timing] || c.timing} · ${qosLeft(c)}`);
+let qosCatP = null;   // the app catalog (about 2100 apps), read when a custom scene is first opened
+const qosCatalog = () => (qosCatP ||= api("/api/tplink/qos/apps").catch((e) => { qosCatP = null; throw e; }));
+const qosName = (sc) => (sc.mode === "custom" ? sc.name : QOS_MODE[sc.mode]?.[0] || sc.name);
+const qosApps = (n) => `${n} app${n === 1 ? "" : "s"}`;
+const qosSub = (sc) => (sc.mode === "custom" ? `Custom · ${qosApps((sc.apps || []).length)}` : QOS_MODE[sc.mode]?.[2] || "");
+const qosIcon = (sc) => QOS_ICONS[sc.icon] || QOS_ICONS[QOS_MODE[sc.mode]?.[1]] || "layers";
+const qosDev = (t) => `<span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${nmIcon(String(t || ""))}"/></svg></span>`;
+const qosUnit = (u) => (u === "kbps" ? "Kbps" : "Mbps");
+const qosLeft = (c) => (c.remain_s >= 60 ? `${Math.floor(c.remain_s / 3600)} h ${Math.floor((c.remain_s % 3600) / 60)} min left` : "time is up");
+const qosChosen = (q) => q.scenes.filter((x) => x.selected).sort((a, b) => a.priority - b.priority);
+async function loadQos() {
+  try { state.qos = await api("/api/tplink/qos"); state.qosError = null; } catch (e) { state.qosError = e.message; }
+  qosRedraw();
+}
+const qosRedraw = () => { const slot = $("#inet-row2 .qos-card"); if (slot) slot.outerHTML = qosCard(); };
+function qosCard() {
+  const q = state.qos, cls = "qos-card";
+  if (!q) return card("gauge", "QoS", state.qosError ? `<p class="err">${esc(state.qosError)}</p>` : `<p class="muted">Reading from the TP-Link Router…</p>`, "", cls);
+  if (!q.set_up) return card("gauge", "QoS", `<div class="qos-empty">
+      <p class="qos-lede">When the line is busy, QoS gives the apps and devices you choose the bandwidth first, so a video call keeps going while something else downloads.</p>
+      <div class="qos-two"><div><b>${ico("layers")}Scene Acceleration</b><span>Groups of apps, like video calls or streaming, in the order you choose.</span></div>
+        <div><b>${ico("users")}Client Acceleration</b><span>Chosen devices go first, for 1–4 hours or always.</span></div></div>
+      <button class="btn primary" data-act="qos-setup">${ico("sparkle")}Set Up QoS</button></div>`, chip("neutral", "not set up"), cls);
+  const sel = qosChosen(q), on = q.enabled, sceneOn = on && sel.length > 0, clientOn = on && q.clients.length > 0;
+  const head = `<span class="qos-head">${chip(on ? "ok" : "warn", on ? "on" : "off")}${swBtn(on, "qos-toggle", "", on ? "Turn QoS off" : "Turn QoS on")}</span>`;
+  const mode = (ok, name, sub) => `<div class="qos-mode${ok ? " on" : ""}"><span class="qos-led"></span><div><b>${name}</b><small>${sub}</small></div></div>`;
+  const bw = q.bandwidth;
+  const scenes = sel.length ? sel.map((x, i) => { const go = on && x.accelerating;
+    return `<li class="qos-row"><span class="qos-rank">${i + 1}</span><span class="qos-ic${go ? " go" : ""}">${ico(qosIcon(x))}</span>
+      <div class="qos-main"><b>${esc(qosName(x))}</b><small>${go && x.accelerating_apps?.length ? `Speeding up ${esc(x.accelerating_apps.join(", "))}` : esc(qosSub(x))}</small></div>
+      <span class="qos-st${go ? " go" : ""}">${go ? "Accelerating" : "Idle"}</span></li>`; }).join("")
+    : `<li class="qos-none">No scenes chosen.</li>`;
+  const clients = q.clients.length ? q.clients.map((c) => { const go = on && c.online && c.accelerating;
+    return `<li class="qos-row"><span class="qos-ic${go ? " go" : ""}">${qosDev(c.type)}</span>
+      <div class="qos-main"><b>${esc(c.name)}</b><small>${esc(qosTimingTxt(c))}</small></div>
+      <span class="qos-st${go ? " go" : ""}">${!c.online ? "Offline" : go ? "Accelerating" : "Idle"}</span></li>`; }).join("")
+    : `<li class="qos-none">No devices chosen.</li>`;
+  return card("gauge", "QoS", `<div class="qos-body${on ? "" : " off"}">
+    <div class="qos-modes">${mode(sceneOn, "Scene Acceleration", sel.length ? `${sel.length} of ${q.limits.scenes} scenes` : "no scenes chosen")}${mode(clientOn, "Client Acceleration", q.clients.length ? `${q.clients.length} device${q.clients.length > 1 ? "s" : ""}` : "no devices chosen")}</div>
+    <div class="qos-bw"><span class="k">Bandwidth</span><span class="v"><i class="sw s1"></i>${ico("down")}<b>${esc(bw.down)}</b>${qosUnit(bw.down_unit)}<i class="sw s2"></i>${ico("up")}<b>${esc(bw.up)}</b>${qosUnit(bw.up_unit)}</span>
+      <button class="btn small" data-act="qos-bw">${ico("edit")}Edit</button></div>
+    <div class="qos-sec"><div class="qos-sh"><span>Scenes<small>When several are busy at once, the higher one goes first.</small></span><button class="btn small" data-act="qos-scenes">${ico("edit")}Edit</button></div><ol class="qos-list">${scenes}</ol></div>
+    <div class="qos-sec"><div class="qos-sh"><span>Clients<small>Go first whenever they are busy.</small></span><button class="btn small" data-act="qos-clients">${ico("edit")}Edit</button></div><ul class="qos-list">${clients}</ul></div>
+    ${on ? "" : `<p class="hint qos-offnote">QoS is off, so nothing is sped up. Your scenes and clients are kept for when you turn it back on.</p>`}</div>`, head, cls);
+}
+const qosSave = async (path, body) => { state.qos = await api(path, body); qosRedraw(); };
+const qosPlan = () => { const p = state.speed?.settings; return p?.plan_down ? { down: p.plan_down, up: p.plan_up || p.plan_down } : null; };
+function qosBwFields(bw, plan) {
+  const u = (n, v) => `<select name="${n}">${["mbps", "kbps"].map((x) => `<option value="${x}"${x === v ? " selected" : ""}>${qosUnit(x)}</option>`).join("")}</select>`;
+  return `<div class="qos-bwf"><label><span>${ico("down")}Download</span><span class="qos-in"><input name="down" type="number" min="1" required value="${esc(bw.down)}">${u("down_unit", bw.down_unit)}</span></label>
+    <label><span>${ico("up")}Upload</span><span class="qos-in"><input name="up" type="number" min="1" required value="${esc(bw.up)}">${u("up_unit", bw.up_unit)}</span></label></div>
+    <p class="hint">Enter your plan's real speeds. Set too low, QoS holds your line back; set too high, it can't tell when the line is busy.</p>
+    ${plan ? `<button type="button" class="btn small ghost qos-planbtn" data-qbw-plan="${plan.down}|${plan.up}">${ico("gauge")}Use Your Plan · ${plan.down} / ${plan.up} Mbps</button>` : ""}`;
+}
+function qosBwCheck(d, q) {
+  for (const k of ["down", "up"]) {
+    const v = Number(d[k]), max = (k === "down" ? q.bandwidth.max_down : q.bandwidth.max_up) * (d[k + "_unit"] === "kbps" ? 1024 : 1);
+    if (!(v >= 1 && v <= max)) throw new Error(`${k === "down" ? "Download" : "Upload"} must be 1 to ${max} ${qosUnit(d[k + "_unit"])}.`);
+  }
+  return { down: Number(d.down), up: Number(d.up), down_unit: d.down_unit, up_unit: d.up_unit };
+}
+function qosBwDialog() {
+  const q = state.qos;
+  formDialog({ title: "QoS Bandwidth", ok: "Save", small: true, body: qosBwFields(q.bandwidth, qosPlan()),
+    onSubmit: async (d) => { await qosSave("/api/tplink/qos/bandwidth", qosBwCheck(d, q)); return "QoS bandwidth saved"; } });
+}
+/* Scenes: the chosen ones in priority order (arrows move them), then the rest; custom scenes are made and edited here. */
+function qosScenesDialog(draft) {
+  const q = state.qos; draft ||= q.scenes.map((x) => ({ ...x, apps: [...(x.apps || [])] })); draft.deleted ||= [];
+  const sel = () => draft.filter((x) => x.selected).sort((a, b) => a.priority - b.priority), renum = (l) => l.forEach((y, i) => (y.priority = i + 1));
+  const draw = () => {
+    const chosen = sel(), rest = draft.filter((x) => !x.selected), full = chosen.length >= q.limits.scenes;
+    const row = (x, i, isSel) => `<li class="qos-row"><span class="qos-rank">${isSel ? i + 1 : ""}</span><span class="qos-ic">${ico(qosIcon(x))}</span>
+      <div class="qos-main"><b>${esc(qosName(x))}</b><small>${esc(qosSub(x))}</small></div>
+      <span class="qos-acts">${isSel ? `<button type="button" class="btn icon ghost small" data-qs="up" data-id="${esc(x.id)}" title="Move up"${i ? "" : " disabled"}>${ico("up")}</button><button type="button" class="btn icon ghost small" data-qs="down" data-id="${esc(x.id)}" title="Move down"${i < chosen.length - 1 ? "" : " disabled"}>${ico("down")}</button>` : ""}${x.mode === "custom" ? `<button type="button" class="btn icon ghost small" data-qs="edit" data-id="${esc(x.id)}" title="Edit this scene">${ico("edit")}</button>` : ""}${isSel ? `<button type="button" class="btn small qos-rm" data-qs="off" data-id="${esc(x.id)}" title="Remove">${ico("x")}<span>Remove</span></button>` : `<button type="button" class="btn small" data-qs="on" data-id="${esc(x.id)}"${full ? ` disabled title="Remove one first: up to ${q.limits.scenes}"` : ""}>${ico("plus")}Add</button>`}</span></li>`;
+    $("#qos-sd").innerHTML = `<div class="qos-dsh"><span>Sped Up, Highest First</span><span class="muted">${chosen.length} of ${q.limits.scenes}</span></div>
+      <ol class="qos-list boxed">${chosen.map((x, i) => row(x, i, true)).join("") || `<li class="qos-none">Add up to ${q.limits.scenes} scenes from the list below.</li>`}</ol>
+      <div class="qos-dsh"><span>More Scenes</span><button type="button" class="btn small ghost" data-qs="new"${draft.filter((x) => x.mode === "custom").length >= q.limits.custom ? " disabled" : ""}>${ico("plus")}New Custom Scene</button></div>
+      <ul class="qos-list boxed">${rest.map((x) => row(x, 0, false)).join("") || `<li class="qos-none">Every scene is in use.</li>`}</ul>`;
+  };
+  formDialog({ title: "QoS Scenes", ok: "Save", body: `<div id="qos-sd"></div>`,
+    onSubmit: async () => { await qosSave("/api/tplink/qos/scenes", { scenes: draft, deleted: draft.deleted }); return "QoS scenes saved"; } });
+  draw();
+  $("#qos-sd").onclick = (e) => {
+    const b = e.target.closest("[data-qs]"); if (!b) return; const x = draft.find((y) => y.id === b.dataset.id), a = b.dataset.qs;
+    if (a === "on") { x.selected = true; x.priority = sel().length + 1; }
+    else if (a === "off") { x.selected = false; x.priority = 0; renum(sel()); }
+    else if (a === "up" || a === "down") { const l = sel(), i = l.indexOf(x), j = i + (a === "up" ? -1 : 1); [l[i], l[j]] = [l[j], l[i]]; renum(l); }
+    else if (a === "edit" || a === "new") { $("#formdlg").close(); qosCustomDialog(a === "edit" ? x : null, draft); return; }
+    draw();
+  };
+}
+/* A custom scene: name, icon and apps by category (with a search). Saving or cancelling returns to the scene list. */
+async function qosCustomDialog(sc, draft) {
+  let catalog;
+  try { catalog = await qosCatalog(); } catch (e) { toast(e.message, true); setTimeout(() => qosScenesDialog(draft), 0); return; }
+  const q = state.qos, picked = new Set((sc?.apps || []).map(Number)), cats = catalog.filter((c) => c.name !== "online_conferences");
+  const icons = Object.keys(QOS_ICONS).sort().map((k) => `<label class="qos-icopt" title="${k}"><input type="radio" name="icon" value="${k}"${(sc?.icon || "audio") === k ? " checked" : ""}>${ico(QOS_ICONS[k])}</label>`).join("");
+  const draw = (filter = "") => {
+    const f = filter.trim().toLowerCase();
+    $("#qos-apps").innerHTML = cats.map((c) => { const apps = c.apps.filter((a) => !f || a.name.toLowerCase().includes(f)); if (!apps.length) return "";
+      const n = c.apps.filter((a) => picked.has(a.id)).length, all = n === c.apps.length;
+      return `<details class="qos-cat"${f || n ? " open" : ""}><summary><input type="checkbox" data-cat="${esc(c.name)}"${all ? " checked" : ""}${n && !all ? ' data-mixed="1"' : ""}><span class="qos-ic sm">${ico(APP_CAT[c.name]?.[1] || "apps")}</span><span>${esc(titleCase(APP_CAT[c.name]?.[0] || c.name))}</span><small>${n ? `${n} of ${c.apps.length}` : `${c.apps.length}`}</small>${ico("chev", "qos-chev")}</summary>
+        <div class="qos-apps">${apps.map((a) => `<label class="qos-app"><input type="checkbox" data-app="${a.id}"${picked.has(a.id) ? " checked" : ""}><span>${esc(a.name)}</span></label>`).join("")}</div></details>`; }).join("") || `<p class="qos-none">No app matches.</p>`;
+    $$("#qos-apps [data-mixed]").forEach((x) => (x.indeterminate = true));
+    $("#qos-napps").textContent = picked.size ? `${picked.size} chosen` : "none chosen yet";
+  };
+  let saved = false;
+  formDialog({ title: sc ? `Edit Scene · ${sc.name}` : "New Custom Scene", ok: sc ? "Done" : "Add Scene",
+    body: `<div class="qos-cfrow"><label>Scene Name <input name="name" maxlength="20" required value="${esc(sc?.name || "")}" placeholder="e.g. Work"></label></div>
+      <div class="qos-field"><span>Icon</span><div class="qos-icons">${icons}</div></div>
+      <div class="qos-field"><span>Apps <small id="qos-napps"></small></span><input type="search" id="qos-find" placeholder="Search apps"><div id="qos-apps" class="qos-applist"></div></div>
+      ${sc ? `<button type="button" class="btn small ghost danger qos-del" id="qos-delscene">${ico("trash")}Delete This Scene</button>` : ""}`,
+    onSubmit: async (d) => {
+      const name = d.name.trim(); if (!name) throw new Error("Give the scene a name.");
+      if (!picked.size) throw new Error("Choose at least one app.");
+      if (sc) Object.assign(sc, { name, icon: d.icon, apps: [...picked] });
+      else draft.push({ id: `-${Date.now() % 1e8}`, name, icon: d.icon, mode: "custom", selected: false, priority: 0, apps: [...picked] });
+      saved = true; return null;
+    } });
+  const dlg = $("#formdlg"), back = () => { if (dlg.open) return; dlg.removeEventListener("close", back); setTimeout(() => qosScenesDialog(draft), 0); };
+  dlg.addEventListener("close", back);                     // the scene list's own close event arrives late: skip it while open
+  draw();
+  $("#qos-find").oninput = (e) => draw(e.target.value);
+  $("#qos-apps").onchange = (e) => { const t = e.target;
+    if (t.dataset.app) t.checked ? picked.add(Number(t.dataset.app)) : picked.delete(Number(t.dataset.app));
+    else if (t.dataset.cat) cats.find((y) => y.name === t.dataset.cat).apps.forEach((a) => (t.checked ? picked.add(a.id) : picked.delete(a.id)));
+    draw($("#qos-find").value); };
+  $("#qos-apps").onclick = (e) => { if (e.target.matches("summary input")) e.stopPropagation(); };
+  const del = $("#qos-delscene");
+  if (del) del.onclick = () => {   // taken out of the list now; the router deletes it when the scene list is saved
+    draft.splice(draft.indexOf(sc), 1); if (!String(sc.id).startsWith("-")) draft.deleted.push(sc.id);
+    const sel = draft.filter((y) => y.selected).sort((a, b) => a.priority - b.priority); sel.forEach((y, i) => (y.priority = i + 1));
+    $("#formdlg").close();
+  };
+}
+/* Clients: tick devices, choose how long each goes first. */
+function qosClientsBody(q, chosen) {
+  const devs = [...q.devices].sort((a, b) => (chosen.has(b.mac) - chosen.has(a.mac)) || (b.online - a.online) || a.name.localeCompare(b.name));
+  return `<div class="qos-dsh"><span>${chosen.size ? `${chosen.size} chosen` : "Choose devices"}</span><input type="search" id="qos-cfind" placeholder="Search ${devs.length} devices"></div>
+    <ul class="qos-list boxed qos-clist" id="qos-cl">${devs.map((d) => { const c = chosen.get(d.mac);
+    return `<li class="qos-row${c ? " picked" : ""}" data-name="${esc(d.name.toLowerCase())}"><label class="qos-pick"><input type="checkbox" data-mac="${esc(d.mac)}"${c ? " checked" : ""}${d.gaming ? " disabled" : ""}>
+      <span class="qos-ic">${qosDev(d.type)}</span><div class="qos-main"><b>${esc(d.name)}</b><small>${d.online ? "online" : "offline"}${d.limit ? " · has a speed limit" : ""}${d.gaming ? " · a game console, sped up by Gaming" : ""}</small></div></label>
+      ${c ? `<select data-time="${esc(d.mac)}" aria-label="How long">${Object.entries({ ...QOS_TIMING, ...(c === "schedule" ? { schedule: "Schedule" } : {}) }).map(([k, v]) => `<option value="${k}"${k === c ? " selected" : ""}>${v}</option>`).join("")}</select>` : ""}</li>`; }).join("")}</ul>
+    <p class="qos-warn" id="qos-limwarn" hidden></p>`;
+}
+function qosClientsWire(q, chosen, redraw) {
+  const warn = () => { const lim = q.devices.filter((d) => d.limit && chosen.has(d.mac)).map((d) => d.name), w = $("#qos-limwarn");
+    w.hidden = !lim.length; w.innerHTML = lim.length ? `${ico("alert")}<span>The speed limit will be turned off on ${esc(lim.join(", "))}. The router can't limit a device and speed it up at once.</span>` : ""; };
+  $("#qos-cl").onchange = (e) => { const t = e.target;
+    if (t.dataset.mac) { t.checked ? chosen.set(t.dataset.mac, "1") : chosen.delete(t.dataset.mac); redraw(); return; }
+    if (t.dataset.time) chosen.set(t.dataset.time, t.value); warn(); };
+  $("#qos-cfind").oninput = (e) => { const f = e.target.value.trim().toLowerCase(); $$("#qos-cl > li").forEach((li) => (li.hidden = !!f && !li.dataset.name.includes(f))); };
+  warn();
+}
+function qosClientsDialog() {
+  const q = state.qos, chosen = new Map(q.clients.map((c) => [c.mac, c.timing]));
+  const draw = () => { const f = $("#qos-cfind")?.value || ""; $("#qos-cd").innerHTML = qosClientsBody(q, chosen); qosClientsWire(q, chosen, draw);
+    if (f) { $("#qos-cfind").value = f; $("#qos-cfind").dispatchEvent(new Event("input")); } };
+  formDialog({ title: "QoS Clients", ok: "Save", body: `<div id="qos-cd"></div>`,
+    onSubmit: async () => { await qosSave("/api/tplink/qos/clients", { clients: [...chosen].map(([mac, timing]) => ({ mac, timing })) }); return "QoS clients saved"; } });
+  draw();
+}
+/* First-time setup, like the router's: what to speed up -> bandwidth -> scenes -> clients, saved together at the end. */
+function qosSetup() {
+  const q = state.qos, w = { step: 0, scenes: true, clients: true, bw: { ...q.bandwidth }, sel: [], chosen: new Map() };
+  const plan = qosPlan(); if (plan) Object.assign(w.bw, { down: plan.down, up: plan.up, down_unit: "mbps", up_unit: "mbps" });
+  const steps = () => ["Choose", "Bandwidth", ...(w.scenes ? ["Scenes"] : []), ...(w.clients ? ["Clients"] : [])];
+  const draw = () => {
+    const st = steps(), name = st[w.step], last = w.step === st.length - 1;
+    const bar = `<ol class="qos-steps">${st.map((t, i) => `<li class="${i < w.step ? "done" : i === w.step ? "now" : ""}"><span>${i < w.step ? ico("check") : i + 1}</span>${t}</li>`).join("")}</ol>`;
+    let body = "";
+    if (name === "Choose") body = `<p class="qos-lede">What should QoS speed up? You can change this later.</p>
+      <label class="qos-choice"><input type="checkbox" name="w_scenes"${w.scenes ? " checked" : ""}><span class="qos-ic">${ico("layers")}</span><span><b>Scene Acceleration</b><small>Groups of apps, like video calls, streaming or file sharing, in the order you choose.</small></span></label>
+      <label class="qos-choice"><input type="checkbox" name="w_clients"${w.clients ? " checked" : ""}><span class="qos-ic">${ico("users")}</span><span><b>Client Acceleration</b><small>Chosen devices go first whenever they're busy.</small></span></label>`;
+    else if (name === "Bandwidth") body = `<p class="qos-lede">How fast is your internet line?</p>${qosBwFields(w.bw, plan)}`;
+    else if (name === "Scenes") { const full = w.sel.length >= q.limits.scenes;
+      body = `<p class="qos-lede">Tick up to ${q.limits.scenes}, in the order they should go first. You can make your own scenes from the QoS card later.</p>
+      <ul class="qos-list boxed">${q.scenes.map((x) => { const i = w.sel.indexOf(x.id);
+        return `<li class="qos-row${i >= 0 ? " picked" : ""}"><label class="qos-pick"><input type="checkbox" data-scene="${esc(x.id)}"${i >= 0 ? " checked" : ""}${i < 0 && full ? " disabled" : ""}><span class="qos-ic">${ico(qosIcon(x))}</span><div class="qos-main"><b>${esc(qosName(x))}</b><small>${esc(qosSub(x))}</small></div></label><span class="qos-rank big">${i >= 0 ? i + 1 : ""}</span></li>`; }).join("")}</ul>`; }
+    else body = `<div id="qos-cd"></div>`;
+    $("#qos-wz").innerHTML = bar + body;
+    if (name === "Clients") { const redraw = () => { $("#qos-cd").innerHTML = qosClientsBody(q, w.chosen); qosClientsWire(q, w.chosen, redraw); }; redraw(); }
+    $("#formdlg-ok").textContent = last ? "Turn On QoS" : "Next";
+    $("#qos-wzback").hidden = !w.step;
+  };
+  formDialog({ title: "Set Up QoS", ok: "Next", body: `<div id="qos-wz"></div>`,
+    onSubmit: async () => {
+      const lim = q.devices.filter((d) => d.limit && w.chosen.has(d.mac));
+      await qosSave("/api/tplink/qos/setup", { bandwidth: w.bw, scenes: w.scenes ? w.sel : [], clients: w.clients ? [...w.chosen].map(([mac, timing]) => ({ mac, timing })) : [] });
+      return lim.length ? `QoS is on · speed limit turned off on ${lim.length} device${lim.length > 1 ? "s" : ""}` : "QoS is on";
+    } });
+  const f = $("#formdlg-form"), finish = f.onsubmit, okBtn = $("#formdlg-ok");
+  if (!$("#qos-wzback")) okBtn.insertAdjacentHTML("beforebegin", `<button type="button" class="btn ghost" id="qos-wzback" hidden>${ico("chevL")}Back</button>`);
+  $("#qos-wzback").onclick = () => { w.step--; draw(); };
+  $("#formdlg").addEventListener("close", () => $("#qos-wzback")?.remove(), { once: true });
+  f.onsubmit = (e) => {
+    if (e.submitter?.value !== "ok") return finish(e);
+    const name = steps()[w.step], err = $("#formdlg-err"); err.hidden = true;
+    try {
+      if (name === "Choose") { w.scenes = f.w_scenes.checked; w.clients = f.w_clients.checked; if (!w.scenes && !w.clients) throw new Error("Choose at least one."); }
+      if (name === "Bandwidth") w.bw = qosBwCheck(Object.fromEntries(new FormData(f)), q);
+      if (name === "Scenes" && !w.sel.length) throw new Error("Tick at least one scene, or go back and untick Scene Acceleration.");
+      if (name === "Clients" && !w.chosen.size) throw new Error("Tick at least one device, or go back and untick Client Acceleration.");
+    } catch (ex) { e.preventDefault(); err.textContent = ex.message; err.hidden = false; return; }
+    if (w.step < steps().length - 1) { e.preventDefault(); w.step++; draw(); return; }
+    return finish(e);
+  };
+  $("#qos-wz").onchange = (e) => { const id = e.target.dataset.scene; if (!id) return;
+    e.target.checked ? w.sel.push(id) : w.sel.splice(w.sel.indexOf(id), 1); draw(); };
+  draw();
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-act^='qos-'], [data-qbw-plan]"); if (!b) return;
+  if (b.dataset.qbwPlan) { const [dn, up] = b.dataset.qbwPlan.split("|"), f = $("#formdlg-form");
+    f.down.value = dn; f.up.value = up; f.down_unit.value = "mbps"; f.up_unit.value = "mbps"; return; }
+  const q = state.qos; if (!q) return;
+  switch (b.dataset.act) {
+    case "qos-setup": qosSetup(); break;
+    case "qos-bw": qosBwDialog(); break;
+    case "qos-scenes": qosScenesDialog(); break;
+    case "qos-clients": qosClientsDialog(); break;
+    case "qos-toggle":
+      if (!q.enabled && !q.set_up) { qosSetup(); break; }
+      if (q.enabled && !(await confirmBox("Turn off QoS", "Nothing is sped up until you turn it back on. Your scenes and clients are kept.", "Turn Off"))) break;
+      b.disabled = true;
+      try { await qosSave("/api/tplink/qos/enable", { on: !q.enabled }); toast(q.enabled ? "QoS off" : "QoS on"); } catch (ex) { toast(ex.message, true); b.disabled = false; }
+      break;
+  }
+});
+
 /* Secure DNS dialog: DoH needs https://host/dns-query (added for you), Save unlocks only after Detect passes. */
 const dohUrl = (x) => { x = x.trim(); if (!x) return x; if (/^https:\/\//i.test(x)) return x; x = x.replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, ""); return `https://${x}${x.includes("/") ? "" : "/dns-query"}`; };
 const dotHost = (x) => x.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
@@ -1016,7 +1501,7 @@ function renderJioClients() {
   const list = r.clients, wifi = list.filter((c) => c.link === "wifi").length, wired = list.length - wifi;
   const mix = !list.length ? "" : !wired ? "all on Wi-Fi" : !wifi ? "all wired" : `${wifi} Wi-Fi · ${wired} wired`;
   const t = $("#jio-clients-tile");
-  if (t) { $(".value", t).innerHTML = tileValue(list.length, list.length === 1 ? "device" : "devices"); $(".meta", t).textContent = mix || "none connected"; }
+  if (t) { $(".value", t).innerHTML = tileValue(list.length, list.length === 1 ? "device" : "devices"); $(".meta", t).textContent = mix || "none connected"; const mi = $("#jio-clients-mini"); if (mi) mi.innerHTML = jioMini(); }
   const rows = list.map((c) => {
     const who = (c.name ? `<strong>${esc(c.name)}</strong>` : `<strong class="muted">Unnamed device</strong>`) + (c.blocked ? ` ${chip("bad", "blocked")}` : "");
     const hint = [c.private_mac ? "private MAC (phone / laptop)" : "", jioIsTp(c) ? "this is the TP-Link Router" : ""].filter(Boolean).join(" · ");
@@ -1095,7 +1580,7 @@ function renderJioDetails() {
     secEl.innerHTML = state.jioDetailsError ? "" : card("shield", "Security", wait, "", "stale");
     if (age) age.textContent = ""; return;
   }
-  if (age) age.innerHTML = `· details read ${esc(timeAgo(d.cached_at))} <button class="btn small ghost" data-act="jio-details-reload">${ico("refresh")}Reload</button>`;
+  if (age) age.innerHTML = `<span class="muted small">read ${esc(timeAgo(d.cached_at))}</span><button class="btn small ghost icon" data-act="jio-details-reload" title="Read the gateway details again" aria-label="Read the gateway details again">${ico("refresh")}</button>`;
   sys.innerHTML = card("clock", "System & time", kv([["Hardware", d.system.hardware], ["System uptime", d.system.uptime], ["Wi-Fi radio", d.system.wifi_enabled ? "on" : "off"],
     ["Router time", d.time.now], ["Time zone", d.time.zone], ["NTP", d.time.ntp ? d.time.servers.join(", ") : "off", 1], ["Resync", d.time.resync_min ? `every ${Math.round(d.time.resync_min / 60)} h` : ""]]), "", stale);
   lan.innerHTML = card("home", "LAN & DHCP", kv([["Address", d.lan.ipv4, 1], ["MAC", d.lan.mac, 1], ["DHCP (IPv4)", `${d.lan.dhcp4}${d.lan.dhcp_range ? ` · ${d.lan.dhcp_range}` : ""}`],
@@ -1235,15 +1720,12 @@ function renderTraffic(loading = false) {
   const el = $("#tab-traffic"); const tr = state.traffic.data; const period = state.traffic.period; const j = state.summary?.jio;
   const seg = `<div class="seg" role="group">${["today", "week", "month"].map((p) => `<button data-act="period" data-period="${p}" aria-pressed="${p === period}">${p[0].toUpperCase() + p.slice(1)}</button>`).join("")}</div>`;
   // live sections first, then the usage history with its Today / Week / Month selector
-  const liveBadge = `<span class="rchip done live"><span class="dot"></span>live · every ${liveRate()} s</span>`;
-  // capture pace: 2 s (default - the two speed reads; the full sample stays at 5 s) or 5 s - a RouterDash setting,
-  // it runs whether or not a page is open. Time window: 10 / 15 / 30 (default) / 60 min, remembered in this browser.
-  const rateSeg = `<div class="seg small" role="group" aria-label="Capture every">${[2, 5].map((s) =>
-    `<button data-act="live-rate" data-s="${s}" aria-pressed="${liveRate() === s}">${s} s</button>`).join("")}</div>`;
+  const liveBadge = `<span class="rchip done live" title="Read from the TP-Link Router every ${liveRate()} s and played back about ${PB_DELAY} s behind, gliding between readings"><span class="dot"></span>live</span>`;
+  // Time window: 10 / 15 / 30 (default) / 60 min, remembered in this browser. (Speeds stream live; no pace to pick.)
   const winSeg = `<div class="seg small" role="group" aria-label="Show the last">${[10, 15, 30, 60].map((m) =>
     `<button data-act="live-window" data-m="${m}" aria-pressed="${liveWindow() === m}">${m} min</button>`).join("")}</div>`;
-  const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="live-now" id="live-thru-now"></div><div class="spark tall" id="spark-traffic"></div>`,
-    `<div class="hacts">${winSeg}${rateSeg}${liveBadge}</div>`)}
+  const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="lt"><div class="lt-figs" id="live-thru-now"></div><div class="spark tall xl nolegend" id="spark-traffic"></div></div>`,
+    `<div class="hacts">${winSeg}${liveBadge}</div>`)}
     <div class="mt">${card("users", "Live Traffic by Client", `<div id="live-clients-body">${liveClientsTable()}</div>`, liveBadge)}</div>`;
   const historyBar = (note) => `<h2>Usage History</h2><div class="toolbar">${seg}<span class="muted">${esc(note)}</span></div>`;
   if (!tr) {
@@ -1689,7 +2171,7 @@ function renderActivity() {
     ${tile({ icon: "alert", label: "New devices", value: r.alerts.length, unit: "to review", tone: r.alerts.length ? "warn" : "ok", meta: r.alerts.length ? "Trust or block them below" : "Nothing new" })}
     ${tile({ icon: "users", label: "Devices online", value: online, unit: `of ${r.devices.length} seen`, meta: `${r.devices.filter((d) => d.router === "tplink" && d.online).length} TP-Link · ${r.devices.filter((d) => d.router === "jio" && d.online).length} Jio` })}
     ${tile({ icon: "activity", label: "Events today", value: r.events.filter((e) => new Date(e.t * 1000).toDateString() === new Date().toDateString()).length, meta: "Joins, departures, network changes" })}
-    ${tile({ icon: "clock", label: "Watching", value: r.watching.tplink ? timeAgo(r.watching.tplink) : "—", small: true, meta: "Only while RouterDash is open", extra: `<div class="mt">${notifBtn}</div>` })}
+    ${tile({ icon: "clock", label: "Watching", value: r.watching.tplink ? timeAgo(r.watching.tplink) : "—", meta: "Only while RouterDash is open", extra: `<div class="mt">${notifBtn}</div>` })}
   </div>
   ${r.alerts.length ? `<div class="mt">${card("alert", "New devices to review", `<ul class="seclist wrap">${r.alerts.slice().reverse().map(alertRow).join("")}</ul>
       <p class="hint">Trust keeps the device as known. Block cuts it off on the router it joined (TP-Link: internet access; Jio: Client Access Control). To name it, use the TP-Link Router or Jio Gateway page.</p>`,
@@ -1754,8 +2236,7 @@ function renderDnsShell() {
       <label class="agofffor">${ico("clock")}<span>Turning off lasts</span>
         <select id="ag-offfor" aria-label="Turning protection off lasts">${AG_OFF_FOR.map(([v, l]) => `<option value="${v}"${a.offFor === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
     </div>
-    <div class="g4" id="ag-tiles">${["DNS queries", "Blocked by filters", "Blocked threats", "Average processing"].map((l) =>
-      tile({ icon: "dns", label: l, value: "…", meta: "reading…", cls: "stale" })).join("")}</div>
+    <div class="card agb stale" id="ag-tiles"><div class="agb-wait">Reading statistics…</div></div>
     <div class="mt">${card("logs", "Query log", `
       <div class="agtool">
         <span id="ag-srvseg">${seg("ag-server", [["all", "Both"]], a.server)}</span>
@@ -1775,6 +2256,7 @@ async function loadAgOverview() {
   const a = agState();
   try {
     a.overview = await api(`/api/adguard/overview?server=${encodeURIComponent(a.server)}`); a.ovError = null;
+    agHistAdd(a);
     // a timed "off" counts down here; AdGuard Home turns protection back on by itself when it ends
     for (const s of a.overview.servers) s.until = !s.error && !s.protection && s.paused_ms ? Date.now() + s.paused_ms : 0;
   } catch (e) { a.ovError = e.message; if (/No AdGuard Home server/.test(e.message)) a.overview = { servers: [] }; }
@@ -1855,28 +2337,180 @@ function drawAgOverview() {
   $("#ag-tiles").classList.remove("stale");
   const picked = servers.filter((s) => s.selected !== false);
   const st = o.stats;
-  if (!st) { $("#ag-tiles").innerHTML = errCard(a.ovError || picked.map((s) => s.error).filter(Boolean).join(" · ") || "No statistics"); fillIcons($("#tab-dns")); return; }
-  const q = st.num_dns_queries || 0, pct = (n) => (q ? `${((n / q) * 100).toFixed(n / q < 0.1 ? 1 : 0)}%` : "0%");
+  if (!st) { $("#ag-tiles").innerHTML = agWait(a.ovError || picked.map((s) => s.error).filter(Boolean).join(" · ") || "No statistics"); fillIcons($("#tab-dns")); return; }
+  const q = st.num_dns_queries || 0;
   const fmt = (n) => Number(n || 0).toLocaleString();
   const per = picked.filter((s) => !s.error).map((s) => `${esc(s.name)} ${s.avg_ms} ms`).join(" · ");
-  $("#ag-tiles").innerHTML = [
-    tile({ icon: "dns", label: "DNS queries", value: fmt(q), tone: "ok", meta: `last 24 hours · ${a.server === "all" ? "all servers" : esc(picked.map((s) => s.name).join(", "))}`, extra: agSpark(st.dns_queries, "ok", "DNS queries") }),
-    tile({ icon: "x", label: "Blocked by filters", value: fmt(st.num_blocked_filtering), unit: pct(st.num_blocked_filtering), tone: "bad", meta: "ads and trackers", extra: agSpark(st.blocked_filtering, "bad", "Blocked by filters") }),
-    tile({ icon: "alert", label: "Blocked threats", value: fmt(st.num_replaced_safebrowsing), unit: pct(st.num_replaced_safebrowsing), tone: "bad",
-      meta: `malware and phishing${st.num_replaced_parental ? ` · parental ${fmt(st.num_replaced_parental)}` : ""}`, extra: agSpark(st.replaced_safebrowsing, "bad", "Blocked threats") }),
-    tile({ icon: "activity", label: "Average processing", value: String(st.avg_processing_ms), unit: "ms", tone: "violet", meta: per || "per query" }),
-  ].join("");
-  // ranked lists: count and share of the total on the right, a thin bar against a full-width track below
-  const rank = (list, total, tone, kind) => list.length ? `<ol class="agrank ${tone}">${list.map(([n, v], k) => {
-    const nm = agClientName(n, kind), [main, sub] = kind === "client" && nm !== n ? nm.split(" · ") : [n, ""];
-    return `<li><span class="rk">${k + 1}</span><div class="rbody"><div class="rline"><span class="nm" title="${esc(n)}">${esc(main)}${sub ? `<span class="ip">${esc(sub)}</span>` : ""}</span>
-      <span class="ct">${fmt(v)}<span class="pc">${total ? `${((v / total) * 100).toFixed(v / total < 0.1 ? 1 : 0)}%` : ""}</span></span></div>
-      <div class="agbar"><i data-w="${Math.max(1.5, (v / list[0][1]) * 100)}"></i></div></div></li>`; }).join("")}</ol>` : `<div class="empty">Nothing yet</div>`;
-  $("#ag-tops").innerHTML = card("x", "Top blocked domains", rank(st.top_blocked_domains || [], st.num_blocked_filtering, "bad", "domain"), `<span class="muted small">24 h · share of blocked</span>`)
-    + card("users", "Top clients", rank(st.top_clients || [], q, "acc", "client"), `<span class="muted small">24 h · share of queries</span>`);
-  $$("#ag-tops .agbar i[data-w]").forEach((i) => { i.style.width = i.dataset.w + "%"; i.removeAttribute("data-w"); });
+  const v = a.shown || agPlayed() || agNums(st), hrs = st.dns_queries || [], blk = st.blocked_filtering || [];
+  const full = hrs.length > 1 ? hrs[hrs.length - 2] : 0;
+  const oneIn = v.b ? Math.max(1, Math.round(v.q / v.b)) : 0;
+  const okSrv = picked.filter((x) => !x.error);
+  const fig = (cls, k, val, note) => `<div class="agb-fig ${cls}"><div class="agb-k">${k}</div><div class="agb-v">${val}</div><div class="agb-n">${note}</div></div>`;
+  $("#ag-tiles").innerHTML = `<div class="agb-row">
+      ${fig("main", `<span class="aglive"></span>DNS Queries`, `<span data-agv="q">${agFmt("q", v)}</span>`,
+        `Last 24 hours · ${a.server === "all" ? "all servers" : esc(picked.map((x) => x.name).join(", "))}${full ? ` · about ${Math.round(full / 60).toLocaleString()} a minute` : ""}`)}
+      ${fig("bad", "Blocked by Filters", `<span data-agv="b">${agFmt("b", v)}</span><span class="u" data-agp="b">${agPct(v.b, v.q)}</span>`,
+        oneIn ? `Roughly 1 in ${oneIn} lookups` : "Nothing blocked")}
+      ${fig(v.s ? "bad" : "", "Blocked Threats", `<span data-agv="s">${agFmt("s", v)}</span>`,
+        v.s ? "Malware and phishing stopped" : "No malware or phishing")}
+      ${fig("", "Average Processing", `<span data-agv="avg">${agFmt("avg", v)}</span><span class="u">ms</span>`,
+        okSrv.length > 1 ? okSrv.map((x) => `${esc(x.name)} ${x.avg_ms}`).join(" · ") : "From asking to answering")}
+    </div>
+    ${agBars(hrs, blk)}`;
+  $$("#ag-tiles [data-h]").forEach((x) => { x.style.height = `${Math.max(0, Math.min(100, x.dataset.h))}%`; delete x.dataset.h; });
+  agPlayStart();  agPlayStart();
+  agTops(st);
   fillIcons($("#tab-dns"));
 }
+/* ---- live counting: the statistics are read every ~10 s; the tiles play them back ~20 s behind, gliding from one
+   reading to the next, so the counts tick up steadily instead of jumping. Shown values are only in-between points of
+   two real readings - nothing is guessed ahead. */
+const AG_PLAY = ["q", "b", "s", "avg"], AG_LAG = 20000;
+const agNums = (st) => ({ q: st.num_dns_queries || 0, b: st.num_blocked_filtering || 0, s: st.num_replaced_safebrowsing || 0, avg: st.avg_processing_ms || 0 });
+const agFmt = (k, v) => (k === "avg" ? (Math.round(v.avg * 10) / 10).toFixed(1) : Math.round(v[k]).toLocaleString());
+const agPct = (n, q) => (q ? `${((n / q) * 100).toFixed(n / q < 0.1 ? 1 : 0)}%` : "0%");
+function agHistAdd(a) {
+  const st = a.overview?.stats; if (!st) return;
+  if (a.histFor !== a.server) { a.hist = []; a.histFor = a.server; a.playP = 0; }
+  const n = agNums(st), last = a.hist[a.hist.length - 1], t = Date.now();
+  if (last && AG_PLAY.every((k) => last.v[k] === n[k])) return;      // the same reading again: wait for a new one
+  if (!last) {
+    // the first reading: start 10 s before it at last hour's pace, so the count moves at once instead of waiting
+    const hr = (arr) => (arr && arr.length > 1 ? (arr[arr.length - 2] || 0) / 3600 : 0);
+    const back = { q: hr(st.dns_queries) * 10, b: hr(st.blocked_filtering) * 10, s: hr(st.replaced_safebrowsing) * 10, avg: 0 };
+    a.hist.push({ t: t - 10000, v: Object.fromEntries(AG_PLAY.map((k) => [k, Math.max(0, n[k] - back[k])])) });
+    a.playP = t - 10000; a.playLast = t;
+  }
+  a.hist.push({ t, v: n }); if (a.hist.length > 6) a.hist.shift();
+}
+function agPlayed() {
+  const a = agState(), h = a.hist || []; if (!h.length) return null;
+  // a play head that moves with the clock (a little faster when it falls behind) and waits at the newest reading
+  const now = Date.now(), newest = h[h.length - 1].t; let dt = now - (a.playLast || now); a.playLast = now;
+  if (!a.playP) a.playP = h[0].t;
+  if (dt > 2000) { a.playP = Math.max(a.playP, newest - AG_LAG); dt = 0; }
+  const P = a.playP = Math.min(newest, a.playP + dt * (newest - a.playP > AG_LAG ? 1.5 : 1));
+  if (P <= h[0].t) return h[0].v;
+  for (let i = 1; i < h.length; i++) {
+    if (P <= h[i].t) { const f = (P - h[i - 1].t) / (h[i].t - h[i - 1].t), o = {};
+      for (const k of AG_PLAY) o[k] = h[i - 1].v[k] + (h[i].v[k] - h[i - 1].v[k]) * f; return o; }
+  }
+  return h[h.length - 1].v;                                           // caught up: hold the newest until the next one
+}
+/* What is on screen follows the playback, but never jumps: it chases it with a short ease, so a big change (the oldest
+   hour leaving the 24 h window, another server picked, coming back to the tab) runs down or up quickly and smoothly,
+   while the steady count moves at the pace the readings set. */
+function agShown() {
+  const a = agState(), target = agPlayed(); if (!target) return null;
+  const now = performance.now(), dt = Math.min(0.25, a.shownAt ? (now - a.shownAt) / 1000 : 0); a.shownAt = now;
+  if (!a.shown) { a.shown = { ...target }; return a.shown; }
+  const f = 1 - Math.exp(-dt / 0.28);
+  for (const k of AG_PLAY) { const d = target[k] - a.shown[k]; a.shown[k] = Math.abs(d) < (k === "avg" ? 0.01 : 0.5) ? target[k] : a.shown[k] + d * f; }
+  return a.shown;
+}
+function agPlayStart() {
+  const a = agState(); if (a.playRaf) return;
+  const frame = () => {
+    if (state.tab !== "dns" || !$("#ag-tiles")) { a.playRaf = 0; return; }
+    const v = agShown();
+    if (v && !document.hidden) for (const k of AG_PLAY) {
+      const e = $(`#ag-tiles [data-agv="${k}"]`), t = agFmt(k, v); if (e && e.textContent !== t) e.textContent = t;
+      const u = $(`#ag-tiles [data-agp="${k}"]`); if (u) { const pt = agPct(v[k], v.q); if (u.textContent !== pt) u.textContent = pt; }
+    }
+    a.playRaf = requestAnimationFrame(frame);
+  };
+  a.playRaf = requestAnimationFrame(frame);
+}
+const agWait = (msg) => `<div class="agb-wait">${esc(msg)}</div>`;
+/* The last 24 hours, a bar per hour: the whole bar is that hour's queries, the red part at its foot the blocked ones.
+   The current hour shows what it has so far (lighter, dashed edge). */
+function agBars(hrs, blk) {
+  const n = hrs.length; if (n < 2) return "";
+  const max = Math.max(1, ...hrs);
+  return `<div class="agb-bars" data-q="${hrs.join(",")}" data-b="${blk.join(",")}" role="img" aria-label="DNS queries and blocked lookups, hour by hour, last 24 hours">
+    ${hrs.map((q, i) => `<i data-i="${i}" class="${i === n - 1 ? "now" : ""}" data-h="${(q / max) * 100}"><b data-h="${q ? ((blk[i] || 0) / q) * 100 : 0}"></b></i>`).join("")}
+  </div>
+  <div class="agb-axis"><span>24 h ago</span><span>18 h</span><span>12 h</span><span>6 h</span><span>Now</span>
+    <span class="agb-key"><i class="sw ok"></i>Queries <i class="sw bad"></i>Blocked</span></div>`;
+}
+document.addEventListener("mousemove", (e) => {
+  const bar = e.target.closest?.(".agb-bars i[data-i]"), tip = $("#tooltip");
+  if (!bar) { if (tip?.dataset.agb) { tip.hidden = true; delete tip.dataset.agb; } return; }
+  const box = bar.parentElement, q = box.dataset.q.split(",").map(Number), b = box.dataset.b.split(",").map(Number), n = q.length, i = Number(bar.dataset.i);
+  const from = new Date(); from.setMinutes(0, 0, 0); from.setHours(from.getHours() - (n - 1 - i));
+  const hh = (dt) => dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  tip.innerHTML = `<div class="tiprow head"><span>${i === n - 1 ? "This hour so far" : `${n - 1 - i} h ago`}</span><span class="muted">${hh(from)}–${hh(new Date(from.getTime() + 3600e3))}</span></div>
+    <div class="tiprow"><span><i class="sw ok"></i>Queries</span><b>${q[i].toLocaleString()}</b></div>
+    <div class="tiprow"><span><i class="sw bad"></i>Blocked</span><b>${b[i].toLocaleString()}<span class="muted"> · ${q[i] ? Math.round((b[i] / q[i]) * 100) : 0}%</span></b></div>`;
+  tip.dataset.agb = "1"; tip.hidden = false;
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 250) + "px"; tip.style.top = e.clientY + 14 + "px";
+});
+/* ---- Top Domains (Blocked / Queried) and Top Clients: one strip shows how much of the whole the top 8 are, each
+   segment keyed to its row by colour; hovering either lights up the other; a row click shows it in the query log */
+function agTops(st) {
+  const a = agState(), box = $("#ag-tops"); if (!box) return;
+  const mode = a.topMode || "blocked", fmt = (n) => Number(n || 0).toLocaleString();
+  const doms = (mode === "blocked" ? st.top_blocked_domains : st.top_queried_domains) || [];
+  const dTotal = (mode === "blocked" ? st.num_blocked_filtering : st.num_dns_queries) || 0, clients = st.top_clients || [], cTotal = st.num_dns_queries || 0;
+  const sig = `${mode}|${doms.map((x) => x[0]).join()}|${clients.map((x) => x[0]).join()}`;
+  const share = (v, t) => (t ? `${((v / t) * 100).toFixed(v / t < 0.1 ? 1 : 0)}%` : "");
+  const strip = (id, list, total) => `<div class="agr-strip" id="${id}">${list.map(([, v], k) => `<i class="k${k}" data-k="${k}" data-w="${total ? (v / total) * 100 : 0}"></i>`).join("")}<i class="rest"></i></div>`;
+  const keyLine = (list, total, what, lead) => {
+    const sum = list.reduce((t, x) => t + x[1], 0);
+    return `<span>Top ${list.length} · <b>${total ? Math.round((sum / total) * 100) : 0}%</b> of ${what}</span>${lead ? `<span>${lead}</span>` : `<span>Everything else · ${total ? 100 - Math.round((sum / total) * 100) : 0}%</span>`}`;
+  };
+  const lead = () => {
+    if (!doms.length || !dTotal) return "";
+    const by = {}; for (const [n, v] of doms) { const x = pcSite(n); by[x] = (by[x] || 0) + v; }
+    const [site, v] = Object.entries(by).sort((p1, p2) => p2[1] - p1[1])[0];
+    return v / dTotal >= 0.2 ? `<b>${esc(site)}</b> alone · ${Math.round((v / dTotal) * 100)}%` : "";
+  };
+  const what = mode === "blocked" ? "blocked lookups" : "all queries";
+  if (box.dataset.sig === sig) {                       // same rows: counts, shares and the strip move in place
+    const upd = (id, list, total) => {
+      $$(`#${id}-list li`, box).forEach((li, k) => { const v = list[k]?.[1] || 0;
+        li.querySelector(".agr-ct").textContent = fmt(v); li.querySelector(".agr-pc").textContent = share(v, total); });
+      $$(`#${id}-strip i[data-k]`, box).forEach((seg, k) => { seg.style.width = `${total ? ((list[k]?.[1] || 0) / total) * 100 : 0}%`; });
+    };
+    upd("ag-doms", doms, dTotal); upd("ag-clis", clients, cTotal);
+    $("#ag-doms-key").innerHTML = keyLine(doms, dTotal, what, lead()); $("#ag-clis-key").innerHTML = keyLine(clients, cTotal, "all queries", "");
+    return;
+  }
+  box.dataset.sig = sig;
+  const domRow = ([n, v], k) => {
+    const site = pcSite(n), sub = n.length > site.length ? n.slice(0, n.length - site.length) : "";
+    return `<li data-act="ag-pick" data-v="${esc(n)}" data-k="${k}" title="Show ${esc(n)} in the query log"><i class="agr-sw k${k}"></i>
+      <span class="agr-fav"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><img alt="" data-fav loading="lazy" src="/api/favicon?d=${encodeURIComponent(site)}"></span>
+      <span class="agr-nm">${sub ? `<span class="sub">${esc(sub)}</span>` : ""}<b>${esc(site)}</b></span><span class="agr-ct">${fmt(v)}</span><span class="agr-pc">${share(v, dTotal)}</span></li>`;
+  };
+  const cliRow = ([n, v], k) => {
+    const full = agClientName(n, "client"), [main, ip] = full !== n ? full.split(" · ") : [n, ""];
+    return `<li data-act="ag-pick" data-v="${esc(n)}" data-k="${k}" title="Show ${esc(n)} in the query log"><i class="agr-sw k${k}"></i>
+      <span class="agr-nm"><b>${esc(main)}</b>${ip ? `<span class="sub ip">${esc(ip)}</span>` : ""}</span><span class="agr-ct">${fmt(v)}</span><span class="agr-pc">${share(v, cTotal)}</span></li>`;
+  };
+  const block = (id, list, total, row, key, cls) => list.length
+    ? `${strip(`${id}-strip`, list, total)}<div class="agr-key" id="${id}-key">${key}</div><ol class="agr ${cls}" id="${id}-list">${list.map(row).join("")}</ol>`
+    : `<div class="empty">Nothing yet</div>`;
+  const seg = `<div class="seg small" role="group">${[["blocked", "Blocked"], ["queried", "Queried"]].map(([m, l]) =>
+    `<button data-act="ag-topmode" data-v="${m}" aria-pressed="${mode === m}">${l}</button>`).join("")}</div>`;
+  box.innerHTML = card("globe", "Top Domains", `<div class="agr-wrap ${mode === "blocked" ? "bad" : "acc"}">${block("ag-doms", doms, dTotal, domRow, keyLine(doms, dTotal, what, lead()), "dom")}</div>`, seg, "agr-card")
+    + card("users", "Top Clients", `<div class="agr-wrap acc">${block("ag-clis", clients, cTotal, cliRow, keyLine(clients, cTotal, "all queries", ""), "cli")}</div>`,
+      `<span class="muted small">Last 24 hours · click a row to see its lookups</span>`, "agr-card");
+  $$(".agr-strip i[data-w]", box).forEach((x) => { x.style.width = `${x.dataset.w}%`; delete x.dataset.w; });
+  $$("img[data-fav]", box).forEach((img) => {
+    const ok = () => img.parentElement.classList.add("ok");
+    img.addEventListener("load", ok); img.addEventListener("error", () => img.remove());
+    if (img.complete) { if (img.naturalWidth) ok(); else img.remove(); }
+  });
+}
+// a row and its strip segment light up together
+document.addEventListener("mouseover", (e) => {
+  const hit = e.target.closest?.(".agr-wrap [data-k]"), wrap = hit?.closest(".agr-wrap");
+  $$(".agr-wrap.hot").forEach((w) => { if (w !== wrap) { w.classList.remove("hot"); $$(".on", w).forEach((x) => x.classList.remove("on")); } });
+  if (!hit) return;
+  wrap.classList.add("hot"); $$(".on", wrap).forEach((x) => x.classList.remove("on"));
+  $$(`[data-k="${hit.dataset.k}"]`, wrap).forEach((x) => x.classList.add("on"));
+});
 // a client IP with its name: AdGuard's own client name from the log, else the device RouterDash knows on that address
 function agClientName(v, kind) {
   if (kind !== "client") return v;
@@ -1896,7 +2530,7 @@ async function agPoll(now = false) {
   catch (e) { if (seq !== a.seq) return; a.logError = e.message; }
   if (state.tab !== "dns") return;
   drawAgRows();
-  if (!a.ovT || Date.now() - a.ovT > 30000) { a.ovT = Date.now(); loadAgOverview(); }
+  if (!a.ovT || Date.now() - a.ovT > 10000) { a.ovT = Date.now(); loadAgOverview(); }
   if (a.noStream) { a.timer = setTimeout(agPoll, agEvery() * 1000); return; }
   if (seq === a.seq && !a.paused) agStream();            // reopened with the filters this fill used
   agTick();
@@ -1928,8 +2562,8 @@ function agStream() {
 function agTick() {
   const a = agState(); clearTimeout(a.tick);
   if (state.tab !== "dns") { agStreamClose(); return; }
-  if (!a.ovT || Date.now() - a.ovT > 30000) { a.ovT = Date.now(); loadAgOverview(); }
-  a.tick = setTimeout(agTick, 5000);
+  if (!a.ovT || Date.now() - a.ovT > 10000) { a.ovT = Date.now(); loadAgOverview(); }
+  a.tick = setTimeout(agTick, 2000);
 }
 // one new query from the stream: a row slides in at the top; the list keeps its newest 40 rows
 function agAdd(i) {
@@ -2219,11 +2853,11 @@ function renderSecurity() {
       need ? chip(list.some((x) => x.level === "bad") ? "bad" : "warn", `${need} to check`) : chip("ok", "fine"));
   };
   const errs = [r.tp_error && `TP-Link Router: ${r.tp_error}`, r.jio_error && `Jio Gateway: ${r.jio_error}`].filter(Boolean);
-  el.innerHTML = `<div class="g4${busy ? " stale" : ""}">
+  el.innerHTML = `<div class="g4 sec-tiles${busy ? " stale" : ""}">
     ${tile({ icon: "alert", label: "Fix", value: bad, unit: bad === 1 ? "item" : "items", tone: bad ? "bad" : "ok", meta: bad ? "Open to other networks, or unsafe" : "Nothing critical" })}
     ${tile({ icon: "info", label: "Check", value: warn, unit: warn === 1 ? "item" : "items", tone: warn ? "warn" : "ok", meta: (warn ? "Worth a look" : "Nothing to check") + (acked ? ` · ${acked} acknowledged` : "") })}
     ${tile({ icon: "check", label: "As recommended", value: good, unit: `of ${f.length}`, tone: "ok", meta: "Both routers' settings" })}
-    ${tile({ icon: "clock", label: "Checked", value: new Date(r.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), small: true, meta: `${timeAgo(r.t)} · read only, nothing changed`, extra: `<div class="mt">${reload}</div>` })}
+    ${tile({ icon: "clock", label: "Checked", value: new Date(r.t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), meta: `${timeAgo(r.t)} · read only, nothing changed`, extra: `<div class="mt">${reload}</div>` })}
   </div>
   ${errs.length ? `<p class="err mt">${errs.map(esc).join("<br>")}</p>` : ""}
   <div class="g2 mt${busy ? " stale" : ""}">${SEC_AREAS.map(areaCard).join("")}</div>
@@ -2320,7 +2954,7 @@ function renderJioRouting() {
     ${card("route", "IPv4 static routes", table(["Name", "Destination", "Gateway", "Network", "Metric", "Active", ""], r.static4.map((x) =>
       `<tr>${tdh(`<strong>${esc(x.name)}</strong>`)}${td(`${x.destination}/${maskBits(x.mask)}`, "mono")}${td(x.gateway || "—", "mono")}${td(x.network)}${td(x.metric)}
        ${tdh(chip(x.active ? "ok" : "neutral", x.active ? "yes" : "no"))}
-       <td class="actions"><button class="btn small icon danger" title="Delete" aria-label="Delete route ${esc(x.name)}" data-act="jio-route-del" data-id="${esc(x.id)}" data-label="${esc(`${x.name} ${x.destination}/${maskBits(x.mask)}`)}">${ico("trash")}</button></td></tr>`), "No static routes") +
+       <td class="actions"><button class="btn small icon" title="Edit ${esc(x.name)}" aria-label="Edit route ${esc(x.name)}" data-act="jio-route-edit" data-id="${esc(x.id)}">${ico("edit")}</button><button class="btn small icon danger" title="Delete" aria-label="Delete route ${esc(x.name)}" data-act="jio-route-del" data-id="${esc(x.id)}" data-label="${esc(`${x.name} ${x.destination}/${maskBits(x.mask)}`)}">${ico("trash")}</button></td></tr>`), "No static routes") +
       `<p class="hint">${hasTpRoute ? "Jio devices are sent to the TP-Link network through the TP-Link Router." :
         `To reach the TP-Link network from Jio devices, a route <span class="mono">192.168.0.0/24</span> via the TP-Link Router's WAN address <span class="mono">${esc(tpWan)}</span> is needed - and the TP-Link Router must let that traffic in (its NAT normally drops it).`}</p>`,
       `<button class="btn small primary" data-act="jio-route-new">${ico("plus")}New route</button>`)}
@@ -2504,14 +3138,15 @@ function newJioForward() {
     <p class="hint">The name becomes a custom service (protocol + external port) on the gateway. Keep the TP-Link Router (<span class="mono">${esc(tpWanIp())}</span>) as the device to pass the port on to the home network, then add the same port under TP-Link Router → Port forwarding.</p>`,
     onSubmit: async (d) => { state.jioFwd = await api("/api/jio/forwards", d); renderJioForwards(); return "Port forward added on the Jio Gateway"; } });
 }
-const jioRouteForm = () => {
+const jioRouteForm = (v = null) => {
   const tpWan = state.summary?.tplink?.wan?.ipv4 || "192.168.29.52";
-  return `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tplink-lan"></label>
-  <div class="two"><label>Destination network <input name="destination" required placeholder="192.168.0.0/24"></label>
-  <label>Gateway <input name="gateway" required placeholder="${esc(tpWan)}"></label></div>
-  <div class="two"><label>Network <select name="network"><option value="Local">Local (LAN side)</option><option value="Internet">Internet (WAN side)</option></select></label>
-  <label>Metric <input name="metric" type="number" min="1" max="15" value="2"></label></div>
-  <label class="checkline"><input type="checkbox" name="active" checked> Active</label>
+  const dest = v ? `${v.destination}/${maskBits(v.mask)}` : "", net = v?.network || "Local";
+  return `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tplink-lan" value="${esc(v?.name || "")}"></label>
+  <div class="two"><label>Destination network <input name="destination" required placeholder="192.168.0.0/24" value="${esc(dest)}"></label>
+  <label>Gateway <input name="gateway"${v && !v.gateway ? "" : " required"} placeholder="${v && !v.gateway ? "direct (none)" : esc(tpWan)}" value="${esc(v?.gateway || "")}"></label></div>
+  <div class="two"><label>Network <select name="network"><option value="Local"${net === "Local" ? " selected" : ""}>Local (LAN side)</option><option value="Internet"${net === "Internet" ? " selected" : ""}>Internet (WAN side)</option></select></label>
+  <label>Metric <input name="metric" type="number" min="1" max="15" value="${esc(v?.metric || 2)}"></label></div>
+  <label class="checkline"><input type="checkbox" name="active"${!v || v.active ? " checked" : ""}> Active</label>
   <p class="hint">Example: <span class="mono">192.168.0.0/24</span> via <span class="mono">${esc(tpWan)}</span> (the TP-Link Router's WAN address), network Local, sends Jio devices' traffic for the TP-Link network to the TP-Link Router.</p>`;
 };
 const routeForm = () => `<label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9 _\\-]+" placeholder="e.g. lab-net"></label>
@@ -2851,6 +3486,7 @@ async function loadSettings() {
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
       <div class="mt" id="st-settings"></div>
+      <div class="mt" id="nd-settings"></div>
       <div class="mt" id="ag-settings"></div>
       <div class="mt">${card("info", "Where things are stored", s.server
         ? kv([["Database", s.config_path, 1], ["Passwords", "RouterDash's encrypted vault (AES-256-GCM)"], ["Vault key", s.vault, 1],
@@ -2859,6 +3495,7 @@ async function loadSettings() {
     wirePwGen($("#tab-settings"));
     loadSpeedSettings();
     loadAgSettings();
+    loadNmDist().then(renderDistSettings);
   } catch (e) { $("#tab-settings").innerHTML = errCard(e.message); }
 }
 
@@ -3001,6 +3638,13 @@ $("#content").addEventListener("click", async (e) => {
       a.server = b.dataset.v; a.open = null; a.items = null; agSegPressed(); b.blur();
       $("#ag-tiles")?.classList.add("stale"); drawAgRows(); loadAgOverview(); agPoll(true); break; }
     case "ag-every": agSave("rd-ag-every", b.dataset.v); renderDnsShell(); agPoll(true); break;
+    case "ov-tr": { try { localStorage.setItem("rd-ov-traffic", b.dataset.v); } catch (_) { /* this session only */ }
+      const t = $("#live-traffic"); if (t) { t.outerHTML = trafficTile(state.summary?.tplink?.traffic || {}); trBars(); } break; }
+    case "ag-topmode": { const a = agState(); a.topMode = b.dataset.v; if (a.overview?.stats) agTops(a.overview.stats); fillIcons($("#ag-tops")); break; }
+    case "ag-pick": { const a = agState(), inp = $("#ag-search"); if (!inp) break;
+      a.search = inp.value = b.dataset.v; a.open = null; a.items = null;
+      const clear = $("#ag-clear"); if (clear) clear.hidden = false;
+      agPoll(true); inp.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" }); break; }
     case "ag-pause": { const a = agState(); a.paused = !a.paused; if (a.paused) agStreamClose(); renderDnsShell(); if (!a.paused) agPoll(true); break; }
     case "ag-prot": agProtect(b); break;
     case "ag-retry": agRetry(b); break;
@@ -3066,6 +3710,10 @@ $("#content").addEventListener("click", async (e) => {
     case "jio-route-new": formDialog({ title: "New static route · Jio Gateway", body: jioRouteForm(), ok: "Add route",
       onSubmit: async (d) => { const r = await api("/api/jio/routes", { ...d, active: d.active === "on", metric: Number(d.metric || 2) });
         state.jioRouting = r.routing; renderJioRouting(); return "Route added on the Jio Gateway"; } }); break;
+    case "jio-route-edit": { const v = state.jioRouting?.static4?.find((x) => x.id === b.dataset.id); if (!v) break;
+      formDialog({ title: `Edit static route · ${v.name}`, body: jioRouteForm(v), ok: "Save route",
+        onSubmit: async (d) => { const r = await api(`/api/jio/routes/${encodeURIComponent(v.id)}`, { ...d, active: d.active === "on", metric: Number(d.metric || 2) });
+          state.jioRouting = r.routing; renderJioRouting(); return d.active === "on" ? `${d.name} saved · active` : `${d.name} saved · inactive`; } }); break; }
     case "jio-route-del": if (await confirmBox("Delete static route", `Delete route "${b.dataset.label}" on the Jio Gateway?`, "Delete", true))
       run(async () => { const r = await api(`/api/jio/routes/${encodeURIComponent(b.dataset.id)}/delete`, { label: b.dataset.label });
         state.jioRouting = r.routing; renderJioRouting(); toast("Route deleted"); }); break;
@@ -3285,7 +3933,235 @@ $("#content").addEventListener("submit", async (e) => {
 const live = { samples: [], since: 0, timer: null, error: null, trafficT: 0 };
 /* RouterDash's capture pace (a server setting, 2 s by default); the page polls at it on the Traffic page, else 5 s. */
 function liveRate() { return live.rate === 5 ? 5 : 2; }
-function liveEvery() { return (state.tab === "traffic" || state.tab === "netmap") && liveRate() === 2 ? 2 : 5; }
+/* ---- Smooth live playback ----------------------------------------------------------------------------------------
+   The TP-Link is read every 2 s. Instead of jumping to each reading, the page plays the readings back PB_DELAY seconds
+   behind capture and glides between the two real readings around the play position, ~60 times a second. The in-between
+   values are for drawing only: nothing in-between is stored, counted in totals or used for averages. */
+const PB_DELAY = 3;
+const pb = { skew: null, cl: new Map(), clT: 0, raf: 0, lastDom: 0, order: null, orderT: 0, tKey: "", chartT: 0 };
+function pbNote(r) {
+  const now = Date.now() / 1000, last = live.samples[live.samples.length - 1];
+  // how far behind this browser's clock the newest reading is: the lowest seen, slowly forgotten (clocks drift)
+  if (last) { const lag = now - last.t; pb.skew = pb.skew == null || lag < pb.skew ? lag : pb.skew + 0.005; }
+  if (r && r.clients && r.clients_t && r.clients_t !== pb.clT) {
+    pb.clT = r.clients_t;
+    for (const c of r.clients) { const k = macKey(c.mac), h = pb.cl.get(k) || [];
+      h.push([r.clients_t, c.down_bps || 0, c.up_bps || 0]); while (h.length > 40) h.shift(); pb.cl.set(k, h); }
+  }
+}
+/* The play position runs like a video player's: at normal speed while about PB_DELAY s of readings are waiting,
+   slower as the buffer runs low (some TP-Link reads take 8-10 s), holding at the newest reading if nothing new has
+   come, and a little faster to catch up once readings arrive again. It never jumps, so nothing on screen jumps. */
+function pbHead() {
+  const now = performance.now() / 1000, newest = live.samples.length ? live.samples[live.samples.length - 1].t : null;
+  if (newest == null) return Date.now() / 1000;
+  if (pb.head == null || newest - pb.head > 20) pb.head = newest - PB_DELAY;          // first reading, or back after a long pause
+  const dt = pb.at ? Math.min(0.5, now - pb.at) : 0; pb.at = now;
+  const buf = newest - pb.head, speed = Math.max(0, Math.min(3, buf / PB_DELAY));
+  pb.head = Math.min(newest, pb.head + dt * speed);
+  return pb.head;
+}
+function pbLerp(arr, t, tf, vf) {       // arr oldest first: straight line between the two readings around t
+  const n = arr.length; if (!n) return null;
+  if (t <= tf(arr[0])) return vf(arr[0]);
+  if (t >= tf(arr[n - 1])) return vf(arr[n - 1]);
+  let lo = 0, hi = n - 1; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (tf(arr[mid]) <= t) lo = mid; else hi = mid; }
+  const ta = tf(arr[lo]), tb = tf(arr[hi]), va = vf(arr[lo]), vb = vf(arr[hi]);
+  return va + (vb - va) * ((t - ta) / Math.max(1e-6, tb - ta));
+}
+const pbTot = (key) => pbLerp(live.samples, pbHead(), (x) => x.t, (x) => x[key] || 0) ?? 0;
+const pbCl = (mac, i) => { const h = pb.cl.get(macKey(mac)); return h && h.length ? pbLerp(h, pbHead(), (x) => x[0], (x) => x[i]) : null; };
+const pbAvg = (mac) => { const h = pb.cl.get(macKey(mac)) || [], end = h.length ? h[h.length - 1][0] : 0, w = h.filter((x) => x[0] >= end - 10);
+  return w.length ? w.reduce((a, x) => a + x[1] + x[2], 0) / w.length : 0; };
+/* Traffic rows keep their places; they are re-sorted by the last 10 s at most every 10 s, and slide to their new places. */
+function pbOrder(rows) {
+  const by = new Map(rows.map((c) => [c.mac, c])), now = Date.now();
+  if (!pb.order || now - pb.orderT > 10000) { pb.order = rows.map((c) => c.mac).sort((a, b) => pbAvg(b) - pbAvg(a)); pb.orderT = now; }
+  else { pb.order = pb.order.filter((m) => by.has(m)); rows.forEach((c) => { if (!pb.order.includes(c.mac)) pb.order.push(c.mac); }); }
+  return pb.order.map((m) => by.get(m));
+}
+const PB_TABS = new Set(["traffic", "overview", "tplink", "jio"]);     // the Network Map runs its own animation loop
+function pbStart() { if (!pb.raf && PB_TABS.has(state.tab)) pb.raf = requestAnimationFrame(pbTick); }
+function pbTick() { pb.raf = 0; if (!PB_TABS.has(state.tab) || document.hidden) return; pbPaint(); pb.raf = requestAnimationFrame(pbTick); }
+/* A value that only changes now and then (the Jio Gateway's CPU / memory, read every 15 s) glides to each new reading
+   over about a second. Nothing is made up between readings: it holds the reading until the next one arrives. */
+function pbEase(key, target) {
+  if (target == null) { pb.ez?.delete(key); return null; }
+  pb.ez ||= new Map(); const now = performance.now() / 1000, e = pb.ez.get(key);
+  if (!e) { pb.ez.set(key, { v: target, at: now }); return target; }
+  const dt = Math.min(0.5, now - e.at); e.at = now; e.v += (target - e.v) * (1 - Math.exp(-dt / 0.35));
+  if (Math.abs(target - e.v) < 0.05) e.v = target;
+  return e.v;
+}
+/* TP-Link CPU and memory are read every 5 s; the 2 s speed samples repeat the last reading. Only real readings are
+   used (marked "full" by RouterDash; older copies: where a value changed), so the line flows instead of stepping. */
+function pbLoadPts() {
+  const n = live.samples.length, last = live.samples[n - 1];
+  if (pb.ldKey === `${n}|${last?.t}`) return pb.ld;
+  const marked = live.samples.some((x) => x.full);
+  pb.ld = live.samples.filter((x, i, a) => marked ? x.full : i === 0 || x.cpu !== a[i - 1].cpu || x.mem !== a[i - 1].mem);
+  pb.ldKey = `${n}|${last?.t}`; return pb.ld;
+}
+const pbLoad = (k) => pbEase("tp" + k, pbLerp(pbLoadPts(), pbHead(), (x) => x.t, (x) => x[k] || 0) ?? 0);
+/* The readings up to the play position plus one in-between point at it, so a chart scrolls smoothly. win: seconds. */
+function pbWin(win, load = false) {
+  const head = pbHead(), arr = (load ? pbLoadPts() : live.samples).filter((x) => x.t <= head && x.t >= head - win - 6);
+  if (arr.length) arr.push({ ...arr[arr.length - 1], t: head, down_bps: pbTot("down_bps"), up_bps: pbTot("up_bps"), cpu: pbLoad("cpu"), mem: pbLoad("mem") });
+  const full = arr.length > 1 && head - arr[0].t >= win;
+  return { arr, w: full ? win : 0 };
+}
+// text, bars and charts: about 8 times a second is smooth to the eye and cheap
+function pbPaint(force = false) {
+  const now = performance.now(); if (!force && now - pb.lastDom < 120) return; pb.lastDom = now;
+  if (state.tab === "netmap") pbMap(); else if (state.tab === "traffic") pbTraffic();
+  else if (state.tab === "overview") pbOverview(); else if (state.tab === "tplink") pbTplink(); else if (state.tab === "jio") pbJio();
+}
+/* The Jio Gateway is read about every 25-30 s (a read takes a while), so its line is played back about that far
+   behind: there is then always a next reading to run towards, and it flows like the TP-Link's instead of stepping. */
+const JIO_PB_DELAY = 32;
+const pbJioHead = () => { const h = state.jioLoad?.history || [], newest = h.length ? h[h.length - 1].t : null, t = pbHead() - JIO_PB_DELAY;
+  return newest != null ? Math.min(t, newest) : t; };
+function pbJioLoad() {
+  const d = state.jioLoad?.data, h = state.jioLoad?.history || [], head = pbJioHead();
+  const at = (k, now) => (h.length ? pbLerp(h, head, (x) => x.t, (x) => x[k]) : now);
+  return { cpu: pbEase("jcpu", d ? at("cpu", d.cpu) : null), mem: pbEase("jmem", d ? at("mem", d.mem_used) : null) };
+}
+// Live Throughput: the total (download + upload) with the Network Path's blue ↓ and orange ↑ beside it
+const tputHtml = (bps) => `<span class="tput-n">${esc(fmtMbps(bps))}</span><span class="unit">Mbps</span><span class="tput-k" title="Download + upload"><i class="dk dn">${ico("down")}</i><i class="dk up">${ico("up")}</i></span>`;
+function pbOverview() {
+  if (!live.samples.length) return;
+  const dn = pbTot("down_bps"), up = pbTot("up_bps"), t = $("#live-tput");
+  if (t) { const v = $(".value", t), n = $(".tput-n", v), tx = fmtMbps(dn + up); if (!n) v.innerHTML = tputHtml(dn + up); else if (n.textContent !== tx) n.textContent = tx; }
+  const sp = $("#spark"); if (sp && !sp.matches(":hover")) { const { arr, w } = pbWin(600); sparkline(sp, arr, "thru", w); }
+  const cpu = pbLoad("cpu"), mem = pbLoad("mem"), j = pbJioLoad();
+  setLoadHalf("live-cpu-tp", cpu); setLoadHalf("live-mem-tp", mem);
+  setLoadHalf("live-cpu-jio", j.cpu); setLoadHalf("live-mem-jio", j.mem);
+  const fl = $("#flow-load"); if (fl) { const tx = `CPU ${Math.round(cpu)}% · Mem ${Math.round(mem)}%`; if (fl.textContent !== tx) fl.textContent = tx; }
+  flowPace(dn, up);
+  if ($("#spark-cpu")) drawLoadSparks(true);
+  metricsLive();
+}
+function pbTplink() {
+  if (!live.samples.length) return;
+  const set = (id, html) => { const el = document.getElementById(id); if (el && el.innerHTML !== html) el.innerHTML = html; };
+  set("live-down", tileValue(fmtMbps(pbTot("down_bps")), "Mbps")); set("live-up", tileValue(fmtMbps(pbTot("up_bps")), "Mbps"));
+  const cpu = pbLoad("cpu"), mem = pbLoad("mem");
+  for (const [k, v, name] of [["cpu", cpu, "CPU"], ["mem", mem, "Memory"]]) {
+    const bar = $(`#live-${k}`); if (!bar) continue;
+    bar.style.width = `${v.toFixed(2)}%`; const tx = `${name} ${Math.round(v)}%`, te = $(`#live-${k}-t`); if (te.textContent !== tx) te.textContent = tx;
+  }
+  for (const [id, kind] of [["spark-tp", "thru"], ["spark-load", "load"]]) {
+    const el = $("#" + id); if (el && !el.matches(":hover")) { const { arr, w } = pbWin(600, kind === "load"); sparkline(el, arr, kind, w); }
+  }
+}
+function pbJio() {
+  if ($("#jio-wan-now") && live.samples.length) for (const [id, k] of [["#jwn-dn", "down_bps"], ["#jwn-up", "up_bps"]]) { const e = $(id), tx = fmtMbps(pbTot(k)); if (e && e.textContent !== tx) e.textContent = tx; }
+  const j = pbJioLoad(), head = pbJioHead(), hist = (state.jioLoad?.history || []).filter((x) => x.t <= head);
+  for (const [k, v] of [["cpu", j.cpu], ["mem", j.mem]]) {
+    const el = $(`#jio-${k}-tile`); if (!el || v == null) continue;
+    const h = tileValue(Math.round(v), "%"), ve = $(".value", el); if (ve.innerHTML !== h) ve.innerHTML = h;
+    const m = $(".meter > i", el); if (m) m.style.width = `${v.toFixed(2)}%`;
+    const sp = $(`#spark-jio-${k}`);           // the chart runs up to the play position, so it scrolls too
+    if (sp && !sp.matches(":hover") && hist.length) sparkline(sp, [...hist.map((x) => ({ t: x.t, [k]: x[k] })), { t: head, [k]: v }], k);
+  }
+}
+const pbMbps = (dn, up) => `↓ ${fmtMbps(dn)} · ↑ ${fmtMbps(up)} Mbps`;
+function pbMap() {
+  $$("#nm-map tspan[data-pb]").forEach((e) => {
+    const k = e.dataset.pb; let t = null;
+    if (k === "h") t = pbMbps(pbTot("down_bps"), pbTot("up_bps"));
+    else if (k.startsWith("n|")) {        // a device's speed while it moves data, else its idle line; the ring pulses with it
+      const x = (nm.model?.devs || []).find((q) => q.mac === k.slice(2));
+      if (x) { const on = nmActive(x), g = e.closest(".nm-node"); if (g && g.classList.contains("act") !== on) g.classList.toggle("act", on);
+        t = on ? pbMbps(pbCl(x.mac, 1) ?? x.down, pbCl(x.mac, 2) ?? x.up) : x.dist ? `${x.dist.short} · idle` : x.sig != null ? `${x.sig} dBm · idle` : "idle"; } }
+    else if (k.startsWith("i|")) { const x = (nm.model?.devs || []).find((q) => q.mac === k.slice(2)); if (x) t = x.dist ? `${x.dist.short} · idle` : x.sig != null ? `${x.sig} dBm · idle` : "idle"; }
+    else if (k.startsWith("z|")) { const x = (nm.model?.devs || []).find((q) => q.mac === k.slice(2)); if (x?.dist) t = `${x.dist.short} · ${x.dist.word}`; }
+    else if (k.startsWith("g|")) { const x = (nm.model?.devs || []).find((q) => q.mac === k.slice(2)); if (x && x.sig != null) t = `${x.sig} dBm`; }
+    else if (k.startsWith("d|")) { const dn = pbCl(k.slice(2), 1), up = pbCl(k.slice(2), 2); if (dn != null) t = pbMbps(dn, up); }
+    else if (k.startsWith("s|")) { const b = k.slice(2), dn = (nm.model?.devs || []).filter((x) => x.net.k === b).reduce((a, x) => a + (pbCl(x.mac, 1) ?? x.down), 0); t = `↓ ${fmtMbps(dn)} Mbps`; }
+    if (t != null && e.textContent !== t) e.textContent = t;
+  });
+  const hv = (sel, v) => { const e = $(sel); if (e) { const h = `${fmtMbps(v)}<small>Mbps</small>`; if (e.innerHTML !== h) e.innerHTML = h; } };
+  hv("#nm-hud .nm-hs.dn .v", pbTot("down_bps")); hv("#nm-hud .nm-hs.up .v", pbTot("up_bps"));
+  const up2 = $("#nm-up2"); if (up2) up2.setAttribute("stroke-width", (2 + Math.min(8, Math.log2(1 + pbTot("down_bps") / 1048576))).toFixed(2));
+  const d = nm.sel && nmFind(nm.sel);
+  if (d && d.kind === "tp") { const dn = pbCl(d.mac, 1), up = pbCl(d.mac, 2); if (dn != null) { hv("#nm-p-now .dn .v", dn); hv("#nm-p-now .up .v", up); } }
+}
+function pbTraffic() {
+  if (state.dev) { pbDevNow(); return; }
+  const box = $("#live-clients-body"), tb = box && $("table.clients-live tbody", box), rows = live.clients || [];
+  if (tb && tb.rows.length === rows.length) {
+    const v = rows.map((c) => [pbCl(c.mac, 1) ?? c.down_bps, pbCl(c.mac, 2) ?? c.up_bps]), max = Math.max(1, ...v.flat());
+    rows.forEach((c, i) => { const tr = tb.rows[i], [dn, up] = v[i];
+      [[2, dn], [3, up]].forEach(([ci, val]) => { const cell = tr.cells[ci], sp = cell && $(".rate span", cell), bar = cell && $(".rbar", cell); if (!sp) return;
+        const t = fmtRate(val); if (sp.textContent !== t) sp.textContent = t; bar.style.width = `${Math.max(val > 0 ? 2 : 0, (val / max) * 100).toFixed(2)}%`; });
+      tr.classList.toggle("idle", dn + up < 1); });
+    const h = $("p.hint", box), td = v.reduce((a, x) => a + x[0], 0), tu = v.reduce((a, x) => a + x[1], 0);
+    if (h) h.textContent = `${rows.length} online · ${v.filter((x) => x[0] + x[1] >= 1).length} moving data · total ${fmtRate(td)} ↓ / ${fmtRate(tu)} ↑ · bars share one scale (0–${fmtRate(max)})`;
+  }
+  ltPaint(pbTot("down_bps"), pbTot("up_bps"));
+  const el = $("#spark-traffic");
+  if (el && !el.matches(":hover")) {          // the chart scrolls with the play position; it holds still while you read it
+    const w = liveWindow() * 60, { arr } = pbWin(w);
+    sparkline(el, arr, "thru", w);
+  }
+}
+/* Traffic's headline: download and upload right now, big, each with its line's colour (it is the chart's legend),
+   with the peak and average over the chosen window underneath. Built once, then only the numbers change. */
+function ltStats() {
+  const w = liveWindow() * 60, last = live.samples[live.samples.length - 1], key = `${w}|${live.samples.length}|${last?.t}`;
+  if (pb.ltKey === key) return pb.lt;
+  const arr = last ? live.samples.filter((x) => x.t >= last.t - w) : [];
+  const st = (k) => { const v = arr.map((x) => (x[k] || 0) / 1048576); return v.length ? { peak: Math.max(...v), avg: v.reduce((a, b) => a + b, 0) / v.length } : null; };
+  pb.ltKey = key; pb.lt = { dn: st("down_bps"), up: st("up_bps"), mins: Math.max(1, Math.round(Math.min(w, last ? last.t - (arr[0]?.t ?? last.t) : 0) / 60)) };
+  return pb.lt;
+}
+function ltPaint(dn, up) {
+  const box = $("#live-thru-now"); if (!box) return;
+  if (!box.firstElementChild) box.innerHTML = [["dn", "s1", "Download"], ["up", "s2", "Upload"]].map(([k, cls, name]) =>
+    `<div class="lt-fig"><div class="lt-k"><i class="sw ${cls}"></i>${name}</div><div class="lt-v"><b data-lt="${k}">—</b><small>Mbps</small></div><div class="lt-sub" data-lt="${k}s"></div></div>`).join("")
+    + `<div class="lt-scale" data-lt="sc"></div>`;
+  const st = ltStats(), f = (v) => fmtMbps(v * 1048576);
+  const put = (k, t) => { const e = $(`[data-lt="${k}"]`, box); if (e && e.textContent !== t) e.textContent = t; };
+  put("dn", fmtMbps(dn)); put("up", fmtMbps(up));
+  put("dns", st.dn ? `Peak ${f(st.dn.peak)} · Avg ${f(st.dn.avg)}` : ""); put("ups", st.up ? `Peak ${f(st.up.peak)} · Avg ${f(st.up.avg)}` : "");
+  put("sc", st.dn ? `Last ${st.mins} min · scale 0–${f(Math.max(st.dn.peak, st.up.peak, 0.5))} Mbps` : "");
+}
+function liveEvery() { return ["traffic", "netmap", "overview", "tplink"].includes(state.tab) && liveRate() === 2 && !(live.es && live.esOk) ? 1 : 5; }
+/* Network Map and Traffic: RouterDash pushes each TP-Link reading the moment it has it (one open connection), and the
+   page plays them back smoothly. The poll still runs every 5 s for the rest (device history, Jio, Remote Access);
+   if the stream can't be opened the page polls every second as before and tries the stream again 30 s later. */
+function liveStreamSync() {
+  const want = ["traffic", "netmap", "overview", "tplink"].includes(state.tab) && liveRate() === 2 && !state.collect?.paused && document.visibilityState === "visible";
+  if (!want) { if (live.es) { live.es.close(); live.es = null; live.esOk = false; } return; }
+  if (live.es || Date.now() < (live.esRetry || 0) || typeof EventSource === "undefined") return;
+  const es = live.es = new EventSource(`/api/live/stream?since=${live.since || 0}`); live.esOk = false;
+  es.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch (_) { return; } live.esOk = true; liveTake(m); applyLive(); };
+  es.onerror = () => {                       // closed for good, or never opened: poll every second, retry in 30 s
+    if (es.readyState === EventSource.CLOSED || !live.esOk) { es.close(); if (live.es === es) { live.es = null; live.esOk = false; } live.esRetry = Date.now() + 30000; }
+  };
+}
+/* Take in one reading (from the stream or a poll): new samples, and the devices' rates when they are newer. */
+function liveTake(r) {
+  if (r.rate && r.rate !== live.rate) { live.rate = r.rate; if (state.tab === "traffic") renderTraffic(); }
+  if ("error" in r) live.error = r.error;
+  const newer = (r.samples || []).filter((s) => s.t > live.since);       // never a sample we already have
+  if (newer.length) {
+    live.samples.push(...newer);
+    const keepFrom = live.samples[live.samples.length - 1].t - 3660;            // the last hour (Traffic shows up to 60 min)
+    live.samples = live.samples.filter((x) => x.t >= keepFrom).slice(-2000);
+    live.since = live.samples[live.samples.length - 1].t;
+  }
+  live.histBy ||= new Map();
+  if (r.clients) for (const c of r.clients) if (c.hist) live.histBy.set(macKey(c.mac), c.hist);   // only the poll carries history
+  pbNote(r);
+  if (r.clients && (r.clients_t || 0) > (live.clT || 0) - (r.clients[0]?.hist ? 0.001 : 0)) {
+    live.clT = r.clients_t;
+    live.clients = pbOrder(r.clients.map((c) => (c.hist ? c : { ...c, hist: live.histBy.get(macKey(c.mac)) || [] })));
+    renderLiveClients(); nmRender();
+  }
+  pbStart();
+}
 async function pollLive() {
   // one poll at a time: coming back to the page fires one from visibilitychange while the timer's may be running,
   // and two polls with the same "since" used to add the same samples twice (the chart then went back in time)
@@ -3294,21 +4170,13 @@ async function pollLive() {
   try {
     const wantClients = state.tab === "traffic" || state.tab === "netmap";     // the map's popups show the last 10 minutes
     const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? `&clients=1&window=${state.tab === "netmap" ? 10 : liveWindow()}` : ""}`);
-    if (r.rate && r.rate !== live.rate) { live.rate = r.rate; if (state.tab === "traffic") renderTraffic(); }
-    live.error = r.error; live.jio = r.jio; live.tp = r.tplink;
+    live.jio = r.jio; live.tp = r.tplink;
     if (r.remote && r.remote.t !== live.remote?.t) {   // a background Remote Access check finished
       live.remote = r.remote;
       if (state.remote && r.remote.t > state.remote.t) { if (state.tab === "wireguard") loadRemote(); else state.remote = null; }
       renderNav();
     }
-    if (r.clients) { live.clients = r.clients; renderLiveClients(); nmRender(); }
-    const newer = r.samples.filter((s) => s.t > live.since);       // never a sample we already have
-    if (newer.length) {
-      live.samples.push(...newer);
-      const keepFrom = live.samples[live.samples.length - 1].t - 3660;            // the last hour (Traffic shows up to 60 min)
-      live.samples = live.samples.filter((x) => x.t >= keepFrom).slice(-2000);
-      live.since = live.samples[live.samples.length - 1].t;
-    }
+    liveTake(r);
     if (r.traffic) applyLiveTraffic(r.traffic);
     applyLive();
   } catch (e) { live.error = e.message; applyLive(); }
@@ -3345,7 +4213,8 @@ function sparkline(el, samples, kind = "thru", windowSec = 0) {
   const C = LIVE_CHARTS[kind], tall = el.classList.contains("tall"), mini = el.classList.contains("mini"),
     multi = C.series.length > 1 && !mini && !el.classList.contains("nolegend");
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
-  const W = 300, H = tall ? 84 : mini ? 24 : 40, top = mini ? 2 : 4, bottom = mini ? 2 : 3;
+  const xl = el.classList.contains("xl");
+  const W = 300, H = xl ? 150 : tall ? 84 : mini ? 24 : 40, top = xl ? 8 : mini ? 2 : 4, bottom = mini ? 2 : 3;
   // Placed by time (samples come every 5 s while the page is in view, every 30 s otherwise) and kept inside the plot:
   // only points later than the one before are drawn. Samples without a time (a device's own short history) are
   // spaced evenly, as they are taken at a steady rate.
@@ -3360,7 +4229,8 @@ function sparkline(el, samples, kind = "thru", windowSec = 0) {
   const x = (i) => Math.min(W, Math.max(0, timed ? ((samples[i].t - t0) / span) * W : (i / (samples.length - 1)) * W));
   const y = (v) => top + (H - top - bottom) * (1 - Math.min(v, max) / max);
   const paths = C.series.map((t) => {
-    const line = samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(C.val(s, t.key)).toFixed(1)}`).join(" ");
+    const line = (xl || (C.fixed === 100 && timed && !mini)) ? sptCurve(samples.map((s, i) => [x(i), y(C.val(s, t.key))])) : samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(C.val(s, t.key)).toFixed(1)}`).join(" ");
+    if (xl) return `<path class="spark-area ${t.cls}" d="${line} L${x(samples.length - 1).toFixed(1)},${H} L${x(0).toFixed(1)},${H} Z"/><path class="spark-line ${t.cls}" d="${line}"/>`;
     return `${t.cls === "s1" ? `<path class="spark-area" d="${line} L${x(samples.length - 1).toFixed(1)},${H} L${x(0).toFixed(1)},${H} Z"/>` : ""}<path class="spark-line ${t.cls}" d="${line}"/>
       <circle class="spark-dot ${t.cls}" cx="${W}" cy="${y(C.val(last, t.key)).toFixed(1)}" r="3"/>`;
   }).join("");
@@ -3368,8 +4238,14 @@ function sparkline(el, samples, kind = "thru", windowSec = 0) {
   // a legend only when there is more than one series (a single series is named by its tile)
   const legend = multi ? `<div class="legend">${C.series.map((t) => `<span><i class="sw ${t.cls}"></i>${t.label} <b>${C.fmt(C.val(last, t.key))}</b> ${C.unit}</span>`).join("")}
     ${tall ? `<span class="muted">${C.fixed ? `0–${C.fixed}${C.unit}` : `scale 0–${C.fmt(max)} ${C.unit}`} · last ${mins} min</span>` : ""}</div>` : "";
-  el.innerHTML = `${legend}<div class="spark-plot"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
-    aria-label="${C.series.map((t) => t.label).join(" and ")}, last ${mins} minutes">${paths}${tall ? `<line class="spark-x" x1="0" x2="0" y1="0" y2="${H}" hidden/>` : ""}</svg></div>`;
+  // xl: faint dashed gridlines at a quarter, half and three quarters, their values on the left, and a glowing dot on
+  // each line where it is now (HTML, so it stays round in the stretched chart)
+  const grid = xl ? [0.25, 0.5, 0.75].map((f) => `<line class="spark-grid" x1="0" x2="${W}" y1="${y(max * f).toFixed(1)}" y2="${y(max * f).toFixed(1)}"/>`).join("") : "";
+  const yl = xl ? `<div class="spark-y">${[1, 0.5, 0].map((f) => `<span>${C.fmt(max * f)}</span>`).join("")}</div>` : "";
+  const heads = xl ? C.series.map((t) => `<i class="spark-head ${t.cls}" data-x="${(x(samples.length - 1) / W * 100).toFixed(2)}" data-y="${(y(C.val(last, t.key)) / H * 100).toFixed(2)}"></i>`).join("") : "";
+  el.innerHTML = `${legend}<div class="spark-plot">${yl}<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
+    aria-label="${C.series.map((t) => t.label).join(" and ")}, last ${mins} minutes">${grid}${paths}${tall ? `<line class="spark-x" x1="0" x2="0" y1="0" y2="${H}" hidden/>` : ""}</svg>${heads}</div>`;
+  $$(".spark-head", el).forEach((h) => { h.style.left = h.dataset.x + "%"; h.style.top = h.dataset.y + "%"; });
   if (!tall) return;
   const plot = $(".spark-plot", el), cross = $(".spark-x", el), tip = $("#tooltip");
   plot.onmousemove = (e) => {
@@ -3414,7 +4290,7 @@ function liveClientsTable() {
   const bar = (v, cls) => `<div class="rate"><span>${esc(fmtRate(v))}</span><i class="rbar ${cls}" data-w="${(v / max) * 100}"></i></div>`;
   return `<p class="hint">${rows.length} online · ${active} moving data · total ${esc(fmtRate(totDown))} ↓ / ${esc(fmtRate(totUp))} ↑ · bars share one scale (0–${esc(fmtRate(max))})</p>
     <div class="tablewrap"><table class="clients-live"><thead><tr><th>Device</th><th>Band</th><th><i class="sw s1"></i> Download</th><th><i class="sw s2"></i> Upload</th><th>Last ${liveWindow()} min</th><th>Link</th><th>Online</th><th>Used</th></tr></thead><tbody>
-    ${rows.map((c, i) => `<tr class="${c.down_bps + c.up_bps ? "" : "idle"}">
+    ${rows.map((c, i) => `<tr class="${c.down_bps + c.up_bps ? "" : "idle"}" data-mac="${esc(c.mac)}">
       <td><div class="devname"><div class="dev"><strong>${esc(c.name)}</strong><span class="muted small">${esc([c.type, c.ip].filter(Boolean).join(" · "))}${c.guest ? " · guest" : ""}</span></div>
         <button class="btn small ghost icon" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}" title="Rename ${esc(c.name)}" aria-label="Rename ${esc(c.name)}">${ico("edit")}</button>
         <button class="btn small dvbtn" data-act="dv-open" data-mac="${esc(c.mac)}" title="Usage, apps and controls for ${esc(c.name)}">${ico("chart")}Details</button></div></td>
@@ -3428,19 +4304,95 @@ function liveClientsTable() {
 function renderLiveClients() {
   updateDeviceNow();
   const box = $("#live-clients-body"); if (!box) return;
-  box.innerHTML = liveClientsTable();
-  $$(".rbar[data-w]", box).forEach((b) => { b.style.width = `${Math.max(b.dataset.w > 0 ? 2 : 0, b.dataset.w)}%`; });
+  const rows = live.clients || [], key = `${liveWindow()}#` + rows.map((c) => [c.mac, c.name, c.type, c.ip, c.guest].join("|")).sort().join(";");
+  const tb = $("table.clients-live tbody", box);
+  if (tb && key === pb.tKey && tb.rows.length === rows.length) {
+    const want = rows.map((c) => c.mac), have = [...tb.rows].map((tr) => tr.dataset.mac);
+    if (want.join() !== have.join()) {           // re-sorted: rows slide to their new places
+      const top = new Map([...tb.rows].map((tr) => [tr.dataset.mac, tr.getBoundingClientRect().top]));
+      const byMac = new Map([...tb.rows].map((tr) => [tr.dataset.mac, tr]));
+      want.forEach((m) => tb.appendChild(byMac.get(m)));
+      [...tb.rows].forEach((tr) => { const dy = top.get(tr.dataset.mac) - tr.getBoundingClientRect().top; if (!dy) return;
+        tr.style.transition = "none"; tr.style.transform = `translateY(${dy}px)`; tr.getBoundingClientRect();
+        tr.style.transition = "transform .5s cubic-bezier(.2,.7,.2,1)"; tr.style.transform = ""; });
+    }
+    rows.forEach((c, i) => { const cells = tb.rows[i].cells;
+      cells[1].innerHTML = `<div class="row nowrap">${chip(`${c.band === "Wired" ? "neutral" : /5|6|MLO/.test(c.band) ? "info" : "neutral"} fixed-band`, c.band || "?")}${signalChip(c.signal)}</div>`;
+      $(".spark.mini", cells[4]).dataset.ci = i;
+      cells[5].textContent = c.link_rx_mbps || c.link_tx_mbps ? `${c.link_rx_mbps ?? "?"}/${c.link_tx_mbps ?? "?"} Mbps` : "—";
+      cells[6].textContent = fmtUptime(c.online_s); cells[7].textContent = fmtBytes(c.usage); });
+  } else {
+    pb.tKey = key; box.innerHTML = liveClientsTable();
+    $$(".rbar[data-w]", box).forEach((b) => { b.style.width = `${Math.max(b.dataset.w > 0 ? 2 : 0, b.dataset.w)}%`; });
+  }
   $$(".spark.mini[data-ci]", box).forEach((el) => {
     const c = live.clients[el.dataset.ci];
     sparkline(el, (c.hist || []).map(([d, u, t]) => ({ down_bps: d, up_bps: u, t })), "thru", liveWindow() * 60);
   });
+  pbPaint(true);
 }
+/* ---- Overview: Traffic tile. Today comes with the live samples (every 30 s); 7 and 30 days are read when picked and
+   kept 5 minutes. The week's daily average is read once in the background, so today can be set against a typical day. */
+const TR_P = [["today", "Today"], ["week", "7 Days"], ["month", "30 Days"]];
+function trPeriod() { let v = "today"; try { v = localStorage.getItem("rd-ov-traffic") || "today"; } catch (_) { /* default */ } return TR_P.some(([k]) => k === v) ? v : "today"; }
+function trFetch(period) {
+  const c = state.ovTr = state.ovTr || {};
+  const e = c[period]; if (e && (e.busy || Date.now() - e.t < 300000)) return;
+  c[period] = { ...(e || {}), busy: true, t: e?.t || 0 };
+  api(`/api/traffic?period=${period}`).then((r) => { c[period] = { data: r, t: Date.now() }; })
+    .catch((err) => { c[period] = { ...(c[period] || {}), busy: false, error: err.message, t: Date.now() - 240000 }; })
+    .finally(() => { const t = $("#live-traffic"); if (t) { t.outerHTML = trafficTile(state.summary?.tplink?.traffic || {}); trBars(); } });
+}
+function trBars() { $$("#live-traffic .trt-bars i[data-h]").forEach((x) => { x.style.height = `${Math.max(x.classList.contains("zero") ? 0 : 4, Number(x.dataset.h))}%`; delete x.dataset.h; }); }
+function trafficTile(today) {
+  const period = trPeriod(), c = state.ovTr = state.ovTr || {};
+  if (period !== "today") trFetch(period);
+  if (!c.week?.data) trFetch("week");                       // for "a typical day"
+  const tr = period === "today" ? today : c[period]?.data;
+  const seg = `<div class="seg tiny trt-seg" role="group" aria-label="Traffic period">${TR_P.map(([k, l]) =>
+    `<button data-act="ov-tr" data-v="${k}" aria-pressed="${k === period}">${l}</button>`).join("")}</div>`;
+  const head = `<div class="top"><span class="label">Traffic</span>${seg}</div>`;
+  if (!tr || !tr.buckets) return `<div class="card tile trt stale" id="live-traffic">${head}<div class="value">…</div><div class="meta">${esc(c[period]?.error || "Reading the TP-Link Router…")}</div></div>`;
+  if (tr.enabled === false) return `<div class="card tile trt" id="live-traffic">${head}<div class="value small">Off</div><div class="meta">Traffic statistics are off on the TP-Link Router</div></div>`;
+  const v = splitBytes(tr.total), b = tr.buckets || [], n = b.length, now = new Date();
+  const cur = period === "today" ? now.getHours() : n - 1, max = Math.max(1, ...b.map((x) => x.total || 0));
+  const perDay = c.week?.data ? c.week.data.total / 7 : 0;
+  let cmp = "";
+  if (period === "today" && perDay) cmp = `<b>${Math.round((tr.total / perDay) * 100)}%</b> of a typical day (${esc(fmtBytes(perDay))})`;
+  else if (period !== "today") cmp = `About <b>${esc(fmtBytes(tr.total / Math.max(1, b.filter((x) => x.total).length)))}</b> a day`;
+  const top = (tr.top_devices || [])[0];
+  const lbl = period === "today" ? ["12 AM", "6 AM", "12 PM", "6 PM", ""]
+    : period === "week" ? b.map((_, i) => { const dt = new Date(now); dt.setDate(dt.getDate() - (n - 1 - i)); return i === n - 1 ? "Today" : dt.toLocaleDateString([], { weekday: "short" }); })
+    : [(() => { const dt = new Date(now); dt.setDate(dt.getDate() - (n - 1)); return dt.toLocaleDateString([], { day: "numeric", month: "short" }); })(), "", "", "", "Today"];
+  c.cur = { period, b, n };
+  return `<div class="card tile trt" id="live-traffic">${head}
+    <div class="trt-num"><div class="value">${tileValue(v.v, v.u)}</div>${cmp ? `<div class="trt-cmp">${cmp}</div>` : ""}</div>
+    <div class="trt-bars ${period}">${b.map((x, i) => `<i data-i="${i}" class="${i === cur ? "now" : i > cur ? "later" : ""}${x.total ? "" : " zero"}" data-h="${((x.total || 0) / max) * 100}"></i>`).join("")}</div>
+    <div class="trt-axis ${period}">${lbl.map((t) => `<span>${esc(t)}</span>`).join("")}</div>
+    <div class="meta">${top ? `Top: <b>${esc(top.name)}</b> · ${tr.total ? Math.round((top.bytes / tr.total) * 100) : 0}% · ${esc(fmtBytes(top.bytes))}` : "No device traffic yet"}</div></div>`;
+}
+document.addEventListener("mousemove", (e) => {
+  const bar = e.target.closest?.(".trt-bars i[data-i]"), tip = $("#tooltip");
+  if (!bar) { if (tip?.dataset.trt) { tip.hidden = true; delete tip.dataset.trt; } return; }
+  const c = state.ovTr?.cur; if (!c) return;
+  const i = Number(bar.dataset.i), x = c.b[i] || {}, now = new Date();
+  let when;
+  if (c.period === "today") { const a = new Date(now); a.setHours(i, 0, 0, 0); const z = new Date(a.getTime() + 3600e3), f = (d) => d.toLocaleTimeString([], { hour: "numeric" });
+    when = `${f(a)}–${f(z)}${i === now.getHours() ? " · so far" : ""}`; }
+  else { const dt = new Date(now); dt.setDate(dt.getDate() - (c.n - 1 - i)); when = i === c.n - 1 ? "Today so far" : dt.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); }
+  const tops = (x.top || []).filter((t) => t.bytes && t.name && t.name !== "unknow");
+  tip.innerHTML = `<div class="tiprow head"><span>${esc(when)}</span><b>${esc(fmtBytes(x.total || 0))}</b></div>`
+    + tops.map((t) => `<div class="tiprow"><span>${esc(t.name)}</span><b>${esc(fmtBytes(t.bytes))}</b></div>`).join("")
+    + (x.other ? `<div class="tiprow"><span class="muted">Everything else</span><b>${esc(fmtBytes(x.other))}</b></div>` : "");
+  tip.dataset.trt = "1"; tip.hidden = false;
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 240) + "px"; tip.style.top = e.clientY + 14 + "px";
+});
 /* Today's traffic arrives every 30 s with the live samples (same TP-Link session). */
 function applyLiveTraffic(tr) {
   live.trafficT = tr.t;
   if (state.summary?.tplink && !state.summary.tplink.error) state.summary.tplink.traffic = tr;
   const t = $("#live-traffic");
-  if (t) { const v = splitBytes(tr.total); $(".value", t).innerHTML = tileValue(v.v, v.u); $(".meta", t).textContent = `avg ${fmtBytes(tr.average)}/h · top: ${(tr.top_devices || [])[0]?.name || "—"}`; }
+  if (t && trPeriod() === "today") { t.outerHTML = trafficTile(tr); trBars(); }
   if (state.traffic.period === "today") { state.traffic.data = tr; if (state.tab === "traffic") renderTraffic(); }
   // the Apps view of today keeps up too, but at most once a minute (it is a separate read)
   if (state.tab === "traffic" && state.traffic.view === "apps" && state.traffic.period === "today" && Date.now() - state.traffic.appsT > 60000) loadTrafficApps("today");
@@ -3456,24 +4408,23 @@ function applyLive() {
   badge.title = (live.error || (s ? `TP-Link sampled every 5 s - last ${new Date(s.t * 1000).toLocaleTimeString()}` : "Waiting for the first TP-Link sample")) + "\n" + jioState;
   if (!s) return;
   const ov = recent(10);                       // Overview tiles: the last 10 minutes
-  const down = ov.map((x) => (x.down_bps || 0) / 1048576);
+  const down = ov.map((x) => ((x.down_bps || 0) + (x.up_bps || 0)) / 1048576);       // Live Throughput: download + upload
   const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
   const t = $("#live-tput");
-  if (t) { $(".value", t).innerHTML = tileValue(fmtMbps(s.down_bps), "Mbps ↓"); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down in the last ${liveMins(ov)} min`; }
-  sparkline($("#spark"), ov); sparkline($("#spark-tp"), ov);
-  sparkline($("#spark-traffic"), recent(liveWindow()), "thru", liveWindow() * 60);   // Traffic: the chosen 10 / 15 / 30 / 60 minutes
-  sparkline($("#spark-load"), ov, "load");
+  if (t) { if (!pb.raf) $(".value", t).innerHTML = tputHtml((s.down_bps || 0) + (s.up_bps || 0)); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down + up in the last ${liveMins(ov)} min`; }
+  if (!pb.raf) { sparkline($("#spark"), ov); sparkline($("#spark-tp"), ov); }
+  if (!pb.raf) sparkline($("#spark-traffic"), recent(liveWindow()), "thru", liveWindow() * 60);   // Traffic: drawn by the playback while it runs
+  if (!pb.raf) sparkline($("#spark-load"), ov, "load");
   for (const k of ["cpu", "mem"]) {
     const el = $(`#live-${k}-tile`); if (!el) continue;
     const st = stat(ov.map((x) => x[k] || 0));
-    setLoadHalf(`live-${k}-tp`, s[k]);        // only the TP-Link half: the Jio half changes when its reading does
+    if (!pb.raf) setLoadHalf(`live-${k}-tp`, s[k]);        // only the TP-Link half: the Jio half changes when its reading does
     $(".meta", el).textContent = `TP-Link avg ${Math.round(st.avg)}% · peak ${st.peak}% · last ${liveMins(ov)} min`;
   }
-  drawLoadSparks();
+  if (!pb.raf) drawLoadSparks();
   const set2 = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-  set2("flow-load", `CPU ${s.cpu ?? "?"}% · Mem ${s.mem ?? "?"}%`); set2("flow-clients", s.clients); set2("flow-wg", s.wg_connected.length);
-  const lt = $("#live-thru-now");
-  if (lt) lt.innerHTML = `${tileValue(fmtMbps(s.down_bps), "Mbps ↓")}<span class="sep"></span>${tileValue(fmtMbps(s.up_bps), "Mbps ↑")}`;
+  if (!pb.raf) set2("flow-load", `CPU ${s.cpu ?? "?"}% · Mem ${s.mem ?? "?"}%`); set2("flow-clients", s.clients); set2("flow-wg", s.wg_connected.length); { const t = document.getElementById("flow-total"); if (t) { const d = npDevices(undefined, undefined, s.clients); if (t.textContent !== String(d.n)) t.textContent = d.n; t.title = d.title; } }
+  if (!pb.raf) ltPaint(s.down_bps, s.up_bps);
   const c = $("#live-clients");
   if (c) {
     $(".value", c).innerHTML = tileValue(s.clients, "on Home Network");
@@ -3482,17 +4433,18 @@ function applyLive() {
   }
   const w = $("#live-wg");
   if (w && state.summary?.tplink?.wireguard?.enabled) {
-    $(".value", w).innerHTML = tileValue(`${s.wg_connected.length} online`);
-    // the device badges follow the same live list as the count (they were only drawn with the summary)
+    $(".value", w).innerHTML = wgValue(s.wg_connected.length);
+    // the device rows and bar follow the same live list as the count (they were only drawn with the summary)
     const names = new Set(s.wg_connected.map((c) => c.user));
-    $$(".peer", w).forEach((p) => p.classList.toggle("on", names.has(p.textContent.trim())));
+    $$("[data-peer]", w).forEach((p) => { const on = names.has(p.dataset.peer); p.classList.toggle("on", on); const st = $(".wgp-st", p); if (st) st.textContent = on ? "online" : "offline"; });
     state.summary.tplink.wireguard.connected = s.wg_connected;
   }
-  set("live-down", tileValue(fmtMbps(s.down_bps), "Mbps")); set("live-up", tileValue(fmtMbps(s.up_bps), "Mbps"));
-  const cpu = $("#live-cpu"), mem = $("#live-mem");
+  if (!pb.raf) { set("live-down", tileValue(fmtMbps(s.down_bps), "Mbps")); set("live-up", tileValue(fmtMbps(s.up_bps), "Mbps")); }
+  const cpu = pb.raf ? null : $("#live-cpu"), mem = pb.raf ? null : $("#live-mem");
   if (cpu) { cpu.style.width = `${s.cpu || 0}%`; $("#live-cpu-t").textContent = `CPU ${s.cpu ?? "?"}%`; }
   if (mem) { mem.style.width = `${s.mem || 0}%`; $("#live-mem-t").textContent = `Memory ${s.mem ?? "?"}%`; }
-  const hint = $("#live-tp-hint"); if (hint) hint.textContent = `Live · sampled every 5 s · last ${new Date(s.t * 1000).toLocaleTimeString()}`;
+  const hint = $("#live-tp-hint"); if (hint) hint.textContent = live.es && live.esOk ? `Live · speeds every ${liveRate()} s, CPU and memory every 5 s, played back smoothly about ${PB_DELAY} s behind`
+    : `Live · sampled every 5 s · last ${new Date(s.t * 1000).toLocaleTimeString()}`;
   // keep the WireGuard tab's "connected now" tile current without re-rendering its forms
   applyLiveWg(s.wg_connected);
 }
@@ -3633,9 +4585,27 @@ const devName = (dv) => liveOf(dv.mac)?.name || dv.data?.controls?.name || dv.da
 const kbps = (v) => v == null || v < 0 ? "No limit" : v >= 1024 ? `${+(v / 1024).toFixed(2)} Mbps` : `${v} Kbps`;
 function devNow() {
   const c = liveOf(state.dev?.mac || "");
-  return c ? `${tileValue(fmtMbps(c.down_bps), "Mbps ↓")}<span class="sep"></span>${tileValue(fmtMbps(c.up_bps), "Mbps ↑")}` : tileValue("Offline");
+  return c ? devNowHtml(fmtMbps(c.down_bps), fmtMbps(c.up_bps)) : tileValue("Offline");
 }
-function updateDeviceNow() { const el = $("#dv-now .value"); if (el) el.innerHTML = devNow(); }
+// "↓ 61.8 Mbps  ↑ 101 Mbps": bold arrows in the Network Path lanes' blue and orange
+const devNowHtml = (d = "", u = "") => `<i class="dk dn" title="Download">${ico("down")}</i><span class="dvn-d">${esc(d)}</span><span class="unit">Mbps</span>`
+  + `<i class="dk up" title="Upload">${ico("up")}</i><span class="dvn-u">${esc(u)}</span><span class="unit">Mbps</span>`;
+function updateDeviceNow() { if (pb.raf) return; const el = $("#dv-now .value"); if (el) el.innerHTML = devNow(); }   // playback draws it while running
+/* Device page "Right Now": the device's own speeds from the live stream, played back with the Traffic chart. */
+function pbDevNow() {
+  const mac = state.dev?.mac, el = $("#dv-now .value"); if (!mac || !el) return;
+  const c = liveOf(mac); if (!c) { if (el.dataset.off !== "1") { el.innerHTML = tileValue("Offline"); el.dataset.off = "1"; } return; }
+  const dn = pbCl(mac, 1) ?? c.down_bps, up = pbCl(mac, 2) ?? c.up_bps;
+  if (el.dataset.off !== "0" || !$(".dvn-d", el)) { el.innerHTML = devNowHtml(); el.dataset.off = "0"; }
+  const d = $(".dvn-d", el), u = $(".dvn-u", el), td = fmtMbps(dn), tu = fmtMbps(up);
+  if (d && d.textContent !== td) d.textContent = td; if (u && u.textContent !== tu) u.textContent = tu;
+}
+// the Network Map's distance estimate for one device (TP-Link Wi-Fi only), e.g. "≈ 6–11 m from the router · next room"
+function devDistTxt(c) {
+  if (!c.online || typeof c.signal !== "number" || !nmDmCfg().on) return "";
+  const x = nmDist({ kind: "tp", sig: c.signal, net: nmNet(c.band), mac: macKey(c.mac || "") });
+  return x ? `${x.range} from the router · ${x.word}` : "";
+}
 function renderDevice() {
   const el = $("#tab-traffic"), dv = state.dev, r = dv.data, name = devName(dv);
   // top bar: back on the left, this device's name in the middle, the period on the right (no device picker:
@@ -3656,7 +4626,7 @@ function renderDevice() {
   const lc = liveOf(dv.mac);
   const info = kv([["Name", name], ["IP", c.ip || lc?.ip, 1], ["MAC", dv.mac, 1], ["Type", c.type || lc?.type],
     ["Connection", c.online ? [c.band, c.guest ? "guest network" : ""].filter(Boolean).join(" · ") : "not connected"],
-    ["Signal", c.signal != null ? `${c.signal} dBm` : ""], ["Link rate", c.link_rx_mbps || c.link_tx_mbps ? `${c.link_rx_mbps ?? "?"} / ${c.link_tx_mbps ?? "?"} Mbps` : ""],
+    ["Signal", c.signal != null ? `${c.signal} dBm · ${nmSigWord(c.signal)}` : ""], ["Distance", devDistTxt({ ...c, mac: dv.mac })], ["Link rate", c.link_rx_mbps || c.link_tx_mbps ? `${c.link_rx_mbps ?? "?"} / ${c.link_tx_mbps ?? "?"} Mbps` : ""],
     ["Online for", c.online ? fmtUptime(c.online_s) : ""], ["Used since joining", c.online ? fmtBytes(c.usage) : ""]]);
   const apps = r.apps || { apps: [], unknown: { bytes: 0 } };
   el.innerHTML = `${head}
@@ -3664,7 +4634,7 @@ function renderDevice() {
       ${tile({ icon: "chart", label: `Total · ${{ today: "Today", week: "Last 7 Days", month: "Last 30 Days" }[dv.period]}`, value: T.v, unit: T.u, tone: "violet", meta: `average ${fmtBytes(u.average)} per ${per}` })}
       ${tile({ icon: "down", label: "Downloaded", value: D.v, unit: D.u, meta: u.total ? `${pctOf(down, u.total)} of this device's traffic` : "" })}
       ${tile({ icon: "up", label: "Uploaded", value: U.v, unit: U.u, meta: u.total ? `${pctOf(up, u.total)} of this device's traffic` : "" })}
-      ${tile({ icon: "activity", label: "Right Now", valueHtml: devNow(), id: "dv-now", meta: lc ? "live, every few seconds" : c.online ? "connected" : "not connected right now" })}
+      ${tile({ icon: "activity", label: "Right Now", valueHtml: devNow(), id: "dv-now", meta: lc ? "live" : c.online ? "connected" : "not connected right now" })}
     </div>
     <div class="g3 mt ${stale}">
       ${card("chart", `${name} · ${{ today: "today by hour", week: "this week by day", month: "this month by day" }[dv.period]}`, u.total
@@ -3707,6 +4677,8 @@ function devAccessCard(r) {
   const c = r.controls, iso = r.isolation, acc = r.access, p = c.priority;
   const row = (title, state_, text, ctrl) => `<div class="dvrow"><div><strong>${esc(title)}</strong> <span class="muted">· ${esc(state_)}</span><p class="hint">${text}</p></div><div class="dvctl">${ctrl}</div></div>`;
   const prio = !c.online || !p ? row("Priority", "not connected", "Set on a connected device.", "")
+    : r.qos && !r.qos.enabled && !p.on ? `<div class="dvrow dim"><div><strong>Priority</strong> <span class="muted">· needs QoS</span><p class="hint">Priority works through QoS. ${r.qos.set_up ? "Turn QoS on" : "Set up QoS"} first, in Internet Config.</p></div>
+        <div class="dvctl"><button class="btn small" data-act="dv-goto-qos">${ico("gauge")}${r.qos.set_up ? "Turn On QoS" : "Set Up QoS"}</button>${swBtn(false, "dv-prio-toggle", "disabled", "QoS is off")}</div></div>`
     : row("Priority", p.on ? (p.period === "-1" ? "on, always" : `on for ${PRIO_LASTS[p.period] || p.period}${p.remain_s ? ` · ${fmtUptime(p.remain_s).replace(/^0h /, "")} left` : ""}`) : "off",
       "Gets bandwidth first when the connection is busy.", swBtn(p.on, "dv-prio-toggle", "", p.on ? "Turn priority off" : "Give this device priority"));
   const isoRow = iso.host ? row("Isolation", "not available", "This is the computer running RouterDash.", "")
@@ -4007,6 +4979,7 @@ async function deviceAction(b) {
           <p class="hint">While the connection is busy, this device's traffic goes first. After the time runs out the router turns it off by itself.</p>`,
         onSubmit: async (d) => { apply(await api("/api/tplink/device/priority", { mac: dv.mac, on: true, lasts: d.lasts, name, period: dv.period })); return `${name}: priority on`; } });
       return true; }
+    case "dv-goto-qos": state.dev = null; showTab("internet"); setTimeout(() => $(".qos-card")?.scrollIntoView({ block: "center", behavior: "smooth" }), 600); return true;
     case "dv-goto-iso": state.dev = null; showTab("tplink"); setTimeout(() => $("#tp-iso")?.scrollIntoView({ block: "center" }), 300); return true;
     case "dv-iso-add": if (await confirmBox("Isolate device", `${name} will reach the internet but no other device on the home network (printers, NAS, casting). Stop isolating it any time.`, "Isolate"))
       run(async () => { state.iso = await api("/api/tplink/isolation/add", { macs: [dv.mac], names: [name] }); await loadDevice(); toast(`${name} isolated`); }); return true;
@@ -4082,38 +5055,27 @@ function renderParental() {
   const L = s.limits, ps = s.profiles;
   if (!ps.some((p) => p.id === state.pcSel)) state.pcSel = ps[0]?.id || null;
   const sel = ps.find((p) => p.id === state.pcSel);
-  const rows = ps.map((p) => `<tr class="${p.id === state.pcSel ? "sel" : ""}">
+  const rows = ps.map((p) => `<tr>
     <td><button class="linkbtn" data-act="pc-sel" data-id="${esc(p.id)}"><span class="nm"><strong>${esc(p.name)}</strong></span></button> <span class="muted small">${esc(pcAge(p.age))}</span></td>
     <td>${p.devices.length}${p.online_count ? ` <span class="muted small">· ${p.online_count} online</span>` : ""}</td>
     <td>${p.categories.length ? `${p.categories.length} of ${PC_CATS.length}` : "none"}</td>
     <td class="nowrap">${p.bedtime.on ? `${esc(p.bedtime.from)} – ${esc(p.bedtime.to)}` : "off"}</td>
     <td>${swBtn(!p.blocked, "pc-block", `data-id="${esc(p.id)}" data-name="${esc(p.name)}"`, p.blocked ? "Internet paused - turn it back on" : "Pause the internet for this profile")}</td>
     <td class="actions"><button class="btn small" data-act="pc-det" data-id="${esc(p.id)}" title="Websites visited and blocked today">${ico("activity")}Details</button>
-      <button class="btn small" data-act="pc-edit" data-id="${esc(p.id)}">${ico("edit")}Edit</button>
-      <button class="btn small danger" data-act="pc-del" data-id="${esc(p.id)}" data-name="${esc(p.name)}">${ico("trash")}Delete</button></td></tr>`);
+      <button class="btn small icon" data-act="pc-edit" data-id="${esc(p.id)}" title="Edit ${esc(p.name)}" aria-label="Edit ${esc(p.name)}">${ico("edit")}</button>
+      <button class="btn small icon danger" data-act="pc-del" data-id="${esc(p.id)}" data-name="${esc(p.name)}" title="Delete ${esc(p.name)}" aria-label="Delete ${esc(p.name)}">${ico("trash")}</button></td></tr>`);
   const reload = `<button class="btn small ghost" data-act="pc-reload">${ico("refresh")}Reload</button>`;
   const add = `<button class="btn small primary" data-act="pc-new"${ps.length >= L.profiles ? ` disabled title="The router keeps ${L.profiles} profiles at most"` : ""}>${ico("plus")}New profile</button>`;
   const about = card("info", "How It Works", `<p class="muted">A profile groups one person's devices. The router then filters what those devices can open, pauses their internet at bedtime, and lets you pause it any time.</p>
     ${kv([["Plan", s.state === "free" ? "HomeShield Basic (free)" : s.state || "—"], ["Profiles", `${ps.length} of ${L.profiles}`], ["Devices per profile", `up to ${L.devices}`],
       ["Blocked websites", `up to ${L.websites} per profile`], ["Always allowed", `up to ${L.allowed} per profile`]])}
     <p class="hint">Daily time limits and per-app limits aren't in the router's web interface (they need the TP-Link Tether app and HomeShield Pro), so they aren't here.</p>`);
-  const details = sel ? `<h2>${esc(sel.name)}</h2><div class="g3">
-      ${card("moon", "Bedtime", sel.bedtime.on ? `<div class="value small">${esc(sel.bedtime.from)} – ${esc(sel.bedtime.to)}</div><p class="muted">Every day. The internet pauses on ${esc(sel.name)}'s devices during this time.</p>`
-        : `<p class="muted">Off. ${esc(sel.name)}'s devices have internet at any hour.</p>`, chip(sel.bedtime.on ? "info" : "neutral", sel.bedtime.on ? "on" : "off"))}
-      ${card("shield", "Content Filters", `<ul class="pclist">${PC_CATS.map(([k, l, t]) => `<li class="${sel.categories.includes(k) ? "on" : ""}">${ico(sel.categories.includes(k) ? "check" : "x")}<span><strong>${esc(l)}</strong><span class="muted small">${esc(t)}</span></span></li>`).join("")}</ul>`,
-        `<span class="muted small">${sel.categories.length} blocked</span>`)}
-      ${card("globe", "Websites", `<h4 class="pch">Blocked</h4>${sel.websites.length ? `<div class="pcsites">${sel.websites.map((w) => `<span class="mono">${esc(w)}</span>`).join("")}</div>` : `<p class="muted">None</p>`}
-        <h4 class="pch">Always allowed</h4>${sel.allowed.length ? `<div class="pcsites">${sel.allowed.map((w) => `<span class="mono">${esc(w)}</span>`).join("")}</div>` : `<p class="muted">None</p>`}
-        <p class="hint">A blocked entry matches any address that contains it; always-allowed ones skip the content filters.</p>`)}
-    </div>
-    <div class="mt">${card("users", `${sel.name}'s Devices`, table(["Device", "MAC", "Type", ""], sel.devices.map((m) => { const d = s.devices.find((x) => x.mac === m) || { mac: m };
-      return `<tr><td><strong>${esc(d.name || m)}</strong></td><td class="mono">${esc(m)}</td><td>${esc(d.type || "")}</td><td>${d.online ? chip("ok", "online") : chip("neutral", "offline")}</td></tr>`; }), "No devices in this profile yet"))}</div>` : "";
   el.innerHTML = `<div class="g3">
       ${card("users", "Profiles", table(["Profile", "Devices", "Content filters", "Bedtime", "Internet", ""], rows, "No profiles yet - add one for each person whose devices you want to manage"),
         `<span class="row">${reload}${add}</span>`, "span2")}
       ${about}
-    </div>${details}`;
-  applyMeters(el);
+    </div><div class="pcp-list">${ps.map((p) => `<div class="pcp-slot" id="pcp-${esc(p.id)}">${pcPanel(p)}</div>`).join("")}</div>`;
+  applyMeters(el); pcWire(el); pcLoadReports();
 }
 /* A profile's activity today, as the router's own HomeShield page shows it: time online, websites visited and the
    blocked history (read only). Left: the profile at a glance; right: one list, Websites or Blocked. The router keeps
@@ -4141,30 +5103,21 @@ function pcDetEnsure() {
   fillIcons(d);
   return d;
 }
-async function pcDetails(p) {
-  const d = pcDetEnsure(); pcDet.id = p.id; pcDet.r = null; pcDet.tab = "w";
+async function pcDetails(p, tab = "w") {
+  const d = pcDetEnsure(); pcDet.id = p.id; pcDet.r = pcRep.get(p.id)?.r?.sites ? pcRep.get(p.id).r : null; pcDet.tab = tab;
   $("#pcdet-av").textContent = (p.name || "?").trim().slice(0, 1).toUpperCase();
   $("#pcdet-t").textContent = p.name;
   $("#pcdet-sub").textContent = `${pcAge(p.age)} · ${p.devices.length} ${p.devices.length === 1 ? "device" : "devices"} · today`;
   pcDetRail(); pcDetList();
-  if (!d.open) { d.showModal(); $(".pcd-seg [data-t=w]", d)?.focus(); }
-  await pcDetLoad(p.id);
+  if (!d.open) { d.showModal(); $(`.pcd-seg [data-t=${tab}]`, d)?.focus(); }
+  await pcDetLoad(p.id); pcPanelRedraw(p.id);
 }
 async function pcDetLoad(id) {
   let r;
   try { r = await api(`/api/parental/${encodeURIComponent(id)}/details`); }
   catch (e) { if (pcDet.id === id) { pcDet.r = { error: e.message }; pcDetRail(); pcDetList(); } return; }
+  pcDigest(r); pcRep.set(id, { r, t: Date.now() });
   if (pcDet.id !== id) return;                       // another profile was opened meanwhile
-  // visited hostnames grouped by site (play.googleapis.com + www.googleapis.com = googleapis.com)
-  const sites = new Map();
-  for (const v of r.visited) { const b = pcSite(v.url), g = sites.get(b) || { site: b, minutes: 0, count: 0, hosts: [], blocked: false };
-    g.minutes += v.minutes; g.count += v.count; g.blocked ||= v.blocked; if (v.url && !g.hosts.includes(v.url)) g.hosts.push(v.url); sites.set(b, g); }
-  r.sites = [...sites.values()].sort((a, b) => b.minutes - a.minutes || b.count - a.count || a.site.localeCompare(b.site));
-  // blocked tries grouped by address and reason, newest first
-  const bl = new Map();
-  for (const h of r.blocked) { const k = `${h.url}|${h.category}`, g = bl.get(k) || { url: h.url, category: h.category, n: 0, last: 0 };
-    g.n++; g.last = Math.max(g.last, h.at); bl.set(k, g); }
-  r.tries = [...bl.values()].sort((a, b) => b.last - a.last);
   pcDet.r = r; pcDetRail(); pcDetList();
 }
 const pcWhy = (c) => (PC_CATS.find(([k]) => k === c) || [])[1] || (c ? c.replace(/_/g, " ") : "Your blocked-website list");
@@ -4211,6 +5164,116 @@ function pcDetList() {
     img.addEventListener("load", ok); img.addEventListener("error", () => img.remove());
     if (img.complete) { if (img.naturalWidth) ok(); else img.remove(); }
   });
+}
+/* Today's report for every profile, read from the router one profile at a time (about a second each) and kept for
+   90 s; the Details popup and the panels share it. */
+const pcRep = new Map();
+function pcDigest(r) {
+  if (!r || r.error || r.sites) return r;
+  const sites = new Map();                     // visited hostnames grouped by site (play.googleapis.com -> googleapis.com)
+  for (const v of r.visited) { const b = pcSite(v.url), g = sites.get(b) || { site: b, minutes: 0, count: 0, hosts: [], blocked: false };
+    g.minutes += v.minutes; g.count += v.count; g.blocked ||= v.blocked; if (v.url && !g.hosts.includes(v.url)) g.hosts.push(v.url); sites.set(b, g); }
+  r.sites = [...sites.values()].sort((a, b) => b.minutes - a.minutes || b.count - a.count || a.site.localeCompare(b.site));
+  const bl = new Map();                        // blocked tries grouped by address and reason, newest first
+  for (const h of r.blocked) { const k = `${h.url}|${h.category}`, g = bl.get(k) || { url: h.url, category: h.category, n: 0, last: 0 };
+    g.n++; g.last = Math.max(g.last, h.at); bl.set(k, g); }
+  r.tries = [...bl.values()].sort((a, b) => b.last - a.last);
+  return r;
+}
+let pcLoading = false;
+async function pcLoadReports(force = false) {
+  if (pcLoading || !state.pc) return; pcLoading = true;
+  try {
+    for (const p of state.pc.profiles) {
+      const c = pcRep.get(p.id); if (!force && c && Date.now() - c.t < 90000) continue;
+      try { const r = await api(`/api/parental/${encodeURIComponent(p.id)}/details`); pcRep.set(p.id, { r: pcDigest(r), t: Date.now() }); }
+      catch (e) { pcRep.set(p.id, { r: { error: e.message }, t: Date.now() }); }
+      pcPanelRedraw(p.id);
+    }
+  } finally { pcLoading = false; }
+}
+setInterval(() => { if (state.tab === "parental" && !document.hidden) { pcLoadReports(); $$(".pcp-slot").forEach((x) => pcPanelRedraw(x.id.slice(4))); } }, 30000);
+function pcPanelRedraw(id) {
+  const slot = document.getElementById(`pcp-${id}`), p = state.pc?.profiles.find((x) => x.id === id);
+  if (slot && p) { slot.innerHTML = pcPanel(p); pcWire(slot); }
+}
+function pcWire(root) {
+  $$("[data-pl]", root).forEach((x) => { x.style.left = `${x.dataset.pl}%`; delete x.dataset.pl; });
+  $$("[data-pw]", root).forEach((x) => { x.style.width = `${x.dataset.pw}%`; delete x.dataset.pw; });
+  $$("img[data-fav]", root).forEach((img) => {
+    const ok = () => img.classList.add("ok");
+    img.addEventListener("load", ok); img.addEventListener("error", () => img.remove());
+    if (img.complete) { if (img.naturalWidth) ok(); else img.remove(); }
+  });
+}
+const pcHm = (t) => { const [h, m] = String(t || "0:0").split(":").map(Number); return (h || 0) * 60 + (m || 0); };
+/* Where the profile stands right now: paused by hand, in bedtime, or on (and how long until bedtime). */
+function pcNow(p) {
+  const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
+  if (p.blocked) return { cls: "bad", head: "Internet paused", note: "Paused by hand, until you turn it back on" };
+  if (!p.bedtime.on) return { cls: "ok", head: "Internet on", note: "No bedtime set" };
+  const f = pcHm(p.bedtime.from), t = pcHm(p.bedtime.to), inBed = f < t ? now >= f && now < t : now >= f || now < t;
+  if (inBed) return { cls: "bed", head: "Bedtime now", note: `Internet back at ${p.bedtime.to}` };
+  const left = (f - now + 1440) % 1440;
+  return { cls: "ok", head: "Internet on", note: `Bedtime in ${pcMin(left)}, at ${p.bedtime.from}` };
+}
+function pcPanel(p) {
+  const s = state.pc, c = pcRep.get(p.id), r = c?.r, ok = r && !r.error && r.sites, st = pcNow(p);
+  const devs = p.devices.map((m) => s.devices.find((x) => x.mac === m) || { mac: m });
+  const dnow = new Date(), nowMin = dnow.getHours() * 60 + dnow.getMinutes(), mid = new Date(dnow); mid.setHours(0, 0, 0, 0);
+  // the day: bedtime shaded, blocked tries as ticks, a line at now
+  let rib = "";
+  if (p.bedtime.on) { const f = pcHm(p.bedtime.from), t = pcHm(p.bedtime.to);
+    (f < t ? [[f, t]] : [[f, 1440], [0, t]]).forEach(([a, b]) => { rib += `<i class="pcp-bed" data-pl="${(a / 14.4).toFixed(2)}" data-pw="${((b - a) / 14.4).toFixed(2)}"></i>`; }); }
+  if (ok) for (const h of r.blocked) { const m = (h.at * 1000 - mid.getTime()) / 60000; if (m >= 0 && m < 1440)
+    rib += `<i class="pcp-tick" data-pl="${(m / 14.4).toFixed(2)}" title="${esc(`${new Date(h.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · ${h.url} · ${pcWhy(h.category)}`)}"></i>`; }
+  rib += `<i class="pcp-now" data-pl="${(nowMin / 14.4).toFixed(2)}"></i>`;
+  const hrs = ["00", "06", "12", "18", "24"].map((h, i) => `<span data-pl="${i * 25}">${h}</span>`).join("");
+  // most time today
+  const sites = ok ? r.sites.slice(0, 5) : [], top = Math.max(1, ...sites.map((g) => g.minutes));
+  const time = !r ? `<p class="pcp-wait">Reading today's websites…</p>` : r.error ? `<p class="err">${esc(r.error)}</p>`
+    : !r.sites.length ? `<p class="pcp-wait">No websites visited today.</p>`
+    : `<ol class="pcp-sites">${sites.map((g) => `<li>${pcFav(g.site)}<span class="pcp-sn">${esc(g.site)}</span><span class="pcp-bar"><i data-pw="${Math.max(4, (g.minutes / top) * 100).toFixed(1)}"></i></span><span class="pcp-sm">${pcMin(g.minutes)}</span></li>`).join("")}</ol>
+      ${r.sites.length > 5 ? `<button class="linkbtn pcp-more" data-act="pc-det" data-id="${esc(p.id)}" data-tab="w">All ${r.sites.length} websites</button>` : ""}`;
+  // blocked today, by filter
+  const per = new Map(); if (ok) for (const h of r.blocked) per.set(h.category || "", (per.get(h.category || "") || 0) + 1);
+  const rows = PC_CATS.map(([k, l]) => { const on = p.categories.includes(k), n = per.get(k) || 0;
+    return `<li class="${on ? "on" : "off"}${n ? " hit" : ""}"><span class="pcp-mk">${on ? ico("check") : ""}</span><span class="pcp-fn">${esc(l)}</span><span class="pcp-ct">${on ? (ok ? (n ? `${n} ${n === 1 ? "try" : "tries"}` : "—") : "") : "off"}</span></li>`; });
+  const own = ok ? r.blocked.filter((h) => !PC_CATS.some(([k]) => k === h.category)).length : 0;
+  if (own) rows.push(`<li class="on hit"><span class="pcp-mk">${ico("check")}</span><span class="pcp-fn">Your blocked list</span><span class="pcp-ct">${own} ${own === 1 ? "try" : "tries"}</span></li>`);
+  const nb = ok ? r.blocked.length : null;
+  // website lists
+  const lst = (arr) => arr.length ? `<span class="pcp-urls">${arr.slice(0, 6).map((w) => `<span class="mono">${esc(w)}</span>`).join("")}${arr.length > 6 ? `<span class="muted">+${arr.length - 6} more</span>` : ""}</span>` : `<span class="muted">none</span>`;
+  return `<section class="card pcp">
+    <header class="pcp-head">
+      <div class="pcp-who"><h3>${esc(p.name)}</h3><span>${esc(pcAge(p.age))}</span></div>
+      <div class="pcp-devs">${devs.map((x) => `<span class="${x.online ? "on" : ""}"><i></i>${esc(x.name || x.mac)}</span>`).join("") || `<span class="muted">No devices yet</span>`}</div>
+      <div class="pcp-act"><label class="pcp-sw">${swBtn(!p.blocked, "pc-block", `data-id="${esc(p.id)}" data-name="${esc(p.name)}"`, p.blocked ? "Internet paused - turn it back on" : "Pause the internet for this profile")}Internet</label>
+        <button class="btn small" data-act="pc-det" data-id="${esc(p.id)}">${ico("activity")}Details</button>
+        <button class="btn small" data-act="pc-edit" data-id="${esc(p.id)}">${ico("edit")}Edit</button></div>
+    </header>
+    <div class="pcp-day">
+      <div class="pcp-fig"><div class="pcp-k">Online Today</div><div class="pcp-v">${ok ? pcMin(r.online_min) : "—"}</div>
+        <div class="pcp-n">${ok ? (r.allow_min > 0 && r.allow_min < 1440 ? `of ${pcMin(r.allow_min)} allowed` : "No daily limit") : "&nbsp;"}</div></div>
+      <div class="pcp-fig"><div class="pcp-k">Blocked Today</div><div class="pcp-v${nb ? " bad" : ""}">${nb ?? "—"}</div>
+        <div class="pcp-n">${ok ? (nb ? `${r.tries.length} ${r.tries.length === 1 ? "address" : "addresses"}` : "Nothing blocked") : "&nbsp;"}</div></div>
+      <div class="pcp-rib">
+        <div class="pcp-state ${st.cls}"><b>${esc(st.head)}</b><span>${esc(st.note)}</span></div>
+        <div class="pcp-track">${rib}</div><div class="pcp-hrs">${hrs}</div>
+        <div class="pcp-legend">${p.bedtime.on ? `<span><i class="bed"></i>Bedtime ${esc(p.bedtime.from)} – ${esc(p.bedtime.to)}</span>` : ""}<span><i class="tk"></i>Blocked try</span><span><i class="nw"></i>Now</span></div>
+      </div>
+    </div>
+    <div class="pcp-cols">
+      <div class="pcp-col"><h4>Most Time Today</h4>${time}</div>
+      <div class="pcp-col"><h4>Content Filters <span>${p.categories.length} of ${PC_CATS.length} on</span></h4><ul class="pcp-filters">${rows.join("")}</ul>
+        ${nb ? `<button class="linkbtn pcp-more" data-act="pc-det" data-id="${esc(p.id)}" data-tab="b">See what was blocked</button>` : ""}</div>
+      <div class="pcp-col"><h4>Website Lists</h4>${p.websites.length || p.allowed.length ? `
+        <div class="pcp-wl"><div class="pcp-k">Always Blocked</div>${lst(p.websites)}</div>
+        <div class="pcp-wl"><div class="pcp-k">Always Allowed</div>${lst(p.allowed)}</div>` : `<p class="pcp-wait">No website is always blocked or always allowed for ${esc(p.name)}.</p>
+        <button class="linkbtn pcp-more" data-act="pc-edit" data-id="${esc(p.id)}">Add websites</button>`}
+        <p class="pcp-hint">A blocked entry matches any address containing it. Allowed ones skip the content filters.</p></div>
+    </div>
+  </section>`;
 }
 /* the site a hostname belongs to: the last two labels, or three for co.uk / com.au style endings */
 function pcSite(h) {
@@ -4268,11 +5331,11 @@ async function parentalAction(b) {
   const a = b.dataset.act, s = state.pc, run = (fn) => busy(b, fn);
   const prof = s?.profiles.find((x) => x.id === b.dataset.id);
   switch (a) {
-    case "pc-reload": run(loadParental); return true;
-    case "pc-sel": state.pcSel = b.dataset.id; renderParental(); return true;
+    case "pc-reload": run(async () => { await loadParental(); await pcLoadReports(true); }); return true;
+    case "pc-sel": $(`#pcp-${b.dataset.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }); return true;
     case "pc-new": pcDialog(null); return true;
     case "pc-edit": if (prof) pcDialog(prof); return true;
-    case "pc-det": if (prof) pcDetails(prof); return true;
+    case "pc-det": if (prof) pcDetails(prof, b.dataset.tab || "w"); return true;
     case "pc-block": { const blocked = b.dataset.on === "true";     // the switch shows "internet on"
       run(async () => { state.pc = await api("/api/parental/block", { id: b.dataset.id, blocked, name: b.dataset.name }); renderParental();
         toast(`${b.dataset.name}: internet ${blocked ? "paused" : "back on"}`); }); return true; }
@@ -4308,6 +5371,25 @@ const nmIcon = (t) => NM_IC[t] || (/phone|mobile/i.test(t) ? NM_IC.Mobile : /lap
   : /camera/i.test(t) ? NM_IC.Camera : /computer|pc|desktop/i.test(t) ? NM_IC.PC : NM_IC.chip);
 const nmGlyph = (d, x, y, s) => `<path class="nm-ico" transform="translate(${(x - s / 2).toFixed(1)},${(y - s / 2).toFixed(1)}) scale(${s / 24})" d="${d}"/>`;
 const nmR = (sig) => 70 + (Math.min(-30, Math.max(-92, sig)) * -1 - 30) * 6.3;          // -30 dBm = 70 from the router, -90 = 448
+/* Distance from the TP-Link Router, estimated from Wi-Fi signal. Signal fades with distance at a rate that depends on the band:
+   signal = (signal at 1 m) - 10 x fall-off x log10(metres). 2.4 GHz and 5 GHz each get their own pair; MLO (2.4 + 5 GHz links on the
+   BE400) uses the 5 GHz pair. Settings > Network Map Distance can replace the typical values with readings from this home. */
+const NM_DM = { g24: { ref: -35, n: 3.0 }, g5: { ref: -42, n: 3.3 } }, NM_DMIN = 0.7, NM_DMAX = 30;
+const nmDmCfg = () => state.nmDist || { on: true, ...NM_DM };
+async function loadNmDist() { try { state.nmDist = (await api("/api/netmap/distance")).settings; } catch { /* typical values until it can be read */ } }
+const nmBandOf = (k) => (k === "g24" ? "g24" : "g5");
+const nmMeters = (sig, k, cfg = nmDmCfg()) => { const m = cfg[nmBandOf(k)]; return Math.max(0.5, 10 ** ((m.ref - sig) / (10 * m.n))); };
+const nmRd = (m) => 70 + (Math.log10(Math.min(NM_DMAX, Math.max(NM_DMIN, m)) / NM_DMIN) / Math.log10(NM_DMAX / NM_DMIN)) * 378;   // 0.7 m = 70, 30 m = 448 (the old -90 dBm edge)
+const nmDistWord = (m) => (m < 2 ? "next to the router" : m < 5 ? "same room" : m < 10 ? "next room" : m < 20 ? "far end of the home" : "far or behind walls");
+const nmFmtM = (v) => (v < 1.5 ? "1" : String(Math.round(v)));
+// the signal wobbles by a few dB on its own: use the median of the last minute so devices don't jump about
+const nmSigMed = (d) => { const h = nm.sh?.get(d.mac); if (!h || !h.length) return d.sig; const v = h.map((x) => x[1]).sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+function nmDist(d) {
+  if (d.kind !== "tp" || d.sig == null || d.net.k === "wired") return null;
+  const cfg = nmDmCfg(), s = nmSigMed(d), m = nmMeters(s, d.net.k, cfg), lo = nmMeters(s + 4, d.net.k, cfg), hi = nmMeters(s - 4, d.net.k, cfg);
+  return { m, lo, hi, sig: s, word: nmDistWord(m), far: m >= 20,
+    short: m >= 20 ? "20 m+" : `≈ ${nmFmtM(m)} m`, range: m >= 20 ? "over 20 m" : nmFmtM(lo) === nmFmtM(hi) ? `about ${nmFmtM(m)} m` : `${nmFmtM(lo)}–${nmFmtM(hi)} m` };
+}
 const nmSigWord = (s) => s == null ? "" : s >= -55 ? "excellent" : s >= -65 ? "good" : s >= -75 ? "fair" : "weak";
 const nmLvl = (s) => s == null ? 0 : s >= -55 ? 4 : s >= -65 ? 3 : s >= -75 ? 2 : 1;
 const nmCut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -4323,7 +5405,12 @@ function nmModel() {
   const ssid = (b) => (wifi.find((w) => w.band === b) || {}).ssid || "";
   const devs = (live.clients || []).map((c) => { const net = nmNet(c.band);
     return { kind: "tp", id: "tp" + nmId(c.mac), c, mac: macKey(c.mac), name: c.name || c.mac, type: c.type || "Device", net, ssid: net.wifi ? ssid(net.wifi) : "",
-      sig: typeof c.signal === "number" ? c.signal : null, ip: c.ip || "", down: c.down_bps || 0, up: c.up_bps || 0, used: c.usage || 0 }; });
+      sig: typeof c.signal === "number" ? c.signal : null, ip: c.ip || "", down: c.down_bps || 0, up: c.up_bps || 0, used: c.usage || 0 }; })
+    .sort((a, b) => a.mac.localeCompare(b.mac));
+  nm.sh ||= new Map(); const now = Date.now();
+  devs.forEach((d) => { if (d.sig == null) return; const h = nm.sh.get(d.mac) || []; if (!h.length || now - h[h.length - 1][0] > 1500) h.push([now, d.sig]);
+    while (h.length && now - h[0][0] > 60000) h.shift(); nm.sh.set(d.mac, h); });
+  devs.forEach((d) => { d.dist = nmDmCfg().on ? nmDist(d) : null; });
   const conn = last.wg_connected || tp.wireguard?.connected || [];
   const peers = (tp.wireguard?.peers || []).map((p, i) => { const on = conn.find((x) => (p.key && x.key === p.key) || x.user === p.name);
     return { kind: "wg", id: "wg" + (nmId(p.key) || i), name: p.name || `Peer ${i + 1}`, type: "WireGuard peer", address: (p.address || "").split(",")[0], on: !!on, conn: on || null, down: 0, up: 0 }; });
@@ -4350,7 +5437,8 @@ function nmLayout(m) {
     const a0 = a, a1 = a + spans[i]; sect[g.k] = [a0, a1, g.list[0].net.label, g.list]; a = a1 + gap;
     // a steady order (by name), so devices don't swap places when signals change by a dB or two
     g.list.slice().sort((x, y) => x.name.localeCompare(y.name) || x.mac.localeCompare(y.mac)).forEach((d, j, l) => {
-      const ang = (a0 + ((j + 0.5) / l.length) * (a1 - a0)) * Math.PI / 180, r = d.sig == null ? 120 : nmR(d.sig);
+      const ang = (a0 + ((j + 0.5) / l.length) * (a1 - a0)) * Math.PI / 180, r0 = d.dist ? nmRd(d.dist.m) : d.sig == null ? 120 : nmR(d.sig);
+      nm.rpos ||= new Map(); const was = nm.rpos.get(d.id), r = was != null && Math.abs(was - r0) < 20 ? was : r0; nm.rpos.set(d.id, r);
       pos[d.id] = [C[0] + r * Math.cos(ang), C[1] + r * Math.sin(ang), ang]; });
   });
   m.peers.forEach((d, j) => { const ang = (186 + j * Math.min(12, 36 / Math.max(1, m.peers.length - 1))) * Math.PI / 180;
@@ -4366,12 +5454,18 @@ function nmJioNets(m) {
   const used = new Set(m.jc.filter((d) => d.c.link === "wifi" && d.c.ssid).map((d) => d.c.ssid));
   return [...new Set([...(m.jio.wifi || []).map((w) => w.ssid), ...used])].filter((s) => s && (used.has(s) || !/^Jio_\d+$/.test(s)));
 }
-const nmNodeR = (d) => 11 + Math.min(9, Math.sqrt((d.used || 0) / 1073741824) * 6);
+// "moving data" holds for 6 s after the last busy reading, so a device that pauses for a moment doesn't flicker
+nm.actT = new Map();
+const nmActive = (d) => { const now = Date.now(); if (nmBusy(d)) nm.actT.set(d.id, now); return now - (nm.actT.get(d.id) || 0) < 6000; };
+const nmNodeR = (d) => 11 + Math.round(Math.min(9, Math.sqrt((d.used || 0) / 1073741824) * 6));
 function nmScene(m) {
   const { C, J, JI } = NM, { pos, sect } = nmLayout(m), R90 = nmR(-90), mbps = (v) => v / 1048576;
   nm.parts = [];
-  const flow = (path, rate, cls, dir) => nm.parts.push({ path, rate, cls, dir, els: [], p: null, len: 0 });
-  const rings = [-50, -60, -70, -80, -90].map((s) => { const r = nmR(s);
+  const flow = (path, rate, cls, dir, src = null) => nm.parts.push({ path, rate, cls, dir, src, els: [], p: null, len: 0 });
+  const rings = nmDmCfg().on ? [[2, "2 m"], [5, "5 m"], [10, "10 m"], [20, "20 m"], [30, "far or behind walls"]].map(([mt, t]) => { const r = nmRd(mt);
+    return `<circle class="nm-ring${mt === 30 ? " edge" : ""}" cx="${C[0]}" cy="${C[1]}" r="${r.toFixed(1)}"/>
+      <text class="nm-sm" x="${(C[0] + r * Math.cos(-0.3) + 4).toFixed(1)}" y="${(C[1] + r * Math.sin(-0.3) + 4).toFixed(1)}">${t}</text>`; }).join("")
+    : [-50, -60, -70, -80, -90].map((s) => { const r = nmR(s);
     return `<circle class="nm-ring${s === -90 ? " edge" : ""}" cx="${C[0]}" cy="${C[1]}" r="${r}"/>
       <text class="nm-sm" x="${(C[0] + r * Math.cos(-0.3) + 4).toFixed(1)}" y="${(C[1] + r * Math.sin(-0.3) + 4).toFixed(1)}">${s} dBm${{ "-50": " · excellent", "-60": " · good", "-70": " · fair", "-80": " · weak" }[s] || ""}</text>`; }).join("");
   const pt = (r, a) => `${(C[0] + r * Math.cos(a)).toFixed(1)},${(C[1] + r * Math.sin(a)).toFixed(1)}`;
@@ -4384,31 +5478,31 @@ function nmScene(m) {
     return `<g class="nm-n-${k}"><path class="nm-wedge" d="M${C[0]},${C[1]} L${pt(R90, A0)} A${R90},${R90} 0 ${big} 1 ${pt(R90, A1)} Z"/>
       <path class="nm-arc" d="M${pt(rr, A0)} A${rr},${rr} 0 ${big} 1 ${pt(rr, A1)}"/>
       <text class="nm-lab big" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anc}">${esc(head)}</text>
-      <text class="nm-sm lod" x="${lx.toFixed(1)}" y="${(ly + 16).toFixed(1)}" text-anchor="${anc}">${names.length ? `${esc(label)} · ` : ""}${list.length} ${list.length === 1 ? "device" : "devices"} · ↓ ${fmtMbps(dn)} Mbps</text></g>`; }).join("");
+      <text class="nm-sm lod" x="${lx.toFixed(1)}" y="${(ly + 16).toFixed(1)}" text-anchor="${anc}">${names.length ? `${esc(label)} · ` : ""}${list.length} ${list.length === 1 ? "device" : "devices"} · <tspan data-pb="s|${k}">↓ ${fmtMbps(dn)} Mbps</tspan></text></g>`; }).join("");
   const beam = (d, from, cls) => { const [x, y] = pos[d.id];
     return `<path id="nm-bm-${d.id}" class="nm-beam dimmable ${cls}" data-for="${d.id}" d="M${from[0]},${from[1]} L${x.toFixed(1)},${y.toFixed(1)}"/>`; };
-  const beams = m.devs.map((d) => { flow(`nm-bm-${d.id}`, mbps(d.down), `nm-n-${d.net.k} dn`, 1); flow(`nm-bm-${d.id}`, mbps(d.up), "up", -1); return `<g class="nm-n-${d.net.k}">${beam(d, C, "")}</g>`; }).join("")
+  const beams = m.devs.map((d) => { flow(`nm-bm-${d.id}`, mbps(d.down), `nm-n-${d.net.k} dn`, 1, [d.mac, 1]); flow(`nm-bm-${d.id}`, mbps(d.up), "up", -1, [d.mac, 2]); return `<g class="nm-n-${d.net.k}">${beam(d, C, "")}</g>`; }).join("")
     + m.peers.map((d) => `<g class="nm-n-vpn">${beam(d, C, "dash")}</g>`).join("")
     + m.vm.map((d) => { flow(`nm-bm-${d.id}`, mbps(d.down), "nm-n-vpn dn", -1); flow(`nm-bm-${d.id}`, mbps(d.up), "up", 1);
       return `<g class="nm-n-vpn${d.on ? "" : " off"}">${beam(d, [JI[0] + 26, JI[1]], "dash")}</g>`; }).join("") + m.jc.map((d) => `<g class="nm-n-jio">${beam(d, J, "")}</g>`).join("");
-  flow("nm-up1", mbps(m.down), "uplink dn", 1); flow("nm-up1", mbps(m.up), "up", -1);
-  flow("nm-up2", mbps(m.down), "uplink dn", 1); flow("nm-up2", mbps(m.up), "up", -1);
-  const node = (d, cls) => { const [x, y, a] = pos[d.id], r = d.kind === "tp" ? nmNodeR(d) : 12, act = d.kind === "tp" && nmBusy(d);
+  flow("nm-up1", mbps(m.down), "uplink dn", 1, ["*", "down_bps"]); flow("nm-up1", mbps(m.up), "up", -1, ["*", "up_bps"]);
+  flow("nm-up2", mbps(m.down), "uplink dn", 1, ["*", "down_bps"]); flow("nm-up2", mbps(m.up), "up", -1, ["*", "up_bps"]);
+  const node = (d, cls) => { const [x, y, a] = pos[d.id], r = d.kind === "tp" ? nmNodeR(d) : 12, act = d.kind === "tp" && nmActive(d);
     const right = Math.cos(a) >= -0.05, lx = (x + (right ? r + 9 : -r - 9)).toFixed(1), anc = right ? "start" : "end";
-    const sub = d.kind === "tp" ? (act ? `↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps` : d.sig != null ? `${d.sig} dBm · idle` : "idle")
+    const sub = d.kind === "tp" ? (act ? `↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps` : d.dist ? `${d.dist.short} · idle` : d.sig != null ? `${d.sig} dBm · idle` : "idle")
       : d.kind === "wg" ? (d.on ? "connected now" : "not connected")
       : d.kind === "vm" ? (d.on ? `↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps` : `VPN Merge · ${d.status === "connecting" ? "connecting…" : d.status === "off" ? "VPN Merge off" : "not connected"}`)
       : (d.c.link === "wifi" ? `${d.c.band || "Wi-Fi"} · Jio Wi-Fi` : "wired / lease");
-    const xs = d.kind === "tp" ? [d.type, d.ip, d.sig != null ? `${d.sig} dBm` : ""] : d.kind === "wg" ? [d.address]
+    const xs = d.kind === "tp" ? [d.type, d.ip, d.sig != null ? `${d.sig} dBm` : "", d.dist ? `${d.dist.short} · ${d.dist.word}` : ""] : d.kind === "wg" ? [d.address]
       : d.kind === "vm" ? [d.on ? `VPN Merge · ${d.p.type_label}` : d.p.type_label, nmVmUse(d)] : [d.ip, d.mac];
     const ic = d.kind === "wg" || d.kind === "vm" ? NM_IC.lock : d.kind === "jio" ? (d.c.link === "wifi" ? NM_IC.wifi : NM_IC.link) : nmIcon(d.type);
     const X = x.toFixed(1), Y = y.toFixed(1);
     return `<g class="nm-node hit dimmable ${cls}${act ? " act" : ""}${(d.kind === "wg" || d.kind === "vm") && !d.on ? " off" : ""}" data-dev="${d.id}" tabindex="0" role="button" aria-label="${esc(d.name)}">
-      ${act ? `<circle class="nm-ping" cx="${X}" cy="${Y}" r="${r.toFixed(1)}"/><circle class="nm-glow" cx="${X}" cy="${Y}" r="${(r + 4).toFixed(1)}"/>` : ""}
+      ${d.kind === "tp" ? `<circle class="nm-ping" cx="${X}" cy="${Y}" r="${r.toFixed(1)}"/><circle class="nm-glow" cx="${X}" cy="${Y}" r="${(r + 4).toFixed(1)}"/>` : ""}
       <circle class="body" cx="${X}" cy="${Y}" r="${r.toFixed(1)}"/><circle class="nm-focus" cx="${X}" cy="${Y}" r="${(r + 5).toFixed(1)}"/>${nmGlyph(ic, x, y, 13)}
       <text class="nm-lab" x="${lx}" y="${(y - 2).toFixed(1)}" text-anchor="${anc}">${esc(nmCut(d.name, 22))}</text>
-      <text class="nm-sm lod" x="${lx}" y="${(y + 13).toFixed(1)}" text-anchor="${anc}">${esc(sub)}</text>
-      <text class="nm-xs" x="${lx}" y="${(y + 26).toFixed(1)}" text-anchor="${anc}">${esc(xs.filter(Boolean).join(" · "))}</text></g>`; };
+      <text class="nm-sm lod" x="${lx}" y="${(y + 13).toFixed(1)}" text-anchor="${anc}">${d.kind === "tp" ? `<tspan data-pb="n|${esc(d.mac)}">${esc(sub)}</tspan>` : d.kind === "vm" ? `<tspan data-pb="x">${esc(sub)}</tspan>` : esc(sub)}</text>
+      <text class="nm-xs" x="${lx}" y="${(y + 26).toFixed(1)}" text-anchor="${anc}">${d.kind === "tp" ? `${esc([d.type, d.ip].filter(Boolean).join(" · "))}${d.sig != null ? ` · <tspan data-pb="g|${esc(d.mac)}">${d.sig} dBm</tspan>` : ""}${d.dist ? ` · <tspan data-pb="z|${esc(d.mac)}">${esc(`${d.dist.short} · ${d.dist.word}`)}</tspan>` : ""}` : esc(xs.filter(Boolean).join(" · "))}</text></g>`; };
   const nodes = m.devs.map((d) => node(d, `nm-n-${d.net.k}`)).join("") + m.peers.map((d) => node(d, "nm-n-vpn")).join("") + m.vm.map((d) => node(d, "nm-n-vpn")).join("") + m.jc.map((d) => node(d, "nm-n-jio")).join("");
   // labels go under the hub; "above" puts them over it instead (the Internet hub, whose uplink runs down from it)
   const hub = (id, x, y, r, icon, t1, t2, t3, above = false) => { const ys = above ? [y - r - (t3 ? 46 : 31), y - r - (t3 ? 30 : 15), y - r - 15] : [y + r + 24, y + r + 40, y + r + 55];
@@ -4416,10 +5510,10 @@ function nmScene(m) {
     <circle class="nm-core" cx="${x}" cy="${y}" r="${r * 2.6}"/><circle class="body" cx="${x}" cy="${y}" r="${r}"/><circle class="nm-focus" cx="${x}" cy="${y}" r="${r + 5}"/>
     <path class="nm-ico" transform="translate(${x - r * 0.45},${y - r * 0.45}) scale(${(r * 0.9) / 24})" d="${P[icon]}"/>
     <text class="nm-lab xl" x="${x}" y="${ys[0]}" text-anchor="middle">${esc(t1)}</text>
-    <text class="nm-sm lod" x="${x}" y="${ys[1]}" text-anchor="middle">${esc(t2)}</text>${t3 ? `<text class="nm-sm lod" x="${x}" y="${ys[2]}" text-anchor="middle">${esc(t3)}</text>` : ""}</g>`; };
+    <text class="nm-sm lod" x="${x}" y="${ys[1]}" text-anchor="middle">${t2.startsWith("<tspan") ? t2 : esc(t2)}</text>${t3 ? `<text class="nm-sm lod" x="${x}" y="${ys[2]}" text-anchor="middle">${esc(t3)}</text>` : ""}</g>`; };
   const jw = m.jio.wan || {}, online = m.devs.length;
   const jioNets = nmJioNets(m);
-  const upw = (2 + Math.min(8, Math.log2(1 + mbps(m.down)))).toFixed(1);
+  const upw = (2 + Math.min(8, Math.round(Math.log2(1 + mbps(m.down))))).toFixed(1);   // whole steps, so a small change doesn't redraw the map
   return `<defs><linearGradient id="nm-sw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="nm-stop0"/><stop offset="1" class="nm-stop1"/></linearGradient>
       <radialGradient id="nm-core"><stop offset="0" class="nm-cstop0"/><stop offset="1" class="nm-cstop1"/></radialGradient>
       <filter id="nm-blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5"/></filter></defs>
@@ -4431,8 +5525,8 @@ function nmScene(m) {
     <path id="nm-up2" class="nm-uplink wide" stroke-width="${upw}" d="M${J[0] + 34},${J[1]} C${J[0] + 260},${J[1]} ${C[0] - 300},${C[1]} ${C[0] - 46},${C[1]}"/>
     ${beams}<g id="nm-particles"></g>
     ${hub("hub-net", JI[0], JI[1], 24, "globe", "Internet", "Jio Fibre", jw.cgnat ? "shared IPv4 (CGNAT) · IPv6" : "", true)}
-    ${hub("hub-jio", J[0], J[1], 30, "fiber", "Jio Gateway", `↓ ${fmtMbps(m.down)} · ↑ ${fmtMbps(m.up)} Mbps`, m.jio.model || "Main gateway")}
-    ${hub("hub-tp", C[0], C[1], 40, "router", "TP-Link Router", `↓ ${fmtMbps(m.down)} · ↑ ${fmtMbps(m.up)} Mbps`, `${online} ${online === 1 ? "device" : "devices"} online`)}
+    ${hub("hub-jio", J[0], J[1], 30, "fiber", "Jio Gateway", `<tspan data-pb="h">${pbMbps(m.down, m.up)}</tspan>`, m.jio.model || "Main gateway")}
+    ${hub("hub-tp", C[0], C[1], 40, "router", "TP-Link Router", `<tspan data-pb="h">${pbMbps(m.down, m.up)}</tspan>`, `${online} ${online === 1 ? "device" : "devices"} online`)}
     ${m.peers.length ? `<text class="nm-cap" x="${C[0] - 455}" y="${C[1] + 40}" text-anchor="middle">Remote · WireGuard</text>` : ""}${nodes}</g>`;
 }
 
@@ -4442,7 +5536,7 @@ function nmBuild() {
   el.innerHTML = `<div class="nm-wrap" id="nm-wrap"><div class="nm-stage" id="nm-stage">
       <svg id="nm-map" role="img" aria-label="Network map: both routers and every device" preserveAspectRatio="xMidYMid meet" viewBox="${NM.X} ${NM.Y} ${NM.W} ${NM.H}"></svg>
       <div class="nm-hud" id="nm-hud"></div>
-      <div class="nm-keys"><b>Distance = Wi-Fi signal</b><span>closer to the router = stronger · bigger = more data today</span>
+      <div class="nm-keys"><b>${nmDmCfg().on ? "Distance ≈ estimated from Wi-Fi signal" : "Distance = Wi-Fi signal"}</b><span>${nmDmCfg().on ? "2.4 GHz and 5 GHz / MLO each use their own model · bigger = more data today" : "closer to the router = stronger · bigger = more data today"}</span>
         <span class="nm-kline"><span class="nm-kdots"><i class="nm-n-mlo"></i><i class="nm-n-g5"></i><i class="nm-n-g24"></i></span>download: dots travel out to the device, in its network's colour</span>
         <span class="nm-kline"><span class="nm-kdots"><i class="up"></i></span>upload: orange dots travel back to the router</span>
         <span class="hint">Scroll to zoom · drag to move · <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> · <kbd>F</kbd> full screen · zoom in for IPs and types</span></div>
@@ -4520,7 +5614,7 @@ function nmBuild() {
     const d = nmFind(nm.sel), a = b.dataset.nm;
     if (a === "close") { nmClose(); return; }
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});   // leaving the map: back to the normal page
-    if (a === "dev" && d) openDevice(d.mac, undefined, "netmap");
+    if (a === "dev" && d) openDevice(d.mac);            // opens under Traffic; its Back button returns to all traffic
     else if (a in { tplink: 1, jio: 1, wireguard: 1, vpn: 1 }) showTab(a); });
   addEventListener("resize", () => { if (state.tab === "netmap") nmApply(); });
   nm.built = true;
@@ -4648,8 +5742,8 @@ function nmHud(m = nm.model) {
   const src = `Live from the TP-Link Router${state.jioClients ? ` · Jio Gateway clients read ${timeAgo(state.jioClients.t)}` : ""}`;
   el.innerHTML = `<div class="nm-hs on" title="${esc(`${m.devs.length} on the TP-Link Router, ${m.jc.length} on the Jio Gateway itself. ${src}`)}"><span class="k">Online</span><span class="v">${m.devs.length + m.jc.length}<small>devices</small></span></div>
     <div class="nm-hs mv" title="Devices moving at least 3 KB/s right now"><span class="k">Moving data</span><span class="v">${busy}<small>${busy === 1 ? "device" : "devices"}</small></span></div>
-    <div class="nm-hs dn" title="${esc(`Internet download through the TP-Link Router - the same through the Jio Gateway. ${src}`)}"><span class="k">Download</span><span class="v">${fmtMbps(m.down)}<small>Mbps</small></span></div>
-    <div class="nm-hs up" title="${esc(`Internet upload through the TP-Link Router - the same through the Jio Gateway. ${src}`)}"><span class="k">Upload</span><span class="v">${fmtMbps(m.up)}<small>Mbps</small></span></div>
+    <div class="nm-hs dn" title="${esc(`Internet download through the TP-Link Router - the same through the Jio Gateway. ${src}`)}"><span class="k">Download</span><span class="v">${fmtMbps(pbTot("down_bps"))}<small>Mbps</small></span></div>
+    <div class="nm-hs up" title="${esc(`Internet upload through the TP-Link Router - the same through the Jio Gateway. ${src}`)}"><span class="k">Upload</span><span class="v">${fmtMbps(pbTot("up_bps"))}<small>Mbps</small></span></div>
     ${live.error ? `<div class="nm-hs err" title="${esc(live.error)}"><span class="k">Not live</span><span class="n">${esc(nmCut(live.error, 60))}</span></div>` : ""}`;
 }
 /* The right-hand summary: what the map shows, as figures - internet over the last 10 minutes, each Wi-Fi network,
@@ -4711,7 +5805,14 @@ function nmRender(force = false) {
   nmHud(m); nmSide(m);
   if (!force && (nm.hovering || nm.drag)) { nmPopUpdate(); return; }
   if (!m.devs.length && !live.clients) { svg.innerHTML = `<text class="nm-lab" x="${NM.X + NM.W / 2}" y="${NM.Y + NM.H / 2}" text-anchor="middle">Reading the routers…</text>`; return; }
-  svg.innerHTML = nmScene(m);
+  // the picture is redrawn only when something in it changes (a device comes, goes, moves, starts or stops moving
+  // data); the speeds in it are text that the playback updates in place
+  const prev = nm.parts, scene = nmScene(m), key = scene.replace(/(<tspan data-pb="[^"]*">)[^<]*(<\/tspan>)/g, "$1$2").replace(/ stroke-width="[\d.]+"/g, "").replace(/ act"/g, '"');
+  if (!force && key === nm.sceneKey && svg.querySelector("#nm-scene")) {
+    nm.parts.forEach((q) => { const o = prev.find((x) => x.path === q.path && x.dir === q.dir); if (o && !o.src) o.rate = q.rate; });
+    nm.parts = prev; nmPopUpdate(); return;
+  }
+  nm.sceneKey = key; svg.innerHTML = scene;
   // what nmFit keeps clear of the panels: the hubs and everything around the Jio Gateway and WireGuard
   const fb = [...svg.querySelectorAll(".nm-hub, .nm-n-vpn, .nm-jnets")].map((e) => { try { const b = e.getBBox(); return { x: b.x, y: b.y, width: b.width, height: b.height }; } catch { return null; } })
     .filter(Boolean).concat([{ x: NM.J[0] - 255, y: NM.J[1] - 85, width: 365, height: 190 },   // room kept for the Jio Gateway's own devices and their labels, read a few seconds later - so the map doesn't shrink when they arrive
@@ -4724,28 +5825,35 @@ function nmRender(force = false) {
   svg.querySelectorAll(".nm-ping").forEach((x) => (x.style.animationDelay = `-${(sec % 1.8).toFixed(2)}s`));
   svg.querySelectorAll(".nm-core").forEach((x) => (x.style.animationDelay = `-${(sec % 3).toFixed(2)}s`));
   if (nm.sel) { if (nmFind(nm.sel)) svg.querySelector(`[data-dev="${nm.sel}"]`)?.classList.add("sel"); else nmClose(); }
-  nmApply(); nmPopUpdate();
+  nmApply(); nmPopUpdate(); pbMap();
 }
+const NM_SLOTS = [0, 4, 2, 6, 1, 5, 3, 7, 8];          // which of 9 evenly spaced places the 1st, 2nd … dot takes
 function nmAnimate(t) {
   nm.raf = 0;
-  if (state.tab !== "netmap" || document.hidden) return;          // nmOpen() starts it again
-  const g = $("#nm-particles");
+  if (state.tab !== "netmap" || document.hidden) { nm.lastT = 0; return; }          // nmOpen() starts it again
+  const g = $("#nm-particles"), dt = nm.lastT ? Math.min(0.1, (t - nm.lastT) / 1000) : 0; nm.lastT = t;
+  nm.pph ||= new Map();
   if (g) {
-    const sec = t / 1000, dim = $("#nm-map").classList.contains("hovering");
+    const dim = $("#nm-map").classList.contains("hovering");
     for (const pr of nm.parts) {
       if (!pr.p || !pr.p.isConnected) { pr.p = document.getElementById(pr.path); pr.els = []; if (!pr.p) continue; pr.len = pr.p.getTotalLength(); }
-      const n = pr.rate <= 0.003 ? 0 : Math.max(1, Math.min(9, Math.round(1 + Math.log2(1 + pr.rate) * 1.5)));
+      if (pr.src) { const v = pr.src[0] === "*" ? pbTot(pr.src[1]) : pbCl(pr.src[0], pr.src[1]); if (v != null) pr.rate = v / 1048576; }
+      const k = `${pr.path}|${pr.dir}`; let st = nm.pph.get(k); if (!st) { st = { ph: Math.random(), n: 0 }; nm.pph.set(k, st); }
+      const want = pr.rate <= 0.003 ? 0 : Math.max(1, Math.min(9, 1 + Math.log2(1 + pr.rate) * 1.5));
+      st.n += (want - st.n) * Math.min(1, dt * 2.5);                                // the number of dots eases too
+      const sp = 55 + Math.min(130, pr.rate * 3); st.ph = (st.ph + (dt * sp) / Math.max(1, pr.len)) % 1;
+      const n = Math.min(9, Math.ceil(st.n - 0.02)), on = !dim || pr.p.classList.contains("on");
       while (pr.els.length < n) { const e = document.createElementNS("http://www.w3.org/2000/svg", "circle"); e.setAttribute("class", `nm-p ${pr.cls}`); e.setAttribute("r", pr.dir < 0 ? 2 : 2.6); g.appendChild(e); pr.els.push(e); }
-      const sp = 55 + Math.min(130, pr.rate * 3), on = !dim || pr.p.classList.contains("on");
-      pr.els.forEach((e, k) => {
-        if (k >= n) { e.setAttribute("opacity", 0); return; }
-        let f = ((sec * sp) / pr.len + k / n + (pr.dir < 0 ? 0.5 / n : 0)) % 1; if (pr.dir < 0) f = 1 - f;
-        const q = pr.p.getPointAtLength(f * pr.len);
+      pr.els.forEach((e, j) => {
+        if (j >= n) { e.setAttribute("opacity", 0); return; }
+        let f = (st.ph + NM_SLOTS[j] / 9 + (pr.dir < 0 ? 0.5 / 9 : 0)) % 1; if (pr.dir < 0) f = 1 - f;
+        const q = pr.p.getPointAtLength(f * pr.len), fade = j < Math.floor(st.n) ? 1 : st.n - Math.floor(st.n);
         e.setAttribute("cx", q.x.toFixed(1)); e.setAttribute("cy", q.y.toFixed(1));
-        e.setAttribute("opacity", ((on ? 0.95 : 0.1) * Math.min(1, f * 8, (1 - f) * 8)).toFixed(2));
+        e.setAttribute("opacity", ((on ? 0.95 : 0.1) * fade * Math.min(1, f * 8, (1 - f) * 8)).toFixed(2));
       });
     }
   }
+  pbPaint();
   nm.raf = requestAnimationFrame(nmAnimate);
 }
 
@@ -4757,7 +5865,7 @@ function nmFind(id) {
 }
 function nmTipText(d) {
   if (d.kind === "hub") return `<b>${{ "hub-net": "Internet", "hub-jio": "Jio Gateway", "hub-tp": "TP-Link Router" }[d.id]}</b><br>Click for details`;
-  if (d.kind === "tp") return `<b>${esc(d.name)}</b><br>${esc([d.type, d.net.label, d.sig != null ? `${d.sig} dBm (${nmSigWord(d.sig)})` : ""].filter(Boolean).join(" · "))}<br>↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps · ${fmtBytes(d.used)} today`;
+  if (d.kind === "tp") return `<b>${esc(d.name)}</b><br>${esc([d.type, d.net.label, d.sig != null ? `${d.sig} dBm (${nmSigWord(d.sig)})` : ""].filter(Boolean).join(" · "))}${d.dist ? `<br>${esc(d.dist.range)} from the router · ${esc(d.dist.word)}` : ""}<br>↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps · ${fmtBytes(d.used)} today`;
   if (d.kind === "wg") return `<b>${esc(d.name)}</b><br>WireGuard peer · ${d.on ? "connected now" : "not connected"}`;
   if (d.kind === "vm") return `<b>${esc(d.name)}</b><br>VPN Merge · ${d.on ? `↓ ${fmtMbps(d.down)} · ↑ ${fmtMbps(d.up)} Mbps` : "not connected"} · ${esc(nmVmUse(d))}`;
   return `<b>${esc(d.name)}</b><br>On the Jio Gateway · ${esc(d.c.link === "wifi" ? `Wi-Fi ${d.c.ssid || ""}` : "wired / DHCP lease")}`;
@@ -4790,6 +5898,7 @@ async function nmLoadApps(mac) {
 const nmNow = (d) => `<div class="dn"><span class="k">Download</span><span class="v">${fmtMbps(d.down)}<small>Mbps</small></span></div>
   <div class="up"><span class="k">Upload</span><span class="v">${fmtMbps(d.up)}<small>Mbps</small></span></div>`;
 const nmSig = (d) => `${d.sig != null ? `${nmBars(d.sig)}<span>${d.sig} dBm · ${nmSigWord(d.sig)}</span>` : `<span>${esc(d.net.label)}</span>`}
+  ${d.dist ? `<span class="nm-dist" title="Estimated from the ${d.net.k === "g24" ? "2.4 GHz" : "5 GHz"} signal over the last minute; walls and the device's own antenna can make it read farther">${ico("radar")}${esc(d.dist.range)} · ${esc(d.dist.word)}</span>` : ""}
   ${d.c.link_rx_mbps ? `<span>link ${d.c.link_rx_mbps} Mbps</span>` : ""}<span>${fmtBytes(d.used)} today</span>${d.c.online_s ? `<span>online ${nmDur(d.c.online_s)}</span>` : ""}`;
 // The popup is drawn once when it opens; each poll then only refreshes its live parts (a redraw under the pointer could swallow a click).
 /* CPU / memory as coloured bars: blue CPU, teal memory; amber above 75 %, red above 90 % (the Jio page's thresholds). */
@@ -5337,6 +6446,46 @@ function sptEstimate() {
   const n = sptSlotsPerDay(d), gb = (n * perMB) / 1000;
   el.innerHTML = `At ${okb.length ? "today's speeds" : "your plan speed"} this uses about <b>${gb >= 10 ? Math.round(gb) : gb.toFixed(1)} GB a day</b> (${Math.round(n * 10) / 10} tests × ~${Math.round(perMB)} MB).`;
 }
+function renderDistSettings() {
+  const el = $("#nd-settings"); if (!el) return;
+  const c = nmDmCfg(), typ = (b) => c[b].ref === NM_DM[b].ref && c[b].n === NM_DM[b].n;
+  const band = (b, name, note) => `<div class="k">${titleCase(name)}<small>${note}</small></div>
+    <div class="f"><input type="number" name="${b}_ref" value="${c[b].ref}" min="-80" max="-10" step="1" aria-label="${name}: signal at 1 m"><span>dBm at 1 m</span>
+      <input type="number" name="${b}_n" value="${c[b].n}" min="1.5" max="6" step="0.1" aria-label="${name}: fall-off"><span>fall-off</span>
+      <span class="muted small">${typ(b) ? "typical values" : c[b].cal ? esc(c[b].cal) : "your values"}</span></div>`;
+  const ex = [[-50], [-60], [-70]].map(([s]) => `${s} dBm ≈ ${nmFmtM(nmMeters(s, "g24", c))} m on 2.4 GHz, ${nmFmtM(nmMeters(s, "g5", c))} m on 5 GHz`).join(" · ");
+  el.innerHTML = card("radar", "Network Map Distance", `<div class="sset" id="nd-form">
+    <div class="k">${titleCase("Show distance")}<small>Places Wi-Fi devices on the Network Map by estimated metres from the TP-Link Router. Off places them by signal strength (dBm) as before.</small></div>
+    <div class="f"><button class="switch${c.on ? " on" : ""}" role="switch" aria-checked="${c.on}" type="button" data-act="nd-enable" title="Turn distance ${c.on ? "off" : "on"}"><i></i></button>${c.on ? "On" : "Off"}</div>
+    ${band("g24", "2.4 GHz", "Reaches farther and goes through walls better, so the same signal means a longer distance.")}
+    ${band("g5", "5 GHz and MLO", "MLO devices on the BE400 use 2.4 + 5 GHz links together; RouterDash treats them as 5 GHz.")}
+    <div class="k">${titleCase("Calibrate next to the router")}<small>Put a phone or laptop on Wi-Fi right beside the TP-Link Router (about 1 m), pick it here and measure. Sets "dBm at 1 m" for its band.</small></div>
+    <div class="f"><select name="cal1_mac" class="nd-devs"><option value="">Reading devices…</option></select><button class="btn small" type="button" data-act="nd-cal1">${ico("radar")}Measure</button><span class="muted small nd-msg1"></span></div>
+    <div class="k">${titleCase("Calibrate far away")}<small>Optional. Take the same device to a far room, enter roughly how far it is from the router and measure. Sets the fall-off for its band, which includes your walls.</small></div>
+    <div class="f"><select name="cal2_mac" class="nd-devs"><option value="">Reading devices…</option></select><input type="number" name="cal2_m" value="8" min="2" max="40" step="0.5" aria-label="Distance from the router, metres"><span>m away</span><button class="btn small" type="button" data-act="nd-cal2">${ico("radar")}Measure</button><span class="muted small nd-msg2"></span></div>
+    <div class="k">${titleCase("What this gives")}</div>
+    <div class="f"><span class="muted small">${ex}</span></div>
+    <div class="k"></div>
+    <div class="f"><button class="btn primary" type="button" data-act="nd-save">${ico("check")}Save</button><button class="btn" type="button" data-act="nd-reset">Use typical values</button>
+      <span class="muted small">Accuracy is roughly ±50%: walls, the device's antenna and how it's held all change the signal.</span></div>
+  </div>`);
+  ndFillDevs();
+}
+async function ndRead() { const j = await api("/api/live?clients=1&window=30"); return (j.clients || []).filter((c) => typeof c.signal === "number" && c.band && c.band !== "Wired"); }
+async function ndFillDevs() {
+  try { const list = (await ndRead()).sort((a, b) => b.signal - a.signal);
+    $$("#nd-form .nd-devs").forEach((s) => { s.innerHTML = `<option value="">Pick a Wi-Fi device…</option>` + list.map((c) => `<option value="${esc(c.mac)}">${esc(c.name || c.mac)} · ${esc(nmNet(c.band).label)} · ${c.signal} dBm</option>`).join(""); });
+  } catch { $$("#nd-form .nd-devs").forEach((s) => { s.innerHTML = `<option value="">Couldn't read devices</option>`; }); }
+}
+// five readings two seconds apart, median: one reading alone can be a few dB off
+async function ndMeasure(mac, msg) {
+  const v = []; let band = "";
+  for (let i = 0; i < 5; i++) { msg.textContent = `Measuring… ${i + 1} of 5`;
+    const c = (await ndRead()).find((x) => x.mac === mac); if (!c) throw new Error("That device isn't on Wi-Fi right now");
+    v.push(c.signal); band = nmBandOf(nmNet(c.band).k); if (i < 4) await new Promise((r) => setTimeout(r, 2000)); }
+  v.sort((a, b) => a - b); return { sig: v[2], band };
+}
+async function ndSaveCfg(c) { state.nmDist = (await api("/api/netmap/distance", c)).settings; renderDistSettings(); }
 function renderSpeedSettings() {
   const el = $("#st-settings"); if (!el || !state.speed) return;
   const s = state.speed.settings, on = s.enabled;
@@ -5388,7 +6537,7 @@ function renderSpeedSettings() {
 async function loadSpeedSettings() { if (!state.speed) await loadSpeed(false); renderSpeedSettings(); }
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-act^='st-']"); if (!b) return;
+  const b = e.target.closest("[data-act^='st-'], [data-act^='nd-']"); if (!b) return;
   switch (b.dataset.act) {
     case "st-open": showTab("speedtest"); break;
     case "st-range": SPT.range = b.dataset.range; SPT.page = 1; renderSpeedtest(); break;
@@ -5398,6 +6547,22 @@ document.addEventListener("click", async (e) => {
     case "st-run": busy(b, async () => {
       const r = await api("/api/speedtest/run", {}); state.speed = { ...state.speed, ...r };
       toast("Speed test started"); sptRunLine(); sptWatch(); }); break;
+    case "nd-enable": busy(b, async () => { const c = { ...nmDmCfg(), on: !nmDmCfg().on }; await ndSaveCfg(c); toast(c.on ? "Network Map shows distance" : "Network Map shows signal strength"); }); break;
+    case "nd-reset": busy(b, async () => { await ndSaveCfg({ on: nmDmCfg().on, g24: { ...NM_DM.g24, cal: "" }, g5: { ...NM_DM.g5, cal: "" } }); toast("Typical values back in use"); }); break;
+    case "nd-save": busy(b, async () => { const f = $("#nd-form"), c = JSON.parse(JSON.stringify(nmDmCfg())), num = (n) => Number(f.querySelector(`[name="${n}"]`).value);
+      for (const b of ["g24", "g5"]) { const ref = num(`${b}_ref`), n = num(`${b}_n`);
+        if (!(ref <= -10 && ref >= -80) || !(n >= 1.5 && n <= 6)) { toast("Signal at 1 m must be -80 to -10 dBm, fall-off 1.5 to 6", true); return; }
+        if (ref !== c[b].ref || n !== c[b].n) c[b] = { ref, n, cal: "your values" }; }
+      await ndSaveCfg(c); toast("Distance settings saved"); }); break;
+    case "nd-cal1": case "nd-cal2": busy(b, async () => {
+      const f = $("#nd-form"), two = b.dataset.act === "nd-cal2", mac = f.querySelector(`[name="${two ? "cal2_mac" : "cal1_mac"}"]`).value, msg = f.querySelector(two ? ".nd-msg2" : ".nd-msg1");
+      if (!mac) { toast("Pick a Wi-Fi device first", true); return; }
+      const c = JSON.parse(JSON.stringify(nmDmCfg())), { sig, band } = await ndMeasure(mac, msg), name = band === "g24" ? "2.4 GHz" : "5 GHz / MLO";
+      if (!two) { c[band] = { ...c[band], ref: sig, cal: `calibrated ${new Date().toLocaleDateString()}` }; await ndSaveCfg(c); toast(`${name}: ${sig} dBm at 1 m`); return; }
+      const m = Number(f.querySelector('[name="cal2_m"]').value), n = Math.round(((c[band].ref - sig) / (10 * Math.log10(m))) * 10) / 10;
+      if (!(n >= 1.5 && n <= 6)) { msg.textContent = `Read ${sig} dBm, which doesn't fit ${m} m from the 1 m reading. Calibrate next to the router first.`; return; }
+      c[band] = { ...c[band], n, cal: `calibrated ${new Date().toLocaleDateString()}` }; await ndSaveCfg(c); toast(`${name}: fall-off ${n}`); });
+      break;
     case "st-enable": busy(b, async () => {
       const on = !state.speed.settings.enabled, r = await api("/api/speedtest/settings", { enabled: on });
       state.speed = { ...state.speed, ...r }; renderNav(); renderSpeedSettings(); toast(on ? "Speed tests on" : "Speed tests off - Public IPv6 is back on the Overview"); }); break;
@@ -5427,12 +6592,56 @@ setInterval(() => { if (document.hidden || state.speed?.running) return;
   // start reading first, so nothing in the last-opened tab can stop the dashboard from loading
   loadCollect();
   loadSpeed();
+  loadNmDist();
   loadSummary(false, true).then(() => { applyLive(); setTimeout(() => { if (!state.security && !state.collect?.paused) loadSecurity(); }, 4000); });   // Security badge in the menu
   setInterval(() => { if (state.tab === "overview" && !document.hidden) loadMetrics(); }, 60000);   // the 24 h chart keeps up
   // the summary the server keeps reading in the background: picked up every minute on the read-only pages
   setInterval(() => { if (["overview", "tplink", "jio"].includes(state.tab) && !document.hidden && !state.loading && !state.collect?.paused) loadSummary(false); }, 60000);
   // the poll pace follows the page: 2 s on the Traffic page when set to 2 s, else 5 s
-  pollLive(); live.timer = setInterval(() => { if (Date.now() - (live.lastPoll || 0) >= liveEvery() * 1000 - 250) pollLive(); }, 500);
+  pollLive(); live.timer = setInterval(() => { liveStreamSync(); if (Date.now() - (live.lastPoll || 0) >= liveEvery() * 1000 - 250) pollLive(); }, 500);
   try { showTab(tab); } catch (e) { console.error(e); try { showTab("overview"); } catch (_) { /* renderAll redraws it */ } }
   window.__rdStarted = true;   // theme.js stops watching for a failed start
+})();
+
+// ---- one custom tooltip for every title= in RouterDash: the browser's own tooltip never shows. On hover (or keyboard
+// focus) an element's title moves to data-htip, so the native one can't appear, and this styled tip shows instead. ----
+(() => {
+  const tip = document.createElement("div"); tip.className = "tooltip htip"; tip.hidden = true; tip.setAttribute("role", "tooltip");
+  document.body.append(tip);
+  let cur = null, timer = 0;
+  const grab = (el) => { if (el.hasAttribute("title")) { const t = el.getAttribute("title"); el.removeAttribute("title"); if (t) el.dataset.htip = t; } };
+  const place = () => {
+    if (!cur || !cur.isConnected) return hide();
+    const r = cur.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, gap = 8;
+    let x = r.left + r.width / 2 - w / 2, y = r.top - h - gap, below = false;
+    if (y < 6) { y = r.bottom + gap; below = true; }
+    x = Math.max(6, Math.min(x, innerWidth - w - 6));
+    tip.style.left = `${Math.round(x)}px`; tip.style.top = `${Math.round(y)}px`;
+    tip.classList.toggle("below", below);
+    tip.style.setProperty("--ax", `${Math.round(Math.max(10, Math.min(w - 10, r.left + r.width / 2 - x)))}px`);
+  };
+  const show = (el) => {
+    const t = el.dataset.htip; if (!t) return;
+    cur = el; tip.textContent = t; tip.hidden = false; tip.classList.remove("in"); place();
+    requestAnimationFrame(() => tip.classList.add("in"));
+  };
+  const hide = () => { clearTimeout(timer); cur = null; tip.hidden = true; tip.classList.remove("in"); };
+  const find = (t) => t?.closest?.("[title], [data-htip]");
+  const enter = (e, delay) => {
+    const el = find(e.target); if (!el) return;
+    // the element's whole chain gives up its title, so no ancestor's native tooltip can appear either
+    for (let a = e.target; a && a !== document.body; a = a.parentElement) if (a.hasAttribute?.("title")) grab(a);
+    if (el === cur) return;
+    clearTimeout(timer); timer = setTimeout(() => show(el), delay);
+  };
+  document.addEventListener("pointerover", (e) => enter(e, 250));
+  document.addEventListener("pointerout", (e) => { const el = find(e.target); if (el && !el.contains(e.relatedTarget)) hide(); });
+  document.addEventListener("focusin", (e) => { if (e.target.matches?.(":focus-visible")) enter(e, 0); });
+  document.addEventListener("focusout", hide);
+  document.addEventListener("pointerdown", hide, true);
+  addEventListener("scroll", () => cur && place(), true);
+  addEventListener("resize", hide);
+  // a title that changes while its tip is open (live counts) shows straight away
+  new MutationObserver((ms) => { for (const m of ms) if (m.target === cur) { grab(cur); if (cur.dataset.htip !== tip.textContent) { tip.textContent = cur.dataset.htip; place(); } } })
+    .observe(document.body, { attributes: true, attributeFilter: ["title"], subtree: true });
 })();

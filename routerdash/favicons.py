@@ -68,6 +68,12 @@ ALIAS = {
     **dict.fromkeys(["epicgames.dev", "unrealengine.com"], "epicgames.com"),
     **dict.fromkeys(["steamstatic.com", "steamcontent.com", "steampowered.com"], "steamcommunity.com"),
     **dict.fromkeys(["jiocinema.com", "jiosaavn.com"], "jio.com"),
+    **dict.fromkeys(["argotunnel.com", "trycloudflare.com", "cloudflare-dns.com", "cloudflareinsights.com", "cloudflare.net",
+                     "cloudflareclient.com", "cfargotunnel.com", "workers.dev", "pages.dev"], "cloudflare.com"),
+    **dict.fromkeys(["datadoghq.eu", "ddog-gov.com", "datadog.com"], "datadoghq.com"),
+    **dict.fromkeys(["nexthink.cloud", "nexthink.net"], "nexthink.com"),
+    **dict.fromkeys(["walkme.net", "walkmeusercontent.com"], "walkme.com"),
+    **dict.fromkeys(["olacabs.com", "olakrutrim.com"], "olaelectric.com"),
 }
 
 
@@ -79,8 +85,9 @@ def _public(host: str) -> bool:
     return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
 
 
-def _get(url: str):
-    """GET over https with every hop checked; returns (final url, bytes) or None."""
+def _get(url: str, page: bool = False):
+    """GET over https with every hop checked; returns (final url, bytes) or None. A page may be longer than MAX_BYTES:
+    only its start is kept (the icon links are in its <head>)."""
     for _ in range(5):
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname or not _public(parts.hostname):
@@ -98,6 +105,8 @@ def _get(url: str):
         except Exception:  # noqa: BLE001
             data = b""
         r.close()
+        if page:
+            data = data[:MAX_BYTES]
         return (url, data) if 0 < len(data) <= MAX_BYTES else None
     return None
 
@@ -130,12 +139,20 @@ class _Links(HTMLParser):
 
 def _fetch(domain: str):
     site = ALIAS.get(domain, domain)
+    got = _fetch_site(site)
+    if not got and site == domain and not site.endswith(".com"):
+        # a service on another ending (nexthink.cloud, something.io) is often the same brand's .com site
+        got = _fetch_site(f"{site.split('.')[0]}.com")
+    return got
+
+
+def _fetch_site(site: str):
     for host in (site, f"www.{site}") if not site.startswith("www.") else (site,):
         got = _get(f"https://{host}/favicon.ico")
         if got and (k := _kind(got[1])):
             return got[1], k
     for host in (f"www.{site}", site):
-        page = _get(f"https://{host}/")
+        page = _get(f"https://{host}/", page=True)
         if not page:
             continue
         p = _Links()
@@ -180,7 +197,7 @@ class FaviconCache:
             lk = self._busy.setdefault(domain, threading.Lock())
         with lk:                                  # one fetch per site at a time; the others wait for its answer
             e = self._index.get(domain)
-            if e and time.time() - e["t"] < (KEEP_FOUND if e.get("file") else KEEP_MISSING):
+            if e and (e.get("file") or e.get("v") == 2) and time.time() - e["t"] < (KEEP_FOUND if e.get("file") else KEEP_MISSING):
                 if not e.get("file"):
                     return None
                 try:
@@ -199,6 +216,6 @@ class FaviconCache:
                     except OSError:
                         pass
                 else:
-                    self._index[domain] = {"t": time.time()}
+                    self._index[domain] = {"t": time.time(), "v": 2}
                 self._save()
             return (got[0], got[1][0]) if got else None
