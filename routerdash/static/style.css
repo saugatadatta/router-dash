@@ -1,5 +1,12 @@
 /* RouterDash ---------------------------------------------------------------
    Quiet, neutral surfaces; one accent; colour reserved for status and data. */
+/* Fonts shipped with the app (static/fonts, SIL Open Font License): Cascadia Mono, and Selawik,
+   Microsoft's open stand-in for Segoe UI. A device that has Segoe UI or Cascadia installed uses those. */
+@font-face { font-family: "RD Cascadia Mono"; src: local("Cascadia Mono"), url("fonts/CascadiaMono.woff2") format("woff2"); font-weight: 200 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Selawik"; src: url("fonts/Selawik-Light.woff2") format("woff2"); font-weight: 300; font-display: swap; }
+@font-face { font-family: "Selawik"; src: url("fonts/Selawik-Regular.woff2") format("woff2"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Selawik"; src: url("fonts/Selawik-SemiBold.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Selawik"; src: url("fonts/Selawik-Bold.woff2") format("woff2"); font-weight: 700 900; font-display: swap; }
 :root {
   color-scheme: light;
   --bg: #f5f6f8; --panel: #ffffff; --panel-2: #f8f9fb; --panel-3: #eff1f5; --sunken: #f1f3f6;
@@ -13,9 +20,9 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .05);
   --shadow-lg: 0 20px 50px rgba(16, 24, 40, .18);
   --radius: 14px; --radius-sm: 9px;
-  --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
-  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", "RD Cascadia Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --font: "Segoe UI Variable Text", "Segoe UI", "Selawik", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Selawik", system-ui, -apple-system, sans-serif;
 }
 /* Dark theme. theme.js (loaded in <head>, before first paint) sets data-theme from the saved choice,
    or from the system setting when nothing is saved; the header toggle switches it. */
