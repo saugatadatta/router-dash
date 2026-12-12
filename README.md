@@ -68,10 +68,21 @@ The same in both versions, all in the page:
    **Save & test**. Defaults: Jio Gateway `http://192.168.29.1` with user `admin`, TP-Link Router `http://192.168.0.1`.
    Leave the password blank later to keep the saved one; passwords are never sent back to the browser.
 2. **Settings > AdGuard Home servers** (optional). Address, user name and password of each AdGuard Home server. Needed
-   for the **SecureDNS** page and for the *likely sources* of traffic the TP-Link couldn't name.
+   for the **SecureDNS** page.
 3. **WireGuard Server > Endpoint name (DDNS)** (optional). An AAAA-only name for new phone configs, so they keep
    working when Jio changes the IPv6 prefix (see *Good to know*).
 4. **Traffic > capture pace** (optional). 2 s (default) or 5 s for the live speeds.
+5. **Settings > Sign-In** (optional, recommended before opening RouterDash to the internet). Create the first
+   **Admin** account (username + password); from then on every browser signs in. Add more accounts there:
+   - **Admin** - full access, but only from the home network or VPN. To allow Admin sign-in from the internet,
+     first set up an authenticator app (*Set Up My Authenticator*, any TOTP app), then switch on
+     *Admin Sign-In From the Internet*: every Admin sign-in from outside then also needs the 6-digit code.
+   - **Demo** - a public demo with **simulated data only** (a made-up home with ~25 devices, WireGuard peers,
+     VPN Merge tunnels, AdGuard, parental controls and speed tests). Demo visitors never reach your routers or data
+     and can't change anything. One visitor at a time gets 5 minutes, then that address waits 24 hours; others
+     wait in a first-come, first-served queue that shows their place and the time left.
+
+   There's no password recovery, so keep the Admin password somewhere safe.
 
 Each router allows one admin login at a time. While RouterDash is collecting, a router's own web page or app logs it
 out; use the power button at the top right to stop RouterDash first (it starts again by itself after 5 minutes).
@@ -92,7 +103,6 @@ starts it again; a red bar shows since when it is stopped.
 | **TP-Link** | System (live CPU / memory), WAN, IPv6, **secure DNS (DoT/DoH, strict mode, servers)**, **Wi-Fi networks with on/off switches** (MLO, 2.4 / 5 GHz, guest, IoT: name, band, security, channel; switching off a main network asks first and warns when this PC uses it; each switch writes only `enable` and is read back - verified live 22 Nov 2026), USB storage + sharing services, shared folders, VPN client, live throughput (download and upload lines), client list. |
 | **Network Map** | A live radar of the whole home: the TP-Link Router in the middle, every device placed by Wi-Fi signal (closer = stronger, bigger = more data today) in its network's sector (MLO, 5 GHz, 2.4 GHz), with moving dots for live download and upload. Around it: the Internet and the Jio Gateway with its own devices, the WireGuard server's remote peers, and the **VPN Merge** tunnel (connected or not, and how many devices use it). Click anything for a popup (speeds, last 10 minutes, signal, top apps today, router CPU / memory). Beside the map: internet speed for the last 10 minutes, Wi-Fi networks, signal spread and the weakest devices, the busiest devices now, and what else is connected. Zoom, drag, fit and full screen; the radar fills the screen and keeps its size as data arrives. |
 | **Usage report** (Traffic: *All devices* / *All apps*) | Every device or every app for today, the last 7 or 30 days: the total, a share bar, a one-line summary and a ranked list (top apps per device, download / upload), filter, sort, *Online now* and **Export CSV**. Click a device for its apps or an app for its devices, and **Back** to the list. A loading bar shows how far the router read has got (the first read of every device takes ~40 s; kept 5 minutes). |
-| **Not recognised: likely sources** | The TP-Link names most traffic by app; the rest is *Not recognised* (VPNs, QUIC and other encrypted traffic). RouterDash notes when each device moves a lot of data and lines those times up with the streaming services the home looked up in AdGuard Home (SonyLIV, ZEE5, JioHotstar, Sun NXT, hoichoi and ~20 more), so the row says e.g. *Likely SonyLIV 69% · ZEE5 31%*. An estimate - it builds up from when RouterDash starts recording, and needs the AdGuard Home servers set up. |
 | **Parental Controls** (TP-Link HomeShield) | Profiles, their devices and rules, and a **Details** popup per profile: time online today, **top visited websites** (grouped by site, with time and visits) and **blocked history** (why, how many tries), each with the site's icon. The router keeps today only; week and month reports are TP-Link cloud features of the Tether app. Site icons are fetched by RouterDash straight from each site (no icon service sees the sites) and cached for 30 days. |
 | **Traffic** | **Live throughput and live traffic by client** over the last **10 / 15 / 30 (default) / 60 min** (switch in the Live Throughput card, remembered per browser; a fixed time axis that fills in from the right; each device's trend line is that window averaged into 60 points), captured every **2 s** (default) or **5 s** (switch next to it - a RouterDash setting). At 2 s only the two speed reads (WAN and per-device, ~0.4 s on the router) run every 2 s; the full sample (CPU, memory, tracking, WireGuard) stays at 5 s. The router itself refreshes its speed figures about once a second; the last hour is kept. Then: TP-Link traffic statistics for today (hourly), the last 7 days or the last 30 days: total, average, peak, chart with tooltips + table view, top devices; plus the Jio WAN counters. A **Devices / Apps** switch (shown only when the router keeps app statistics) gives the same history by app - top app, 2nd app, other apps, and traffic the router could not name kept apart as *Not recognised* - with the router's top apps (download / upload). |
 | **WireGuard** | Server state, devices, **connected clients right now** (with Disconnect), access mode, create a device → QR code + `.conf`, re-show the QR, delete. |
@@ -134,7 +144,7 @@ Measured: Jio part of a full read ~28 s cold → ~15 s warm; a Jio firewall read
 - Activity log: `%APPDATA%\RouterDash\activity.jsonl` (newest 5000 entries; no passwords or keys)
 - Router passwords: **Windows Credential Manager**, service `RouterDash` (entries `tplink`, `jio`). Never written to disk by the app, never sent to the browser.
 - WireGuard private keys live on the router; the app only fetches a device's config when you click *QR / config*.
-- CPU / memory history (24 h) and each device's busy times (35 days, for the *likely sources* estimate):
+- CPU / memory history (24 h):
   `%APPDATA%\RouterDash\routerdash.db` (SQLite).
 - Website icons for Parental Controls: `%APPDATA%\RouterDash\favicons` (30 days; `/data/favicons` in Docker).
 - **Docker (server mode):** everything in `/data/routerdash.db` (SQLite) and `/data/backups`; router passwords in the
@@ -145,6 +155,19 @@ Measured: Jio part of a full read ~28 s cold → ~15 s warm; a Jio firewall read
 - Listens on `127.0.0.1` only.
 - Every change needs a per-run token embedded in the page, sent as a header with a JSON body; requests with any other `Host` header are refused. This stops other websites in the same browser from driving the routers (CSRF / DNS rebinding).
 - Strict Content-Security-Policy, no external scripts or fonts.
+- **App sign-in** (Settings > Sign-In, off until the first account is made): passwords stored only as scrypt hashes;
+  signed, HttpOnly, SameSite=Strict cookies (Secure over HTTPS); 5 failed tries lock that address for 15 minutes;
+  every refused or failed sign-in is printed in the console. Signed out, only the sign-in page and its own files are
+  served - never the app or any data. The sign-in page and demo pages carry their own limited page tokens.
+- **Admin location:** "home" means the connection and every address a proxy reports are private (LAN, VPN, CGNAT).
+  Forwarding headers (`CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`) are believed only from a proxy on the
+  home network, such as `cloudflared`. From outside, right and wrong passwords get the same "enter your code"
+  answer, each code works once, and 5 wrong codes for an account pause its internet sign-in for 15 minutes.
+- **Demo accounts** are answered before any real handler runs: only simulated data from `demo.py` (public
+  addresses from the documentation ranges, names under `.example`), no changes, at most 2 live streams.
+- **Behind Cloudflare Tunnel** (recommended for internet access): set `ROUTERDASH_HOSTS` to the public name, and
+  use the local address for Admin at home. Check *Settings > Sign-In* from mobile data: it should show your
+  phone's public address as outside the home network.
 
 ## Good to know
 
@@ -183,13 +206,14 @@ routerdash/
   tplink.py           TP-Link client (uses tplinkrouterc6u for login/encryption; v2 JSON endpoints)
   jio.py              Jio Centrum client (session, HTML parsing, firewall, services, statistics, password)
   activity.py         RouterDash activity log
+  auth.py             app sign-in: accounts, authenticator codes, sign-in cookies, demo queue
+  demo.py             simulated data for Demo accounts (no I/O, documentation addresses only)
   store.py            config file + Credential Manager
   runtime.py          desktop or server mode (ROUTERDASH_SERVER)
   db.py               SQLite database (server: everything; desktop: the 24 h CPU / memory history)
   serverstore.py      server-mode settings, activity log and device timeline in the database
   vault.py            AES-256-GCM vault for the router passwords (server mode)
   metrics.py          24 h CPU / memory history
-  streams.py          busy times per device and the "likely sources" estimate for Not recognised traffic
   favicons.py         website icons for Parental Controls, fetched from each site and cached on disk
   templates/index.html
   static/app.js, static/style.css

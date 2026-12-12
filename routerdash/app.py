@@ -24,6 +24,7 @@ from flask import Flask, Response, abort, jsonify, redirect, render_template, re
 
 from . import adguard as adguard_mod
 from . import auth as auth_mod
+from . import demo as demo_mod
 from .activity import ActivityLog
 from .events import Tracker, norm_mac
 from . import jio as jio_mod
@@ -32,7 +33,6 @@ from . import metrics
 from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
-from . import streams
 from . import speedtests
 from . import qlstream
 from . import tplink as tplink_mod
@@ -48,7 +48,8 @@ else:
     activity = ActivityLog(store.path.parent / "activity.jsonl")
     tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
 AUTH = auth_mod.Auth(store)                  # optional app sign-in (Settings -> App Sign-In)
-_OPEN_PATHS = frozenset({"/login", "/api/auth/login", "/static/style.css", "/static/theme.js", "/static/login.js"})  # reachable signed out
+DEMO = auth_mod.DemoQueue()                   # one demo visitor at a time (Settings -> Sign-In)
+_OPEN_PATHS = frozenset({"/login", "/api/auth/login", "/api/demo/queue", "/static/style.css", "/static/theme.js", "/static/login.js"})  # reachable signed out
 
 
 # ---- Stop / Start: RouterDash can be told to leave both routers alone (the red button in the header) -------------
@@ -83,6 +84,13 @@ def set_paused(on: bool, minutes: int = 0) -> None:
 
 
 TOKEN = secrets.token_urlsafe(32)
+# The sign-in page and demo dashboards get their own page tokens, so nobody outside learns the Admin page's TOKEN.
+# Each is accepted only for the few requests those pages make.
+LOGIN_TOKEN = secrets.token_urlsafe(32)
+DEMO_TOKEN = secrets.token_urlsafe(32)
+DEMO_MAX_STREAMS = 2          # live streams one demo visitor may hold open at once
+_TOKEN_PATHS = {LOGIN_TOKEN: frozenset({"/api/auth/login", "/api/auth/logout"}),
+                DEMO_TOKEN: frozenset({"/api/auth/logout"})}
 _cache: dict = {"t": 0.0, "data": None}
 # While the first read waits on the Jio Gateway's login (often ~10 s), the TP-Link half is already here: pages open
 # with it and fill in the Jio Gateway when its read finishes.
@@ -191,7 +199,6 @@ def _live_loop() -> None:
                 _apply_renames(rates)
                 if full:
                     _track_tplink(rates, sample)
-                    streams.observe(rates, sample["t"])   # when each device is busy, for "Not recognised" estimates
                 _live["samples"].append(sample)
                 while _live["samples"] and sample["t"] - _live["samples"][0]["t"] > LIVE_KEEP:
                     _live["samples"].popleft()
@@ -527,10 +534,19 @@ def logged(router: str, action: str):
     return deco
 
 
+def _ip() -> str:
+    """The visitor's address (forwarding headers believed only from a proxy on the home network): lockouts, the demo
+    queue and the logs all key on this."""
+    return auth_mod.client_ip(request.remote_addr or "", request.headers)
+
+
 def _who() -> str:
-    ip = request.remote_addr or "?"
-    fwd = request.headers.get("CF-Connecting-IP") or (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-    return f"{ip} (for {fwd})" if fwd and fwd != ip else ip
+    peer, real = request.remote_addr or "?", _ip()
+    return f"{real} (via {peer})" if real != peer else peer
+
+
+def _home() -> bool:
+    return auth_mod.from_home(request.remote_addr or "", request.headers)
 
 
 def note(detail: str) -> None:
@@ -553,21 +569,106 @@ def create_app(port: int) -> Flask:
         elif request.host not in allowed_hosts:
             abort(403)
         if request.method != "GET":
-            if request.headers.get("X-RouterDash-Token") != TOKEN or not request.is_json:
+            tok = request.headers.get("X-RouterDash-Token") or ""
+            good = secrets.compare_digest(tok, TOKEN) or request.path in _TOKEN_PATHS.get(tok, ())
+            if not good or not request.is_json:
                 abort(403)
-        # App sign-in (off unless set in Settings): everything but the sign-in page and the files it needs.
-        if AUTH.enabled() and not AUTH.signed_in(request.cookies.get(auth_mod.COOKIE)):
-            path = request.path
+        # App sign-in (off until the first account is made in Settings -> Sign-In).
+        if not AUTH.enabled():
+            return None
+        path = request.path
+        sess = AUTH.session(request.cookies.get(auth_mod.COOKIE))
+        request._rd_sess = sess
+        if sess is None:
             # signed out, only the sign-in page and the few files it draws with are served - never app.js or any data
             if path in _OPEN_PATHS or (path.startswith("/static/fonts/") and path.endswith(".woff2")):
                 return None
             auth_mod.say(f"DENIED {_who()} {request.method} {request.full_path.rstrip('?')} - not signed in")
-            if path.startswith("/api/"):
-                r = jsonify(error="Sign in to RouterDash", auth="required")
-                r.status_code = 401
-                r.headers["X-RouterDash-Auth"] = "required"
-                return r
-            return redirect("/login")
+            return _need_signin(path)
+        if sess["user"]["role"] == "demo":
+            return _demo_gate(path)               # demo accounts never reach a real handler
+        # Admin: always from the home network / VPN; from outside only when allowed AND signed in with the authenticator
+        if not _home() and not (AUTH.remote_admin() and sess["mfa"] and sess["user"].get("totp")):
+            auth_mod.say(f"DENIED {_who()} {request.method} {request.full_path.rstrip('?')} - Admin outside the home network")
+            return _need_signin(path, clear=True)
+        return None
+
+    def _need_signin(path: str, clear: bool = False, msg: str = "Sign in to RouterDash", extra: dict | None = None):
+        if path.startswith("/api/"):
+            r = jsonify(error=msg, auth="required", **(extra or {}))
+            r.status_code = 401
+            r.headers["X-RouterDash-Auth"] = "required"
+        else:
+            r = redirect("/login")
+        if clear:
+            AUTH.clear(r)
+        return r
+
+    _demo_streams: dict[str, int] = {}
+    _demo_streams_lock = threading.Lock()
+
+    def _demo_stream_done(ip: str) -> None:
+        with _demo_streams_lock:
+            n = _demo_streams.get(ip, 0) - 1
+            if n > 0:
+                _demo_streams[ip] = n
+            else:
+                _demo_streams.pop(ip, None)
+
+    def _demo_gate(path: str):
+        """Everything a demo account asks for. Simulated data from demo.py only: this returns a response for every
+        request except the dashboard page, its static files and the sign-in page/queue/sign-out, so no real handler
+        (routers, AdGuard, database, settings, files) ever runs for a demo session."""
+        method = request.method
+        if path in _OPEN_PATHS or path in ("/api/auth/logout", "/api/demo/queue") or (
+                path.startswith("/static/fonts/") and path.endswith(".woff2")):
+            return None                           # sign-in page, its files, the queue and sign-out
+        if method == "GET" and path.startswith("/static/") and ".." not in path:
+            return None                           # the same public page code everyone gets
+        st = DEMO.status(_ip())
+        if st["state"] != "active":
+            return _need_signin(path, msg="Your demo turn isn't active.", extra={"demo": st})
+        if method != "GET":
+            auth_mod.say(f"REFUSED {_who()} {method} {path} - demo account (nothing can be changed)")
+            return jsonify(error="This is a demo: nothing can be changed.", demo=True), 403
+        if path == "/":
+            # the dashboard page, with a demo-only page token (good for sign-out only), never the Admin one
+            return render_template("index.html", token=DEMO_TOKEN)
+        if path == "/api/auth":
+            u = request._rd_sess["user"]
+            return jsonify(enabled=True, me={"name": u["name"], "role": "demo"}, demo=st)
+        if path in ("/api/live/stream", "/api/adguard/querylog/stream"):
+            ip = _ip()
+            with _demo_streams_lock:              # at most DEMO_MAX_STREAMS open at once per visitor
+                if _demo_streams.get(ip, 0) >= DEMO_MAX_STREAMS:
+                    auth_mod.say(f"REFUSED {_who()} {path} - demo already has {DEMO_MAX_STREAMS} live streams open")
+                    return jsonify(error="Too many live streams open in the demo."), 429
+                _demo_streams[ip] = _demo_streams.get(ip, 0) + 1
+            gen = None
+            try:
+                gen = demo_mod.stream(path, request.args.to_dict())
+            finally:
+                if gen is None:
+                    _demo_stream_done(ip)
+            if gen is not None:
+
+                def _turn(g=gen):                 # the stream stops the moment the demo turn ends
+                    for chunk in g:
+                        if DEMO.status(ip)["state"] != "active":
+                            return
+                        yield chunk
+                resp = Response(stream_with_context(_turn()), mimetype="text/event-stream",
+                                headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
+                resp.call_on_close(lambda: _demo_stream_done(ip))   # released however the stream ends
+                return resp
+        if path.startswith("/api/"):
+            try:
+                code, body = demo_mod.get(path, request.args.to_dict(), time.time())
+            except Exception:  # noqa: BLE001 - a demo bug answers "not available", never anything else
+                app.logger.exception("demo data failed: %s", path)
+                code, body = 404, {"error": "Not available in the demo"}
+            return jsonify(body), code
+        return jsonify(error="Not available in the demo"), 404
 
     @app.after_request
     def headers(resp):
@@ -599,82 +700,224 @@ def create_app(port: int) -> Flask:
     def _secure() -> bool:
         return request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
+    def _me() -> dict | None:
+        sess = getattr(request, "_rd_sess", None)
+        return sess["user"] if sess else None
+
+    def _wait_text(sec: int) -> str:
+        h, m = sec // 3600, (sec % 3600) // 60 + (1 if sec % 60 else 0)
+        if m == 60:
+            h, m = h + 1, 0
+        return f"{h} h {m} min" if h else f"{max(1, m)} min"
+
     @app.get("/login")
     def login_page():
-        if not AUTH.enabled() or AUTH.signed_in(request.cookies.get(auth_mod.COOKIE)):
+        if not AUTH.enabled():
             return redirect("/")
-        return render_template("login.html", token=TOKEN)
+        sess = AUTH.session(request.cookies.get(auth_mod.COOKIE))
+        if sess and sess["user"]["role"] == "admin" and (_home() or (AUTH.remote_admin() and sess["mfa"])):
+            return redirect("/")
+        if sess and sess["user"]["role"] == "demo" and DEMO.status(_ip())["state"] == "active":
+            return redirect("/")
+        return render_template("login.html", token=LOGIN_TOKEN)
 
     @app.post("/api/auth/login")
     def auth_login():
-        who = _who()
+        ip, who = _ip(), _who()
         if not AUTH.enabled():
             return jsonify(ok=True)
-        wait = AUTH.locked_for(who)
+        wait = AUTH.locked_for(ip)
         if wait:
             auth_mod.say(f"REFUSED sign-in from {who} - locked for {wait // 60 + 1} more min")
-            return jsonify(error=f"Too many wrong passwords. Try again in {wait // 60 + 1} min."), 429
-        if not AUTH.verify((request.get_json() or {}).get("password", "")):
-            left = AUTH.failed(who)
+            return jsonify(error=f"Too many failed tries. Try again in {wait // 60 + 1} min."), 429
+        body = request.get_json(silent=True) or {}
+        name, pw, code = str(body.get("username") or "")[:64], str(body.get("password") or "")[:256], str(body.get("code") or "")[:12]
+        home = _home()
+        u = AUTH.verify(name, pw)
+        reason = "wrong username or password"
+        if not home and AUTH.remote_admin() and not code.strip() and not (u and u["role"] == "demo"):
+            # From outside, every sign-in that isn't a demo gets the same "enter your code" answer - right password or
+            # wrong - so nobody can tell when they've guessed an Admin password. It counts as a try either way.
+            left = AUTH.failed(ip)
             if left:
-                auth_mod.say(f"FAILED sign-in from {who} - wrong password ({left} {'try' if left == 1 else 'tries'} left)")
-                return jsonify(error="Wrong password." + (f" {left} {'try' if left == 1 else 'tries'} left." if left <= 2 else "")), 401
-            auth_mod.say(f"LOCKED {who} for {auth_mod.LOCK // 60} min after {auth_mod.MAX_FAILS} wrong passwords")
-            activity.add("error", "app", "Sign-in locked", f"{who}: {auth_mod.MAX_FAILS} wrong passwords, locked for {auth_mod.LOCK // 60} min")
-            return jsonify(error=f"Too many wrong passwords. Try again in {auth_mod.LOCK // 60} min."), 429
-        AUTH.succeeded(who)
-        auth_mod.say(f"signed in: {who}")
-        r = jsonify(ok=True)
-        AUTH.issue(r, _secure())
+                auth_mod.say(f"sign-in for '{name}' from {who} - asking for the authenticator code"
+                             f"{'' if u else ' (password wrong)'}")
+                return jsonify(need_code=True)
+            auth_mod.say(f"LOCKED {who} for {auth_mod.LOCK // 60} min after {auth_mod.MAX_FAILS} sign-in tries")
+            activity.add("error", "app", "Sign-in locked", f"{who}: {auth_mod.MAX_FAILS} sign-in tries, locked for {auth_mod.LOCK // 60} min")
+            return jsonify(error=f"Too many failed tries. Try again in {auth_mod.LOCK // 60} min."), 429
+        if u and u["role"] == "admin" and not home and not (AUTH.remote_admin() and u.get("totp")):
+            u, reason = None, f"Admin '{name}' outside the home network"
+        if u and u["role"] == "admin" and not home:
+            paused = AUTH.code_locked_for(u["name"])
+            if paused:
+                u, reason = None, f"'{name}' sign-in from outside paused for {paused // 60 + 1} more min (wrong codes)"
+            elif not AUTH.totp_check(u["name"], code):
+                if AUTH.code_failed(u["name"]):
+                    auth_mod.say(f"PAUSED internet sign-in for Admin '{u['name']}' for {auth_mod.LOCK // 60} min after "
+                                 f"{auth_mod.MAX_FAILS} wrong authenticator codes (last from {who}) - home sign-in still works")
+                    activity.add("error", "app", f"Internet sign-in paused for '{u['name']}'",
+                                 f"{auth_mod.MAX_FAILS} wrong authenticator codes; paused {auth_mod.LOCK // 60} min, home sign-in still works")
+                u, reason = None, f"wrong or reused authenticator code for '{name}' (password was right)"
+        if not u:
+            left = AUTH.failed(ip)
+            hint = "" if home else " Admin accounts can sign in from outside the home network only if that's turned on."
+            if left:
+                auth_mod.say(f"FAILED sign-in from {who} - {reason} ({left} {'try' if left == 1 else 'tries'} left)")
+                return jsonify(error="Wrong username, password or code." + hint +
+                               (f" {left} {'try' if left == 1 else 'tries'} left." if left <= 2 else "")), 401
+            auth_mod.say(f"LOCKED {who} for {auth_mod.LOCK // 60} min after {auth_mod.MAX_FAILS} failed sign-ins ({reason})")
+            activity.add("error", "app", "Sign-in locked", f"{who}: {auth_mod.MAX_FAILS} failed sign-ins, locked for {auth_mod.LOCK // 60} min")
+            return jsonify(error=f"Too many failed tries. Try again in {auth_mod.LOCK // 60} min."), 429
+        AUTH.succeeded(ip)
+        r = jsonify(ok=True, role=u["role"])
+        if u["role"] == "demo":
+            st = DEMO.status(ip, join=True)
+            if st["state"] == "cooldown":
+                auth_mod.say(f"REFUSED demo sign-in from {who} - had a turn, {st['wait'] // 60} min to wait")
+                return jsonify(error=f"You've had your demo turn. Come back in {_wait_text(st['wait'])}.", demo=st), 429
+            if st["state"] == "full":
+                return jsonify(error="The demo queue is full right now. Try again in a few minutes.", demo=st), 503
+            auth_mod.say(f"demo sign-in: {u['name']} from {who} ({st['state']})")
+            r = jsonify(ok=True, role="demo", demo=st)
+            AUTH.issue(r, _secure(), u)
+            return r
+        auth_mod.say(f"signed in: {u['name']} (Admin) from {who}{'' if home else ' with authenticator code'}")
+        AUTH.issue(r, _secure(), u, mfa=not home)
         return r
 
     @app.post("/api/auth/logout")
     def auth_logout():
-        auth_mod.say(f"signed out: {_who()}")
+        u = _me()
+        if u and u["role"] == "demo":
+            DEMO.leave(_ip())
+        auth_mod.say(f"signed out: {u['name'] if u else '?'} from {_who()}")
         r = jsonify(ok=True)
         AUTH.clear(r)
         return r
 
+    @app.get("/api/demo/queue")
+    def demo_queue():
+        """A demo account's place: active (seconds left), queued (position, wait), cooldown (wait) or none."""
+        u = _me()
+        if not u or u["role"] != "demo":
+            return jsonify(state="none")
+        st = DEMO.status(_ip(), join=True)
+        if st["state"] == "cooldown":
+            st["text"] = f"You've had your demo turn. Come back in {_wait_text(st['wait'])}."
+        return jsonify(st)
+
     @app.get("/api/auth")
     def auth_status():
-        c = AUTH.cfg()
-        return jsonify(enabled=bool(c.get("hash")), since=c.get("since"), lifetime_days=auth_mod.LIFETIME // 86400,
-                       min_len=auth_mod.MIN_LEN, max_fails=auth_mod.MAX_FAILS, lock_min=auth_mod.LOCK // 60)
+        u = _me()
+        out = dict(enabled=AUTH.enabled(), lifetime_days=auth_mod.LIFETIME // 86400, min_len=auth_mod.MIN_LEN,
+                   max_fails=auth_mod.MAX_FAILS, lock_min=auth_mod.LOCK // 60, seen={"ip": _ip(), "home": _home()},
+                   demo_minutes=auth_mod.DemoQueue.SLOT // 60, demo_wait_hours=auth_mod.DemoQueue.COOLDOWN // 3600)
+        if AUTH.enabled():
+            out.update(me={"name": u["name"], "role": u["role"], "totp": bool(u.get("totp"))} if u else None,
+                       users=[{"name": x["name"], "role": x["role"], "totp": bool(x.get("totp")), "since": x.get("since")}
+                              for x in AUTH.users()],
+                       remote_admin=AUTH.remote_admin(), demo=DEMO.overview())
+        return jsonify(out)
 
     def _check_current(body) -> None:
-        if not AUTH.enabled():
+        """Re-check the signed-in Admin's own password before any change to sign-in."""
+        u = _me()
+        if not AUTH.enabled() or not u:
             return
-        who = _who()
-        wait = AUTH.locked_for(who)
+        ip = _ip()
+        wait = AUTH.locked_for(ip)
         if wait:
             raise ValueError(f"Too many wrong passwords. Try again in {wait // 60 + 1} min.")
-        if not AUTH.verify(body.get("current", "")):
-            left = AUTH.failed(who)
-            auth_mod.say(f"FAILED password check from {who} in Settings ({left} {'try' if left == 1 else 'tries'} left)")
-            raise ValueError("The current password is wrong.")
-        AUTH.succeeded(who)
+        if not AUTH.verify(u["name"], str(body.get("current") or "")[:256]):
+            left = AUTH.failed(ip)
+            auth_mod.say(f"FAILED password check for {u['name']} from {_who()} in Settings ({left} {'try' if left == 1 else 'tries'} left)")
+            raise ValueError("Your current password is wrong.")
+        AUTH.succeeded(ip)
 
-    @app.post("/api/auth/password")
-    def auth_set_password():
-        body = request.get_json() or {}
-        pw = body.get("new") or ""
-        if not auth_mod.MIN_LEN <= len(pw) <= auth_mod.MAX_LEN:
-            raise ValueError(f"Use {auth_mod.MIN_LEN}-{auth_mod.MAX_LEN} characters.")
-        if pw != body.get("confirm"):
-            raise ValueError("The two passwords don't match.")
-        was_on = AUTH.enabled()
+    @app.post("/api/auth/users")
+    def auth_users():
+        body = request.get_json(silent=True) or {}
+        action, name = body.get("action"), str(body.get("name") or "").strip()
+        was_on, me = AUTH.enabled(), _me()
+        if was_on:
+            _check_current(body)
+        if action == "add":
+            AUTH.check_new_password(body.get("password") or "", body.get("confirm") or "")
+            role = body.get("role") if was_on else "admin"
+            AUTH.add_user(name, role, body.get("password"))
+            what = f"{'Admin' if role == 'admin' else 'Demo'} account '{name}' added" if was_on else f"Sign-in turned on with Admin '{name}'"
+            auth_mod.say(f"{what} by {me['name'] if me else _who()}")
+            activity.add("ok", "app", what, "Settings -> Sign-In")
+            r = jsonify(ok=True)
+            if not was_on:
+                AUTH.issue(r, _secure(), AUTH.user(name))   # this browser stays signed in as the new Admin
+            return r
+        if not was_on:
+            raise ValueError("Create the first Admin account first.")
+        target = AUTH.user(name)
+        if not target:
+            raise ValueError("No such account.")
+        if action == "password":
+            AUTH.check_new_password(body.get("password") or "", body.get("confirm") or "")
+            AUTH.set_user_password(target["name"], body.get("password"))
+            auth_mod.say(f"password changed for '{target['name']}' by {me['name']} - that account is signed out everywhere")
+            activity.add("ok", "app", f"Password changed for '{target['name']}'", "signed out everywhere")
+            r = jsonify(ok=True)
+            if target["name"].lower() == me["name"].lower():
+                AUTH.issue(r, _secure(), AUTH.user(name), mfa=request._rd_sess["mfa"])
+            return r
+        if action == "delete":
+            if target["name"].lower() == me["name"].lower():
+                raise ValueError("You can't delete the account you're signed in with.")
+            AUTH.delete_user(target["name"])
+            auth_mod.say(f"account '{target['name']}' deleted by {me['name']}")
+            activity.add("ok", "app", f"Account '{target['name']}' deleted", "Settings -> Sign-In")
+            return jsonify(ok=True)
+        raise ValueError("Unknown action.")
+
+    @app.post("/api/auth/totp/start")
+    def auth_totp_start():
+        _check_current(request.get_json(silent=True) or {})
+        me = _me()
+        if not me:
+            raise ValueError("Turn sign-in on first.")
+        return jsonify(AUTH.totp_start(me["name"]))
+
+    @app.post("/api/auth/totp/confirm")
+    def auth_totp_confirm():
+        me = _me()
+        if not me:
+            raise ValueError("Turn sign-in on first.")
+        AUTH.totp_confirm(me["name"], str((request.get_json(silent=True) or {}).get("code") or ""))
+        auth_mod.say(f"authenticator set up for '{me['name']}' from {_who()}")
+        activity.add("ok", "app", f"Authenticator set up for '{me['name']}'", "Settings -> Sign-In")
+        return jsonify(ok=True)
+
+    @app.post("/api/auth/totp/off")
+    def auth_totp_off():
+        _check_current(request.get_json(silent=True) or {})
+        me = _me()
+        if not me:
+            raise ValueError("Turn sign-in on first.")
+        AUTH.totp_off(me["name"])
+        auth_mod.say(f"authenticator removed for '{me['name']}' from {_who()}")
+        activity.add("ok", "app", f"Authenticator removed for '{me['name']}'", "Settings -> Sign-In")
+        return jsonify(ok=True)
+
+    @app.post("/api/auth/remote")
+    def auth_remote():
+        body = request.get_json(silent=True) or {}
         _check_current(body)
-        AUTH.set_password(pw)
-        what = "App sign-in password changed" if was_on else "App sign-in turned on"
-        auth_mod.say(f"{what} by {_who()} - every other browser is signed out")
-        activity.add("ok", "app", what, "every other browser is signed out")
-        r = jsonify(ok=True)
-        AUTH.issue(r, _secure())                       # this browser stays signed in
-        return r
+        AUTH.set_remote_admin(bool(body.get("on")))
+        what = "Admin sign-in from the internet turned " + ("on (authenticator code required)" if body.get("on") else "off")
+        auth_mod.say(f"{what} by {_me()['name']} from {_who()}")
+        activity.add("ok", "app", what, "Settings -> Sign-In")
+        return jsonify(ok=True)
 
     @app.post("/api/auth/off")
     def auth_off():
-        _check_current(request.get_json() or {})
+        _check_current(request.get_json(silent=True) or {})
         AUTH.turn_off()
         auth_mod.say(f"App sign-in turned off by {_who()}")
         activity.add("ok", "app", "App sign-in turned off", "anyone who can reach RouterDash can use it")
@@ -1790,10 +2033,23 @@ def create_app(port: int) -> Flask:
 
     @app.get("/api/tplink/device/apps")
     def tp_device_apps():
-        """Only the apps one device used (one router read): the Network Map's popup."""
+        """The apps one device used: its top 5 (one router read - the Network Map's popup), or with full=1 every app
+        named in any hour / day of the period (one read per busy hour or day; kept 5 minutes)."""
         mac, period = _mac_arg(request.args.get("mac")), _period_arg(request.args.get("period", "today"))
+        if request.args.get("full") != "1":
+            with tplink_client().session() as t:
+                return jsonify(t.device_apps(mac, period))
+        key = (mac, period)
+        hit = _apps_full.get(key)
+        if hit and time.time() - hit[0] < 300 and request.args.get("fresh") != "1":
+            return jsonify(hit[1])
         with tplink_client().session() as t:
-            return jsonify(t.device_apps(mac, period))
+            r = t.device_apps(mac, period, full=True)
+        r["t"] = time.time()
+        _apps_full[key] = (r["t"], r)
+        return jsonify(r)
+
+    _apps_full: dict = {}
 
     @app.get("/api/traffic/all")
     def traffic_all():
@@ -1809,36 +2065,6 @@ def create_app(port: int) -> Flask:
         finally:
             prog.update(running=False, done=prog["total"])
         return jsonify(_usage_all[period])
-
-    @app.get("/api/traffic/unknown-sources")
-    def unknown_sources():
-        """Likely sources of "Not recognised" traffic (see streams.py): one device (mac) or the whole home."""
-        a = request.args
-        mac = norm_mac(a.get("mac", "")) or None
-        now, period = time.time(), a.get("period", "today")
-        lt = time.localtime(now)
-        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
-        since = {"week": now - 7 * 86400, "month": now - 30 * 86400}.get(period, midnight)
-        known = [x for x in (a.get("known") or "").split("|") if x][:80]
-        try:
-            servers = _ag_pick("all")
-        except ValueError as e:
-            return jsonify(error=str(e)), 400
-        terms = sorted({t for _, ts, _ in streams.SERVICES for t in ts})
-
-        def per_server(c):
-            return {term: [q["t"] for q in c.querylog(1000, term) if q["t"] >= since - streams.LEAD] for term in terms}
-        hits: dict = {}
-        errors = []
-        for s, res, err in _ag_each(servers, per_server):
-            if err:
-                errors.append(err)
-                continue
-            for term, ts in (res or {}).items():
-                hits.setdefault(term, []).extend(ts)
-        out = streams.estimate(mac, since, lambda term: hits.get(term, []), known)
-        out.update(recorded_since=streams.recorded_since(), since=since, errors=errors)
-        return jsonify(out)
 
     @app.get("/api/traffic/all/progress")
     def traffic_all_progress():

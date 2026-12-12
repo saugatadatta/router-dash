@@ -557,7 +557,7 @@ async function loadSummary(fresh = false, first = false, only = null) {
     const s = await api("/api/summary" + (fresh ? `?fresh=1${only ? `&only=${only}` : ""}` : ""));
     state.summary = s;
     renderAll();
-    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span>${authOutBtn()}`;
+    $("#side-foot").innerHTML = `<span>${ico("clock")} Updated ${new Date(s.time * 1000).toLocaleTimeString()}</span>`;
     renderChips({ tplink: { state: s.tplink?.error ? "error" : "done", took: s.timing?.tplink }, jio: { state: s.jio?.pending ? "reading" : s.jio?.error ? "error" : "done", took: s.timing?.jio } });
     if (fresh && !first) toast(only === "tplink" ? "TP-Link Router refreshed" : "Both routers refreshed");
     if (s.jio?.pending) { clearTimeout(state.summaryRetry); state.summaryRetry = setTimeout(() => loadSummary(), 1500); }   // TP-Link is in; the Jio Gateway is still signing in
@@ -3568,66 +3568,161 @@ function setTabShow() {
 // ---- App Sign-In (Settings) ---------------------------------------------------------------------------
 async function loadAuthState() {
   try { state.auth = await api("/api/auth"); } catch (_) { state.auth = null; }
-  const f = $("#side-foot .side-out"), want = !!state.auth?.enabled;
-  if (!!f !== want && $("#side-foot span")) { f?.remove(); if (want) $("#side-foot").insertAdjacentHTML("beforeend", authOutBtn()); fillIcons($("#side-foot")); }
+  const f = $("#head-out"), want = !!state.auth?.enabled, box = $(".head-right");
+  if (!!f !== want && box) { f?.remove(); if (want) { box.insertAdjacentHTML("beforeend", authOutBtn()); fillIcons(box); } }
+  demoMode();
 }
-const authOutBtn = () => (state.auth?.enabled ? `<button class="side-out" type="button" data-act="auth-out">${ico("signout")}Sign Out</button>` : "");
+const authOutBtn = () => (state.auth?.enabled ? `<button class="btn icon head-out" id="head-out" type="button" data-act="auth-out" aria-label="Sign Out" data-tip="Sign Out">${ico("signout")}</button>` : "");
+
+/* Demo accounts: simulated data only (the server never runs a real handler for them). Settings is hidden, and a banner
+   says the data is simulated and counts down the visitor's 5 minutes. */
+let demoTimer = null;
+function demoMode() {
+  const me = state.auth?.me, on = me?.role === "demo";
+  document.body.classList.toggle("is-demo", on);
+  if (!on) { $("#demo-bar")?.remove(); clearInterval(demoTimer); return; }
+  if (state.tab === "settings") showTab("overview");
+  let left = state.auth.demo?.left ?? 300;
+  if (!$("#demo-bar")) {
+    $("#content").insertAdjacentHTML("afterbegin", `<div class="demo-bar" id="demo-bar" role="status">
+      <span class="demo-ic">${ico("info")}</span>
+      <p><b>Live demo with simulated data.</b> Every device, address and number here is made up. Nothing can be changed.</p>
+      <span class="demo-left"><span id="demo-left"></span> left</span></div>`);
+    fillIcons($("#demo-bar"));
+  }
+  const show = () => { const s = Math.max(0, left); $("#demo-left").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  show(); clearInterval(demoTimer);
+  demoTimer = setInterval(() => { left -= 1; show(); if (left <= 0) { clearInterval(demoTimer); location.replace("/login"); } }, 1000);
+}
+
+const auDate = (t) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
 async function loadAuthSettings() {
   const host = $("#auth-settings"); if (!host) return;
   await loadAuthState();
   const a = state.auth;
   if (!a) { host.innerHTML = ""; return; }
-  const since = a.since ? new Date(a.since * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
-  host.innerHTML = card("lock", "App Sign-In", a.enabled ? `
+  const seen = a.seen ? `<p class="au-seen">${ico(a.seen.home ? "home" : "globe")}This browser reaches RouterDash from <b class="mono">${esc(a.seen.ip)}</b>,
+    which counts as ${a.seen.home ? "your home network or VPN" : "<b>the internet</b>"}.</p>` : "";
+  if (!a.enabled) {
+    host.innerHTML = card("lock", "Sign-In", `
+      <div class="au">
+        <div class="au-state off"><span class="au-mark">${ico("lock")}</span>
+          <div><b>Off</b><span>Anyone who can open RouterDash's address can use it</span></div></div>
+        <p class="hint au-lede">Create an Admin account to ask for a username and password in every browser. Passwords are kept
+          only as scrypt hashes, sign-ins are signed with HMAC-SHA256, and ${a.max_fails} failed tries in a row lock that
+          address for ${a.lock_min} min. Every refused attempt is logged in the console.</p>
+        ${seen}
+        <div class="row au-acts"><button class="btn primary" type="button" data-act="auth-add">${ico("lock")}Create Admin Account</button></div>
+      </div>`, chip("", "off"));
+    fillIcons(host); return;
+  }
+  const me = a.me || {}, d = a.demo || {};
+  const rows = (a.users || []).map((u) => {
+    const isMe = u.name.toLowerCase() === (me.name || "").toLowerCase();
+    return `<tr><td><b>${esc(u.name)}</b>${isMe ? ` <span class="muted">(you)</span>` : ""}</td>
+      <td>${u.role === "admin" ? chip("ok", "Admin") : chip("", "Demo")}</td>
+      <td>${u.role === "admin" ? (u.totp ? `<span class="au-ok">${ico("check")}On</span>` : `<span class="muted">Off</span>`) : `<span class="muted">Not used</span>`}</td>
+      <td class="muted">${esc(auDate(u.since))}</td>
+      <td class="au-row-acts"><button class="btn icon small" type="button" data-act="auth-pw" data-v="${esc(u.name)}" aria-label="Change ${esc(u.name)}'s password" data-tip="Change password">${ico("key")}</button>
+        ${isMe ? "" : `<button class="btn icon small danger" type="button" data-act="auth-del" data-v="${esc(u.name)}" aria-label="Delete ${esc(u.name)}" data-tip="Delete account">${ico("trash")}</button>`}</td></tr>`;
+  }).join("");
+  const demoNow = d.active ? `A visitor is exploring the demo: <b>${Math.ceil((d.left || 0) / 60)} min</b> left${d.waiting ? `, <b>${d.waiting}</b> waiting` : ""}.`
+    : d.waiting ? `<b>${d.waiting}</b> waiting.` : "Nobody is using the demo right now.";
+  const hasDemo = (a.users || []).some((u) => u.role === "demo");
+  host.innerHTML = card("lock", "Sign-In", `
     <div class="au">
       <div class="au-state on"><span class="au-mark">${ico("lock")}</span>
-        <div><b>On</b><span>Since ${esc(since)} · every browser needs the password</span></div></div>
-      <dl class="au-facts">
-        <div><dt>Password</dt><dd>Kept only as a scrypt hash. It can't be read back, even by you.</dd></div>
-        <div><dt>Sign-ins</dt><dd>Last ${a.lifetime_days} days per browser. Changing the password signs every other browser out.</dd></div>
-        <div><dt>Wrong passwords</dt><dd>${a.max_fails} in a row locks that address for ${a.lock_min} min. Every refused attempt is logged in the console.</dd></div>
-      </dl>
-      <div class="row au-acts"><button class="btn" type="button" data-act="auth-change">${ico("key")}Change Password</button>
+        <div><b>On</b><span>Signed in as <b>${esc(me.name || "?")}</b> · every browser needs a username and password</span></div></div>
+      ${seen}
+      <div class="au-tbl"><table class="au-users"><thead><tr><th>Username</th><th>Role</th><th>Authenticator</th><th>Added</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+      <div class="row au-acts"><button class="btn primary" type="button" data-act="auth-add">${ico("plus")}Add Account</button>
+        ${me.totp ? `<button class="btn" type="button" data-act="auth-totp-off">${ico("x")}Remove My Authenticator</button>`
+                  : `<button class="btn" type="button" data-act="auth-totp">${ico("key")}Set Up My Authenticator</button>`}
         <button class="btn" type="button" data-act="auth-out">${ico("signout")}Sign Out</button>
-        <button class="btn danger" type="button" data-act="auth-off">${ico("x")}Turn Off</button></div>
-    </div>` : `
-    <div class="au">
-      <div class="au-state off"><span class="au-mark">${ico("lock")}</span>
-        <div><b>Off</b><span>Anyone who can open RouterDash's address can use it</span></div></div>
-      <p class="hint au-lede">Turn this on to ask for a password in every browser. The password is kept only as a scrypt hash,
-        sign-ins are signed with HMAC-SHA256, and ${a.max_fails} wrong passwords in a row lock that address for ${a.lock_min} min.
-        Every refused attempt is logged in the console.</p>
-      <div class="row au-acts"><button class="btn primary" type="button" data-act="auth-on">${ico("lock")}Turn On Sign-In</button></div>
-    </div>`, a.enabled ? chip("ok", "on") : chip("", "off"));
+        <button class="btn danger" type="button" data-act="auth-off">${ico("x")}Turn Off Sign-In</button></div>
+      <div class="au-sec">
+        <div class="au-sec-head"><div><h4>Admin Sign-In From the Internet</h4>
+          <p>${a.remote_admin ? "On. Admin accounts can sign in from anywhere, with their password <b>and</b> a code from their authenticator app."
+            : "Off. Admin accounts sign in only from your home network or VPN, even with the right password."}</p></div>
+          <button class="btn${a.remote_admin ? "" : " primary"}" type="button" data-act="auth-remote" data-v="${a.remote_admin ? "0" : "1"}"${!a.remote_admin && !me.totp ? " disabled" : ""}>${a.remote_admin ? "Turn Off" : "Turn On"}</button></div>
+        ${!a.remote_admin && !me.totp ? `<p class="hint">Set up your authenticator first: it's required for every Admin sign-in from outside.</p>` : ""}
+      </div>
+      <div class="au-sec">
+        <div class="au-sec-head"><div><h4>Demo Accounts</h4>
+          <p>Demo accounts see a complete dashboard with <b>simulated data only</b>, never your real network, and can't change anything.
+            One visitor at a time for ${a.demo_minutes} minutes, first come first served; then that address waits ${a.demo_wait_hours} hours.</p></div></div>
+        <p class="au-demo-now">${hasDemo ? demoNow : "Add an account with the Demo role to share the demo."}</p>
+      </div>
+      <dl class="au-facts">
+        <div><dt>Passwords</dt><dd>Kept only as scrypt hashes. They can't be read back, even by you.</dd></div>
+        <div><dt>Sign-ins</dt><dd>Admin sign-ins last ${a.lifetime_days} days per browser. Changing a password signs that account out everywhere.</dd></div>
+        <div><dt>Failed tries</dt><dd>${a.max_fails} in a row lock that address for ${a.lock_min} min. Every refused attempt is logged in the console.</dd></div>
+      </dl>
+    </div>`, chip("ok", "on"));
   fillIcons(host);
 }
-function authDialog(kind) {
-  const min = state.auth?.min_len || 10;
-  const pwField = (name, label, ac) => `<label>${label} <input name="${name}" type="password" autocomplete="${ac}" minlength="${name === "current" ? 1 : min}" maxlength="128" required></label>`;
-  const warn = `<div class="au-warn">${ico("alert")}<div><b>There's no way to recover this password.</b>
-      If you forget it, you're locked out of RouterDash. Keep it in a password manager or write it down somewhere safe.</div></div>
-    <label class="checkline"><input type="checkbox" name="ack" required> <span>I'll remember it. I understand there's no recovery.</span></label>`;
-  const after = async () => { await loadAuthSettings(); };
-  if (kind === "on") formDialog({ title: "Turn On Sign-In", ok: "Turn On",
-    body: `${pwField("new", "Password", "new-password")}${pwField("confirm", "Confirm password", "new-password")}
-      <p class="hint">At least ${min} characters. A few unrelated words make a strong one.</p>${warn}`,
+const auPw = (name, label, ac) => `<label>${label} <input name="${name}" type="password" autocomplete="${ac}" minlength="${name === "current" ? 1 : (state.auth?.min_len || 10)}" maxlength="128" required></label>`;
+const auWarn = `<div class="au-warn">${ico("alert")}<div><b>There's no way to recover a password.</b>
+    If the only Admin password is forgotten, you're locked out of RouterDash. Keep it in a password manager.</div></div>
+  <label class="checkline"><input type="checkbox" name="ack" required> <span>I'll keep it safe. I understand there's no recovery.</span></label>`;
+function authDialog(kind, name) {
+  const a = state.auth || {}, min = a.min_len || 10, after = async () => { await loadAuthSettings(); };
+  const yours = auPw("current", "Your current password", "current-password");
+  if (kind === "add" && !a.enabled) formDialog({ title: "Create Admin Account", ok: "Create and Turn On",
+    body: `<label>Username <input name="name" autocomplete="username" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{1,31}" required></label>
+      ${auPw("password", "Password", "new-password")}${auPw("confirm", "Confirm password", "new-password")}
+      <p class="hint">At least ${min} characters. Admin accounts sign in only from your home network or VPN unless you allow the internet later.</p>${auWarn}`,
     onSubmit: async (d) => {
-      if (d.new !== d.confirm) throw new Error("The two passwords don't match.");
-      await api("/api/auth/password", { new: d.new, confirm: d.confirm }); await after();
-      return "Sign-in is on. Other browsers now need the password";
+      if (d.password !== d.confirm) throw new Error("The two passwords don't match.");
+      await api("/api/auth/users", { action: "add", name: d.name, password: d.password, confirm: d.confirm }); await after();
+      return "Sign-in is on. Other browsers now need a username and password";
     } });
-  else if (kind === "change") formDialog({ title: "Change Sign-In Password", ok: "Change",
-    body: `${pwField("current", "Current password", "current-password")}${pwField("new", "New password", "new-password")}${pwField("confirm", "Confirm new password", "new-password")}
-      <p class="hint">At least ${min} characters. Every other browser is signed out.</p>${warn}`,
+  else if (kind === "add") formDialog({ title: "Add Account", ok: "Add",
+    body: `<label>Username <input name="name" autocomplete="off" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{1,31}" required></label>
+      <label>Role <select name="role"><option value="demo">Demo: simulated data only, read-only, 5-minute turns</option><option value="admin">Admin: full access</option></select></label>
+      ${auPw("password", "Password", "new-password")}${auPw("confirm", "Confirm password", "new-password")}${yours}
+      <p class="hint">Letters, digits, dots, dashes or underscores. At least ${min} characters for the password.</p>${auWarn}`,
     onSubmit: async (d) => {
-      if (d.new !== d.confirm) throw new Error("The two new passwords don't match.");
-      await api("/api/auth/password", { current: d.current, new: d.new, confirm: d.confirm }); await after();
-      return "Password changed. Other browsers are signed out";
+      if (d.password !== d.confirm) throw new Error("The two passwords don't match.");
+      await api("/api/auth/users", { action: "add", name: d.name, role: d.role, password: d.password, confirm: d.confirm, current: d.current }); await after();
+      return `Account ${d.name} added`;
     } });
-  else formDialog({ title: "Turn Off Sign-In", ok: "Turn Off", danger: true, small: true,
-    body: `${pwField("current", "Current password", "current-password")}
-      <p class="hint">Anyone who can open RouterDash's address will be able to use it again.</p>`,
-    onSubmit: async (d) => { await api("/api/auth/off", { current: d.current }); await after(); return "Sign-in is off"; } });
+  else if (kind === "pw") formDialog({ title: `Change Password for ${name}`, ok: "Change",
+    body: `${auPw("password", "New password", "new-password")}${auPw("confirm", "Confirm new password", "new-password")}${yours}
+      <p class="hint">At least ${min} characters. ${esc(name)} is signed out everywhere.</p>${auWarn}`,
+    onSubmit: async (d) => {
+      if (d.password !== d.confirm) throw new Error("The two new passwords don't match.");
+      await api("/api/auth/users", { action: "password", name, password: d.password, confirm: d.confirm, current: d.current }); await after();
+      return "Password changed";
+    } });
+  else if (kind === "del") formDialog({ title: `Delete ${name}`, ok: "Delete", danger: true, small: true,
+    body: `${yours}<p class="hint">${esc(name)} is signed out at once and can't sign in again.</p>`,
+    onSubmit: async (d) => { await api("/api/auth/users", { action: "delete", name, current: d.current }); await after(); return `${name} deleted`; } });
+  else if (kind === "remote") {
+    const on = name === "1";
+    formDialog({ title: on ? "Allow Admin Sign-In From the Internet" : "Admin Sign-In From Home Only", ok: on ? "Turn On" : "Turn Off", small: true,
+      body: `${yours}<p class="hint">${on ? "Admin accounts will be able to sign in from anywhere, always with their password and a code from their authenticator app. Admins without an authenticator still can't sign in from outside."
+        : "Admin browsers outside your home network or VPN are signed out at once."}</p>`,
+      onSubmit: async (d) => { await api("/api/auth/remote", { on, current: d.current }); await after(); return on ? "Admin sign-in from the internet is on" : "Admin sign-in is home-only"; } });
+  } else if (kind === "totp-off") formDialog({ title: "Remove My Authenticator", ok: "Remove", danger: true, small: true,
+    body: `${yours}<p class="hint">You won't be able to sign in from outside your home network until you set one up again.</p>`,
+    onSubmit: async (d) => { await api("/api/auth/totp/off", { current: d.current }); await after(); return "Authenticator removed"; } });
+  else if (kind === "totp") formDialog({ title: "Set Up My Authenticator", ok: "Continue", small: true,
+    body: `${yours}<p class="hint">Next you'll scan a QR code with an authenticator app such as Microsoft Authenticator, Google Authenticator or 1Password.</p>`,
+    onSubmit: async (d) => {
+      const t = await api("/api/auth/totp/start", { current: d.current });
+      setTimeout(() => totpScan(t), 0);
+      return "";
+    } });
+}
+function totpScan(t) {
+  formDialog({ title: "Scan With Your Authenticator App", ok: "Confirm",
+    body: `<div class="au-qr"><img alt="QR code for your authenticator app" src="data:image/svg+xml;utf8,${encodeURIComponent(t.qr)}">
+        <div><p>Scan this code in your authenticator app, then type the 6-digit code it shows.</p>
+          <p class="hint">Can't scan? Add an account by hand with this key:</p><p class="mono au-key">${esc(t.secret)}</p></div></div>
+      <label>Code from the app <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]{6,7}" required></label>`,
+    onSubmit: async (d) => { await api("/api/auth/totp/confirm", { code: d.code }); await loadAuthSettings(); return "Authenticator set up"; } });
 }
 
 /* Password generator in each "Change router password" form. Made in the browser (crypto.getRandomValues), shown only;
@@ -4005,9 +4100,15 @@ $("#content").addEventListener("click", async (e) => {
     case "logs-clear": if (await confirmBox("Clear activity log", "Remove all RouterDash activity entries?", "Clear", true)) run(async () => { await api("/api/logs/clear", {}); await loadLogs(); }); break;
     case "test": run(async () => { const r = await api("/api/test", { router: b.dataset.router }); toast(r.ok ? "Login works" : r.message, !r.ok); }); break;
     case "set-tab": state.setTab = b.dataset.v; try { localStorage.setItem("rd-set-tab", state.setTab); } catch (_) {} setTabShow(); break;
-    case "auth-on": authDialog("on"); break;
-    case "auth-change": authDialog("change"); break;
-    case "auth-off": authDialog("off"); break;
+    case "auth-add": authDialog("add"); break;
+    case "auth-pw": authDialog("pw", b.dataset.v); break;
+    case "auth-del": authDialog("del", b.dataset.v); break;
+    case "auth-remote": authDialog("remote", b.dataset.v); break;
+    case "auth-totp": authDialog("totp"); break;
+    case "auth-totp-off": authDialog("totp-off"); break;
+    case "auth-off": formDialog({ title: "Turn Off Sign-In", ok: "Turn Off", danger: true, small: true,
+      body: `${auPw("current", "Your current password", "current-password")}<p class="hint">Every account is deleted, and anyone who can open RouterDash's address will be able to use it again.</p>`,
+      onSubmit: async (d) => { await api("/api/auth/off", { current: d.current }); await loadAuthSettings(); return "Sign-in is off"; } }); break;
     case "auth-out": run(async () => { await api("/api/auth/logout", {}); location.replace("/login"); }); break;
   }
 });
@@ -4717,45 +4818,14 @@ function appRows(list, total) {
     ${a.categories?.length ? `<span class="muted small cat">${esc(appCats(a))}</span>` : ""}<span class="share">${pctOf(a.bytes, total)}</span></span>
     <div class="track">${splitBar(a, max)}<span class="val">${fmtBytes(a.bytes)}</span></div></div>`).join("");
 }
-const unknownRow = (unk, total, src) => unk.bytes ? `<div class="unkrow"><span><i class="sw su"></i>Not recognised</span><span class="muted small">${pctOf(unk.bytes, total)} of the total</span><b>${fmtBytes(unk.bytes)}</b></div>
-    ${src ? unkSrcSlot(src) : ""}<p class="hint">The router couldn't name this traffic. It's often VPNs, QUIC or other encrypted connections.</p>` : "";
-// Likely sources of "Not recognised" traffic: streaming services the home looked up (AdGuard) while the device was busy.
-// An estimate; the answer is kept for 2 minutes so the page's live re-renders don't ask again every few seconds.
-const unkSrc = new Map();
-const unkSrcSlot = ({ mac = "", period = "today", known = [] }) =>
-  `<p class="unk-src" data-mac="${esc(mac)}" data-period="${esc(period)}" data-known="${esc(known.join("|"))}"></p>`;
-function unkSrcText(r, mac) {
-  const svc = r.services || [], who = mac ? "this device" : "a device";
-  const since = r.recorded_since ? new Date(r.recorded_since * 1000) : null;
-  const sinceTxt = since ? since.toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
-  if (svc.length) {
-    const top = svc.slice(0, 4).map((x) => `<b>${esc(x.name)}</b>${x.share ? ` <span class="muted">${Math.round(x.share * 100)}%</span>` : ""}`).join(" · ");
-    return `<span class="lbl">Likely</span>${top}<span class="why">Estimate: these streaming services were looked up while ${who} was moving a lot of data.${since && r.since < r.recorded_since ? ` Counted from ${esc(sinceTxt)}.` : ""}</span>`;
-  }
-  if (!r.busy?.sessions) return `<span class="why">No busy periods recorded${mac ? " for this device" : ""} yet${sinceTxt ? `; RouterDash has been noting them since ${esc(sinceTxt)}` : ""}. Likely sources show here after the next stream.</span>`;
-  return `<span class="why">No streaming-service lookups lined up with ${who}'s busy times${r.errors?.length ? " (AdGuard couldn't be read)" : ""}.</span>`;
-}
-async function unkSrcFill(el) {
-  el.dataset.done = "1";
-  const { mac, period, known } = el.dataset, key = `${mac}|${period}|${known}`;
-  let hit = unkSrc.get(key);
-  if (!hit || Date.now() - hit.t > 120000) {
-    hit = { t: Date.now(), p: api(`/api/traffic/unknown-sources?mac=${encodeURIComponent(mac)}&period=${encodeURIComponent(period)}&known=${encodeURIComponent(known)}`) };
-    unkSrc.set(key, hit);
-    hit.p.catch(() => {});                       // a failed answer is also kept 2 minutes, so live re-renders don't retry it
-  }
-  el.innerHTML = `<span class="why">Looking for likely sources…</span>`;
-  try { const r = await hit.p; if (el.isConnected) el.innerHTML = unkSrcText(r, mac); }
-  catch (e) { if (el.isConnected) el.innerHTML = `<span class="why">Couldn't estimate the sources: ${esc(e.message)}</span>`; }
-}
-new MutationObserver(() => document.querySelectorAll(".unk-src:not([data-done])").forEach(unkSrcFill))
-  .observe(document.body, { childList: true, subtree: true });
+const unknownRow = (unk, total) => unk.bytes ? `<div class="unkrow"><span><i class="sw su"></i>Not recognised</span><span class="muted small">${pctOf(unk.bytes, total)} of the total</span><b>${fmtBytes(unk.bytes)}</b></div>
+    <p class="hint">The router couldn't name this traffic. It's often VPNs, QUIC or other encrypted connections.</p>` : "";
 const downUpKey = `<span class="muted small"><i class="sw s1"></i> down <i class="sw s1 up"></i> up</span>`;
 function topAppsCard(ap) {
   if (!ap) return card("apps", "Top apps", `<p class="muted">Reading app statistics…</p>`, "", "stale");
   const list = ap.top_apps || [], unk = ap.unknown || { bytes: 0 };
   return card("apps", "Top apps", list.length || unk.bytes
-    ? `<div class="hbars">${appRows(list, ap.total)}</div>${unknownRow(unk, ap.total, { period: state.traffic.period, known: list.map((x) => x.name) })}<p class="hint">The router lists its top ${list.length + (unk.bytes ? 1 : 0)} only. Click an app to see which devices used it.</p>`
+    ? `<div class="hbars">${appRows(list, ap.total)}</div>${unknownRow(unk, ap.total)}<p class="hint">The router lists its top ${list.length + (unk.bytes ? 1 : 0)} only. Click an app to see which devices used it.</p>`
     : `<div class="empty">No app data for this period yet</div>`, list.length ? `${downUpKey}${allBtn("apps")}` : "");
 }
 function topDevicesCard(tr) {
@@ -4769,10 +4839,9 @@ function topDevicesCard(tr) {
   const list = tr.top_devices, max = Math.max(1, ...list.map((d) => d.bytes));
   return card("users", "Top devices", list.length ? `<div class="hbars">${list.map((d) => `<div class="hbar app"><span class="name">
       <button class="linkbtn" data-act="dv-open" data-mac="${esc(d.mac)}" title="Details for ${esc(d.name || d.mac)}"><span class="nm">${esc(d.name || d.mac)}</span></button>
-      ${d.type ? `<span class="muted small cat">${esc(d.type)}</span>` : ""}<span class="share">${pctOf(d.bytes, tr.total)}</span>
-      <button class="btn small dvbtn" data-act="dv-open" data-mac="${esc(d.mac)}" title="Usage, apps and controls for ${esc(d.name || d.mac)}">${ico("chart")}Details</button></span>
+      ${d.type ? `<span class="muted small cat">${esc(d.type)}</span>` : ""}<span class="share">${pctOf(d.bytes, tr.total)}</span></span>
       <div class="track">${splitBar(d, max)}<span class="val">${fmtBytes(d.bytes)}</span></div></div>`).join("")}</div>
-      <p class="hint">The router lists its top ${list.length}. Details shows a device's usage, apps and controls.</p>` : `<div class="empty">No per-device data yet</div>`,
+      <p class="hint">The router lists its top ${list.length}. Click a device for its usage, apps and controls.</p>` : `<div class="empty">No per-device data yet</div>`,
     list.length ? `${downUpKey}${allBtn("devices")}` : allBtn("devices"));
 }
 /* Which devices used one app (the router lists its top 5) - opened from an app's name. */
@@ -4863,8 +4932,9 @@ function renderDevice() {
     </div>
     <div class="g3 mt ${stale}">
       ${card("apps", "Apps Used", apps.apps.length || apps.unknown.bytes
-        ? `<div class="hbars">${appRows(apps.apps, u.total)}</div>${unknownRow(apps.unknown, u.total, { mac: dv.mac, period: dv.period, known: apps.apps.map((x) => x.name) })}<p class="hint">The router lists each device's top ${apps.apps.length + (apps.unknown.bytes ? 1 : 0)} only.</p>`
-        : `<div class="empty">No app data for this device in this period</div>`, apps.apps.length ? downUpKey : "")}
+        ? `<div class="hbars">${appRows(apps.apps, u.total)}</div>${unknownRow(apps.unknown, u.total)}<p class="hint">The router's top ${apps.apps.length} for this period. All Apps lists every app it named for this device, hour by hour.</p>`
+        : `<div class="empty">No app data for this device in this period</div>`,
+        apps.apps.length ? `${downUpKey}<button class="btn small" data-act="dv-apps-all" title="Every app ${esc(name)} used, for today, 7 or 30 days">${ico("apps")}All Apps</button>` : "")}
       ${devLimitCard(r)}
       ${devAccessCard(r)}
     </div>`;
@@ -4974,6 +5044,7 @@ function uarEnsure() {
   return $("#uarep");
 }
 function openReport(opts = {}) {
+  uar.root = "";
   Object.assign(uar, opts);
   const d = uarEnsure();
   if (!d.open) { fillIcons(d); d.showModal(); }
@@ -5009,10 +5080,13 @@ function uarProgress(g) {
 function uarRender() {
   const r = uar.data[uar.period], top = uarTop();
   $$("#uar-view button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === uar.view)));
+  $("#uar-view").hidden = !!uarTop();                      // one device's apps or one app's devices: no Devices / Apps switch
+  $("#uar-t").textContent = uarTop() ? `Usage report for ${uarTop().name}` : "Usage report";
   $$("#uar-per button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.p === uar.period)));
   $("#uar-sub").innerHTML = uar.busy[uar.period] ? `${UAR_PER[uar.period][0]} · reading the TP-Link Router…`
     : `${UAR_PER[uar.period][0]} · ${r ? `read ${Date.now() / 1000 - r.t < 20 ? "just now" : esc(timeAgo(r.t))} from the TP-Link Router · ` : ""}<button type="button" class="linkbtn" data-uar="again">Read again</button>`;
-  $("#uar-note").textContent = top ? (top.kind === "app" ? "The router lists the top 5 devices for each app." : "The router lists each device's top 5 apps.")
+  $("#uar-note").textContent = top ? (top.kind === "app" ? "The router lists the top 5 devices for each app."
+      : `Every app the router named in any ${uar.period === "today" ? "hour" : "day"}. Its top 5 are exact; “at least” marks apps outside them, counted only for the ${uar.period === "today" ? "hours" : "days"} they made the top 5.`)
     : uar.view === "devices" ? "Click a device to see its apps. The icons are each device's top apps."
     : "The router names each device's top 5 apps only, so these totals are a minimum. Click an app to see which devices used it.";
   if (top) { uarDrill(top); return; }
@@ -5058,7 +5132,7 @@ function uarRows(list, kind, total) {
     return `<div class="uar-r" role="button" tabindex="0" ${data} title="${esc(isDev ? `${name}: its apps` : `Which devices used ${x.name}`)}">
       <span class="rk">${i + 1}</span><div class="who">${who}</div>${mid}
       <div class="barc"><div class="bar"><i class="dn" data-w="${dw}"></i><i class="up" data-w="${w - dw}"></i></div><div class="dirs">↓ ${fmtBytes(x.down)} · ↑ ${fmtBytes(x.up)}</div></div>
-      <div class="tot"><b>${fmtBytes(x.bytes)}</b><span>${pctOf(x.bytes, total) || ""}</span></div></div>`; }).join("");
+      <div class="tot"><b>${fmtBytes(x.bytes)}</b><span>${x.min ? "at least" : pctOf(x.bytes, total) || ""}</span></div></div>`; }).join("");
 }
 function uarHero(used, kind, known) {
   const total = used.reduce((s, x) => s + x.bytes, 0), down = used.reduce((s, x) => s + x.down, 0), up = used.reduce((s, x) => s + x.up, 0);
@@ -5097,16 +5171,17 @@ async function uarDrill(top) {
   const head = top.kind === "app"
     ? `<div class="dh">${appIcon({ name: top.name })}<div><div class="dt">${esc(top.name)}</div><div class="meta">${esc([got?.categories?.length ? uarGroup(got) : "", got ? `used on ${got.devices.length} ${got.devices.length === 1 ? "device" : "devices"} ${UAR_PER[period][1]}` : ""].filter(Boolean).join(" · "))}</div></div></div>`
     : `<div class="dh"><div><div class="dt">${esc(top.name)}</div><div class="meta">${esc(dv?.type || "")}${dv?.type ? " · " : ""}${(dv ? dv.online : uarOnline(top.mac)) ? `<span class="on">online</span>` : "offline"}</div></div></div>`;
-  const backBtn = `<button type="button" class="uar-back" data-uar="back">${ico("chevL")}${esc(back)}</button>`;
+  const backBtn = uar.root === "device" ? "" : `<button type="button" class="uar-back" data-uar="back">${ico("chevL")}${esc(back)}</button>`;
   if (!got || got.error || got.pending) {
-    box.innerHTML = `<section class="uar-hero drill">${backBtn}${head}${got?.error ? errCard(got.error) : `<p class="muted">Reading ${top.kind === "app" ? "which devices used it" : "its apps"}…</p><span class="sk s"></span>`}</section>`;
+    box.innerHTML = `<section class="uar-hero drill">${backBtn}${head}${got?.error ? errCard(got.error) : `<p class="muted">${top.kind === "app" ? "Reading which devices used it…" : "Reading its top apps…"}</p><span class="sk s"></span>`}</section>`;
     fillIcons(box);
     if (!got) {
       uar.drill[key] = { pending: true };
       try { uar.drill[key] = top.kind === "app" ? await api(`/api/traffic/app?appid=${encodeURIComponent(top.appid)}&period=${period}`)
-        : await api(`/api/tplink/device/apps?mac=${encodeURIComponent(top.mac)}&period=${period}`); }
+        : { ...await api(`/api/tplink/device/apps?mac=${encodeURIComponent(top.mac)}&period=${period}`), filling: true }; }
       catch (e) { uar.drill[key] = { error: e.message }; }
       if ($("#uarep").open && uarTop() === top && uar.period === period) uarRender();
+      if (uar.drill[key]?.filling) uarFill(key, top, period);
     }
     return;
   }
@@ -5114,13 +5189,20 @@ async function uarDrill(top) {
   const sum = (k) => list.reduce((s, x) => s + (x[k] || 0), 0) + (unk[k] || 0);
   const tot = dv ? { bytes: dv.bytes, down: dv.down, up: dv.up } : { bytes: sum("bytes"), down: sum("down"), up: sum("up") }, b = splitBytes(tot.bytes);
   box.innerHTML = `<section class="uar-hero drill">${backBtn}${head}
-      <div class="big"><span class="num">${b.v}<small>${b.u}</small></span><span class="what">${top.kind === "app" ? `by its top ${list.length} ${list.length === 1 ? "device" : "devices"}, ` : ""}${UAR_PER[period][1]}</span></div>
+      <div class="big"><span class="num">${b.v}<small>${b.u}</small></span><span class="what">${top.kind === "app" ? `by its top ${list.length} ${list.length === 1 ? "device" : "devices"}, ${UAR_PER[period][1]}` : `${UAR_PER[period][1]} across ${list.length} ${list.length === 1 ? "app" : "apps"}`}</span></div>
       <div class="dirs"><b>↓ ${fmtBytes(tot.down)}</b> download · <b>↑ ${fmtBytes(tot.up)}</b> upload</div></section>
     ${list.length ? `${uarCols(top.kind === "app" ? ["Device", "Type"] : ["App", "Group"])}<div id="uar-drill">${uarRows(list, top.kind === "app" ? "appdev" : "devapp", tot.bytes)}
-      ${unk.bytes ? `<div class="uar-r unk"><span class="rk"></span><div class="who"><div class="nm">Not recognised</div><div class="meta">VPNs, QUIC and other encrypted traffic</div></div><span></span><span></span><div class="tot"><b>${fmtBytes(unk.bytes)}</b><span>${pctOf(unk.bytes, tot.bytes)}</span></div></div>${unkSrcSlot({ mac: top.mac, period, known: list.map((x) => x.name) })}` : ""}</div>`
+      ${unk.bytes ? `<div class="uar-r unk"><span class="rk"></span><div class="who"><div class="nm">Not recognised</div><div class="meta">VPNs, QUIC and other encrypted traffic</div></div><span></span><span></span><div class="tot"><b>${fmtBytes(unk.bytes)}</b><span>${pctOf(unk.bytes, tot.bytes)}</span></div></div>` : ""}</div>`
       : `<div class="uar-empty">${top.kind === "app" ? "No device used it" : "No app data for this device"} ${UAR_PER[period][1]}.</div>`}
-    ${top.kind === "dev" ? `<div class="uar-dfoot"><button type="button" class="btn small" data-uar="device">${ico("router")}Open device page</button><span class="muted small">Speed limit, priority, isolation and blocking are there.</span></div>` : ""}`;
+    ${got.filling ? `<div class="uar-fill"><i></i>Looking for more apps in each ${period === "today" ? "hour" : "day"} of the period…</div>`
+      : got.fillErr ? `<div class="uar-fill err">Couldn't read the other apps: ${esc(got.fillErr)}</div>` : ""}
+    ${top.kind === "dev" && uar.root !== "device" ? `<div class="uar-dfoot"><button type="button" class="btn small" data-uar="device">${ico("router")}Open device page</button><span class="muted small">Speed limit, priority, isolation and blocking are there.</span></div>` : ""}`;
   fillIcons(box); uarWidths(box); box.scrollTop = 0;
+}
+async function uarFill(key, top, period) {
+  try { uar.drill[key] = await api(`/api/tplink/device/apps?mac=${encodeURIComponent(top.mac)}&period=${period}&full=1`); }
+  catch (e) { uar.drill[key] = { ...uar.drill[key], filling: false, fillErr: e.message }; }
+  if ($("#uarep").open && uarTop() === top && uar.period === period) uarRender();
 }
 function uarCsv() {
   const top = uarTop(), line = (r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",");
@@ -5185,6 +5267,7 @@ async function deviceAction(b) {
   const apply = (x) => { if (state.dev === dv) { dv.data = x; renderTraffic(); } };
   switch (a) {
     case "dv-back": state.dev = null; devSeq++; if (dv.from === "netmap") { showTab("netmap"); return true; } if (dv.from === "report") { renderTraffic(); openReport({}); return true; } renderTraffic(); window.scrollTo({ top: 0 }); return true;
+    case "dv-apps-all": openReport({ view: "devices", period: dv.period, q: "", root: "device", stack: [{ kind: "dev", mac: dv.mac, name }] }); return true;
     case "dv-period": dv.period = b.dataset.period; dv.data && (dv.loading = true); loadDevice(); return true;
     case "dv-limit-edit": if (r) devLimitDialog(r); return true;
     case "dv-limit-toggle": { const l = r.controls.limit;

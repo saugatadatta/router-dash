@@ -499,9 +499,10 @@ class TpLink:
                 "buckets": [{"total": self._kib(b.get("total")), "down": self._kib(b.get("downs")), "up": self._kib(b.get("ups"))}
                             for b in (d.get("traffic_list") or [])[:n]]}
 
-    def device_apps(self, mac: str, period: str) -> dict:
-        """The apps one device used in the period (the router lists its top 5), with categories."""
-        d = self.call("admin/traffic?form=top_list", "get_app_list", mac=_dash(mac), period_index="all", period_type=period) or {}
+    def _app_rows(self, mac: str, period: str, index) -> tuple[list, dict]:
+        """One top-5 app list (period_index "all", or one hour / day of the period), split into named apps and the
+        router's "unknown"."""
+        d = self.call("admin/traffic?form=top_list", "get_app_list", mac=_dash(mac), period_index=index, period_type=period) or {}
         cats = self.app_categories()
         apps, unk = [], {"bytes": 0, "down": 0, "up": 0}
         for a in d.get("app_list") or []:
@@ -511,7 +512,33 @@ class TpLink:
                 unk = {k: unk[k] + row[k] for k in unk}
             elif row["bytes"]:
                 apps.append(row)
-        return {"apps": sorted(apps, key=lambda x: -x["bytes"]), "unknown": unk}
+        return apps, unk
+
+    def device_apps(self, mac: str, period: str, full: bool = False) -> dict:
+        """The apps one device used in the period, with categories. The router names only its top 5 for a period, but
+        it also keeps a top 5 for each hour (today) or day (week, month) - what its own Traffic page shows when a bar
+        is clicked. full=True reads those too (one read per hour or day that had traffic) and adds up every app named
+        in any of them. The top 5 keep the router's exact totals; an app found only in the hourly / daily lists has
+        "min": True, since hours where it wasn't in the top 5 aren't counted."""
+        apps, unk = self._app_rows(mac, period, "all")
+        if not full:
+            return {"apps": sorted(apps, key=lambda x: -x["bytes"]), "unknown": unk}
+        exact = {a["appid"] or a["name"] for a in apps}
+        extra: dict = {}
+        usage = self.device_usage(mac, period)["buckets"]
+        read = 0
+        for i, b in enumerate(usage):
+            if not b["total"]:
+                continue
+            read += 1
+            for a in self._app_rows(mac, period, i)[0]:
+                k = a["appid"] or a["name"]
+                if k in exact:
+                    continue
+                x = extra.setdefault(k, dict(a, bytes=0, down=0, up=0, min=True))
+                x["bytes"] += a["bytes"]; x["down"] += a["down"]; x["up"] += a["up"]  # noqa: E702
+        return {"apps": sorted(apps + list(extra.values()), key=lambda x: -x["bytes"]), "unknown": unk, "full": True,
+                "top": len(apps), "parts_read": read}
 
     def usage_all(self, period: str, progress=None) -> dict:
         """Every device the router has traffic statistics for, with its use in the period, and every app the router
