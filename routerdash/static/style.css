@@ -2912,3 +2912,19 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
 .demo-bar .demo-count { padding: 4px 10px; }
 .demo-bar .demo-count b { font-size: 16px; }
 @media (max-width: 640px) { .demo-bar { flex-wrap: wrap; } .demo-bar p { flex-basis: calc(100% - 40px); } }
+
+/* ---- TP-Link page: Live Throughput card ---- */
+.tpt { display: flex; flex-direction: column; gap: 14px; height: 100%; }
+.tpt-figs { display: grid; grid-template-columns: 1fr 1fr; }
+.tpt-fig { min-width: 0; padding-right: 14px; }
+.tpt-fig.up { padding: 0 0 0 16px; border-left: 1px solid color-mix(in srgb, var(--text) 12%, transparent); }
+.tpt-k { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.tpt-k .dk { display: inline-flex; width: 16px; height: 16px; color: var(--series-1); font-style: normal; }
+.tpt-k .dk.up { color: var(--series-2); }
+.tpt-k .dk svg, .tpt-k .dk .ico { width: 16px; height: 16px; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+.tpt-fig .tile { padding: 0; background: none; border: 0; box-shadow: none; }
+.tpt-fig .value { margin-top: 4px; }
+.tpt-sub { margin-top: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tpt #spark-tp { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; }
+.tpt #spark-tp .spark-area { fill: var(--series-1); opacity: .12; }
+.tpt-foot { font-size: 11.5px; color: var(--faint); border-top: 1px solid var(--line); padding-top: 10px; font-variant-numeric: tabular-nums; }

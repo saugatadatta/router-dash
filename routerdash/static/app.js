@@ -1018,10 +1018,11 @@ function renderTplink(tp) {
       <div class="duo ld-duo"><div><div class="ld-k"><i class="sw s1"></i><span id="live-cpu-t">CPU ${tp.cpu ?? "?"}%</span></div><div class="meter s1"><i id="live-cpu" data-w="${tp.cpu || 0}"></i></div></div>
       <div><div class="ld-k"><i class="sw s2"></i><span id="live-mem-t">Memory ${tp.mem ?? "?"}%</span></div><div class="meter s2 ${tp.mem > 85 ? "warn" : ""}"><i id="live-mem" data-w="${tp.mem || 0}"></i></div></div></div>
       <div class="spark tall nolegend" id="spark-load"></div>`, `<span class="rchip done live"><span class="dot"></span>live</span>`)}
-    ${card("activity", "Live Throughput", `<div class="duo"><div><div class="ld-k"><i class="sw s1"></i>Download</div><div class="tile"><div class="value" id="live-down">${fmtMbps(tp.speed.down_bps)}<span class="unit">Mbps</span></div></div></div>
-      <div><div class="ld-k"><i class="sw s2"></i>Upload</div><div class="tile"><div class="value" id="live-up">${fmtMbps(tp.speed.up_bps)}<span class="unit">Mbps</span></div></div></div></div>
+    ${card("activity", "Live Throughput", `<div class="tpt">
+      <div class="tpt-figs">${[["dn", "down", "Download", "live-down", tp.speed.down_bps], ["up", "up", "Upload", "live-up", tp.speed.up_bps]].map(([k, ic, name, id, v]) =>
+        `<div class="tpt-fig ${k}"><div class="tpt-k"><i class="dk ${k}">${ico(ic)}</i>${name}</div><div class="tile"><div class="value" id="${id}">${fmtMbps(v)}<span class="unit">Mbps</span></div></div><div class="tpt-sub" id="tpt-${k}"></div></div>`).join("")}</div>
       <div class="spark tall nolegend" id="spark-tp"></div>
-      <p class="hint" id="live-tp-hint">Updates every 5 s while this page is open.</p>`, `<span class="rchip done live" id="live-badge-tp"><span class="dot"></span>live</span>`)}
+      <div class="tpt-foot" id="live-tp-hint"></div></div>`, `<span class="rchip done live" id="live-badge-tp"><span class="dot"></span>live</span>`)}
     ${card("globe", "Internet side (WAN)", kv([["IPv4", tp.wan.ipv4, 1], ["Gateway", tp.wan.gateway, 1], ["DNS", tp.wan.dns.join(", "), 1], ["Type", tp.wan.type], ["WAN MAC", tp.wan.mac, 1], ["Uptime", fmtUptime(tp.wan.uptime_s)]]))}
     ${card("link", "IPv6", kv([["Status", tp.wan.ipv6_enabled ? "on" : "off"], ["Address", tp.wan.ipv6 || "none", 1], ["Gateway", tp.wan.ipv6_gateway, 1], ["Type", tp.wan.ipv6_type], ["Prefix delegation", pd], ["LAN IPv6", tp.lan_ipv6.prefix || "none (IPv4 only)"]]))}
     ${card("lock", "Secure DNS", `${kv([["Protocol", sd.mode === "dot" ? "DNS over TLS (DoT)" : sd.mode === "doh" ? "DNS over HTTPS (DoH)" : "off"],
@@ -4309,6 +4310,19 @@ function pbTplink() {
   for (const [id, kind] of [["spark-tp", "thru"], ["spark-load", "load"]]) {
     const el = $("#" + id); if (el && !el.matches(":hover")) { const { arr, w } = pbWin(600, kind === "load"); sparkline(el, arr, kind, w); }
   }
+  tptPaint();
+}
+/* TP-Link page, Live Throughput: peak and average of each direction over the graph's 10 minutes, and its scale. */
+function tptPaint() {
+  const foot = $("#live-tp-hint"); if (!foot) return;
+  const last = live.samples[live.samples.length - 1]; if (!last) return;
+  const arr = live.samples.filter((x) => x.t >= last.t - 600);
+  const st = (k) => { const v = arr.map((x) => x[k] || 0); return { peak: Math.max(...v), avg: v.reduce((a, b) => a + b, 0) / v.length }; };
+  const dn = st("down_bps"), up = st("up_bps"), mins = Math.max(1, Math.round((last.t - arr[0].t) / 60));
+  const put = (id, t) => { const e = document.getElementById(id); if (e && e.textContent !== t) e.textContent = t; };
+  put("tpt-dn", `Peak ${fmtMbps(dn.peak)} · Avg ${fmtMbps(dn.avg)}`);
+  put("tpt-up", `Peak ${fmtMbps(up.peak)} · Avg ${fmtMbps(up.avg)}`);
+  put("live-tp-hint", `Last ${mins} min · scale 0–${fmtMbps(Math.max(dn.peak, up.peak, 524288))} Mbps`);
 }
 function pbJio() {
   if ($("#jio-wan-now") && live.samples.length) for (const [id, k] of [["#jwn-dn", "down_bps"], ["#jwn-up", "up_bps"]]) { const e = $(id), tx = fmtMbps(pbTot(k)); if (e && e.textContent !== tx) e.textContent = tx; }
@@ -4780,8 +4794,7 @@ function applyLive() {
   const cpu = pb.raf ? null : $("#live-cpu"), mem = pb.raf ? null : $("#live-mem");
   if (cpu) { cpu.style.width = `${s.cpu || 0}%`; $("#live-cpu-t").textContent = `CPU ${s.cpu ?? "?"}%`; }
   if (mem) { mem.style.width = `${s.mem || 0}%`; $("#live-mem-t").textContent = `Memory ${s.mem ?? "?"}%`; }
-  const hint = $("#live-tp-hint"); if (hint) hint.textContent = live.es && live.esOk ? `Live · speeds every ${liveRate()} s, CPU and memory every 5 s, played back smoothly about ${PB_DELAY} s behind`
-    : `Live · sampled every 5 s · last ${new Date(s.t * 1000).toLocaleTimeString()}`;
+  tptPaint();
   // keep the WireGuard tab's "connected now" tile current without re-rendering its forms
   applyLiveWg(s.wg_connected);
 }
