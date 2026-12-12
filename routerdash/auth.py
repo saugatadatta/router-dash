@@ -462,7 +462,8 @@ class DemoQueue:
     the queue, and a demo page silent for 45 s ends its turn."""
     SLOT, COOLDOWN, IDLE, MAX_WAITING = 5 * 60, 24 * 3600, 45, 50
 
-    def __init__(self) -> None:
+    def __init__(self, on_start=None) -> None:
+        self._on_start = on_start                     # called with the address each time a demo turn starts
         self._lock = threading.Lock()
         self.active: dict | None = None               # {"ip", "start", "end", "seen"}
         self.waiting: list[dict] = []                 # [{"ip", "joined", "seen"}]
@@ -479,6 +480,11 @@ class DemoQueue:
             w = self.waiting.pop(0)
             self.active = {"ip": w["ip"], "start": now, "end": now + self.SLOT, "seen": now}
             say(f"demo session started: {w['ip']} ({len(self.waiting)} waiting)")
+            if self._on_start:
+                try:
+                    self._on_start(w["ip"])
+                except Exception:  # noqa: BLE001 - counting must never stop a demo
+                    pass
 
     def _queued(self, pos: int, now: float) -> dict:
         cur = max(0, int(self.active["end"] - now)) if self.active else 0

@@ -3581,6 +3581,12 @@ async function signOut() {
   try { await api("/api/auth/logout", {}); } catch (_) { /* already signed out */ }
   location.replace("/login");
 }
+/* How many demo turns have run so far (kept across restarts), with when the last one started in its tooltip. */
+const demoCount = (st) => {
+  const n = +(st?.count || 0);
+  const tip = n ? `Last demo started ${new Date(st.last * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` : "No demo has run yet";
+  return `<span class="au-count" data-tip="${esc(tip)}"><b>${n.toLocaleString()}</b><span>${n === 1 ? "Demo" : "Demos"} So Far</span></span>`;
+};
 const authOutBtn = () => (state.auth?.enabled ? `<button class="btn icon head-out" id="head-out" type="button" data-act="auth-out" aria-label="Sign Out" data-tip="Sign Out">${ico("signout")}</button>` : "");
 
 /* Demo accounts: simulated data only (the server never runs a real handler for them). Settings is hidden, and a banner
@@ -3596,6 +3602,7 @@ function demoMode() {
     $("#content").insertAdjacentHTML("afterbegin", `<div class="demo-bar" id="demo-bar" role="status">
       <span class="demo-ic">${ico("info")}</span>
       <p><b>Live demo with simulated data.</b> Every device, address and number here is made up. Nothing can be changed.</p>
+      ${state.auth.demo_count ? `<span class="au-count demo-count" data-tip="Demo turns since RouterDash's demo opened"><b>${(+state.auth.demo_count).toLocaleString()}</b><span>${+state.auth.demo_count === 1 ? "Demo" : "Demos"} So Far</span></span>` : ""}
       <span class="demo-left"><span id="demo-left"></span> left</span></div>`);
     fillIcons($("#demo-bar"));
   }
@@ -3660,7 +3667,8 @@ async function loadAuthSettings() {
       <div class="au-sec">
         <div class="au-sec-head"><div><h4>Demo Accounts</h4>
           <p>Demo accounts see a complete dashboard with <b>simulated data only</b>, never your real network, and can't change anything.
-            One visitor at a time for ${a.demo_minutes} minutes, first come first served; then that address waits ${a.demo_wait_hours} hours.</p></div></div>
+            One visitor at a time for ${a.demo_minutes} minutes, first come first served; then that address waits ${a.demo_wait_hours} hours.</p></div>
+          ${demoCount(a.demo_stats)}</div>
         <p class="au-demo-now">${hasDemo ? demoNow : "Add an account with the Demo role to share the demo."}</p>
       </div>
       <dl class="au-facts">

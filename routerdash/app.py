@@ -48,7 +48,17 @@ else:
     activity = ActivityLog(store.path.parent / "activity.jsonl")
     tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
 AUTH = auth_mod.Auth(store)                  # optional app sign-in (Settings -> App Sign-In)
-DEMO = auth_mod.DemoQueue()                   # one demo visitor at a time (Settings -> Sign-In)
+
+
+def _demo_started(ip: str) -> None:
+    """Count every demo turn (kept across restarts) for the badge in Settings -> Sign-In."""
+    d = dict(store.load().get("demo_stats") or {})
+    d["count"] = int(d.get("count") or 0) + 1
+    d["last"] = time.time()
+    store.set_value("demo_stats", d)
+
+
+DEMO = auth_mod.DemoQueue(on_start=_demo_started)   # one demo visitor at a time (Settings -> Sign-In)
 _OPEN_PATHS = frozenset({"/login", "/api/auth/login", "/api/demo/queue", "/static/style.css", "/static/theme.js", "/static/login.js"})  # reachable signed out
 
 
@@ -641,7 +651,8 @@ def create_app(port: int) -> Flask:
             return render_template("index.html", token=DEMO_TOKEN)
         if path == "/api/auth":
             u = request._rd_sess["user"]
-            return jsonify(enabled=True, me={"name": u["name"], "role": "demo"}, demo=st)
+            n = int((store.load().get("demo_stats") or {}).get("count") or 0)   # the bare count only, nothing else
+            return jsonify(enabled=True, me={"name": u["name"], "role": "demo"}, demo=st, demo_count=n)
         if path in ("/api/live/stream", "/api/adguard/querylog/stream"):
             ip = _ip()
             with _demo_streams_lock:              # at most DEMO_MAX_STREAMS open at once per visitor
@@ -823,7 +834,7 @@ def create_app(port: int) -> Flask:
             out.update(me={"name": u["name"], "role": u["role"], "totp": bool(u.get("totp"))} if u else None,
                        users=[{"name": x["name"], "role": x["role"], "totp": bool(x.get("totp")), "since": x.get("since")}
                               for x in AUTH.users()],
-                       remote_admin=AUTH.remote_admin(), demo=DEMO.overview())
+                       remote_admin=AUTH.remote_admin(), demo=DEMO.overview(), demo_stats=store.load().get("demo_stats") or {})
         return jsonify(out)
 
     def _check_current(body) -> None:
