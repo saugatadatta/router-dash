@@ -580,6 +580,11 @@ def create_app(port: int) -> Flask:
         sess = AUTH.session(request.cookies.get(auth_mod.COOKIE))
         request._rd_sess = sess
         if sess is None:
+            # The container's own health check (Docker runs it inside the container, so it comes from 127.0.0.1 with no
+            # proxy headers): a bare "ok", no data. Anything through a proxy or from another address still needs to sign in.
+            if (path == "/api/health" and request.method in ("GET", "HEAD") and request.remote_addr in ("127.0.0.1", "::1")
+                    and not any(request.headers.get(h) for h in ("CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP", "Forwarded"))):
+                return jsonify(ok=True)
             # signed out, only the sign-in page and the few files it draws with are served - never app.js or any data
             if path in _OPEN_PATHS or (path.startswith("/static/fonts/") and path.endswith(".woff2")):
                 return None
