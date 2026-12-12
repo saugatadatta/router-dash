@@ -3569,8 +3569,17 @@ function setTabShow() {
 async function loadAuthState() {
   try { state.auth = await api("/api/auth"); } catch (_) { state.auth = null; }
   const f = $("#head-out"), want = !!state.auth?.enabled, box = $(".head-right");
-  if (!!f !== want && box) { f?.remove(); if (want) { box.insertAdjacentHTML("beforeend", authOutBtn()); fillIcons(box); } }
+  if (!!f !== want && box) {
+    f?.remove();
+    if (want) { box.insertAdjacentHTML("beforeend", authOutBtn()); fillIcons(box); $("#head-out").addEventListener("click", signOut); }
+  }
   demoMode();
+}
+/* Sign Out: the header sits outside #content, so its button has its own click handler. Goes to the sign-in page even
+   if the request fails (the session may already have ended). */
+async function signOut() {
+  try { await api("/api/auth/logout", {}); } catch (_) { /* already signed out */ }
+  location.replace("/login");
 }
 const authOutBtn = () => (state.auth?.enabled ? `<button class="btn icon head-out" id="head-out" type="button" data-act="auth-out" aria-label="Sign Out" data-tip="Sign Out">${ico("signout")}</button>` : "");
 
@@ -4109,7 +4118,7 @@ $("#content").addEventListener("click", async (e) => {
     case "auth-off": formDialog({ title: "Turn Off Sign-In", ok: "Turn Off", danger: true, small: true,
       body: `${auPw("current", "Your current password", "current-password")}<p class="hint">Every account is deleted, and anyone who can open RouterDash's address will be able to use it again.</p>`,
       onSubmit: async (d) => { await api("/api/auth/off", { current: d.current }); await loadAuthSettings(); return "Sign-in is off"; } }); break;
-    case "auth-out": run(async () => { await api("/api/auth/logout", {}); location.replace("/login"); }); break;
+    case "auth-out": signOut(); break;
   }
 });
 document.addEventListener("change", (e) => {

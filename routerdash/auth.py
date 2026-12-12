@@ -355,9 +355,33 @@ class Auth:
 
     def issue(self, resp, secure: bool, user: dict, mfa: bool = False) -> None:
         life = LIFETIME if user["role"] == "admin" else DEMO_LIFETIME
-        payload = f"{int(time.time()) + life}|{_b64(user['name'].encode())}|{user.get('ver', '')}|{int(mfa)}"
+        # the last part is random, so every sign-in gets its own cookie (signing out one never signs out another)
+        payload = f"{int(time.time()) + life}|{_b64(user['name'].encode())}|{user.get('ver', '')}|{int(mfa)}|{secrets.token_hex(8)}"
         resp.set_cookie(COOKIE, f"{_b64(payload.encode())}.{self._sign(payload)}", max_age=life,
                         httponly=True, samesite="Strict", secure=secure, path="/")
+
+    def revoke(self, cookie: str | None) -> None:
+        """Sign-out: the cookie stops working on the server too (kept until it would have expired anyway), so a copy
+        of it - or a browser that failed to delete it - can't be used again."""
+        if not cookie or "." not in cookie or len(cookie) > 600:
+            return
+        try:
+            body, sig = cookie.rsplit(".", 1)
+            payload = _unb64(body).decode()
+            if not hmac.compare_digest(sig, self._sign(payload)):
+                return
+            exp = int(payload.split("|")[0])
+        except Exception:  # noqa: BLE001
+            return
+        with self._lock:
+            c = self.cfg()
+            now = time.time()
+            rv = {k: v for k, v in (c.get("revoked") or {}).items() if v > now}
+            rv[sig[:22]] = exp
+            if len(rv) > 500:                         # never grow without bound: keep the latest-expiring
+                rv = dict(sorted(rv.items(), key=lambda kv: kv[1])[-500:])
+            c["revoked"] = rv
+            self._save(c)
 
     @staticmethod
     def clear(resp) -> None:
@@ -372,9 +396,14 @@ class Auth:
             payload = _unb64(body).decode()
             if not hmac.compare_digest(sig, self._sign(payload)):
                 return None
-            exp, name, ver, mfa = payload.split("|")
+            parts = payload.split("|")
+            if len(parts) not in (4, 5):
+                return None
+            exp, name, ver, mfa = parts[:4]
             if int(exp) <= time.time():
                 return None
+            if sig[:22] in (self.cfg().get("revoked") or {}):
+                return None                           # signed out: this cookie never works again
             u = self.user(_unb64(name).decode())
             if not u or not hmac.compare_digest(ver, u.get("ver") or "-"):
                 return None

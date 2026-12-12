@@ -791,6 +791,7 @@ def create_app(port: int) -> Flask:
         u = _me()
         if u and u["role"] == "demo":
             DEMO.leave(_ip())
+        AUTH.revoke(request.cookies.get(auth_mod.COOKIE))
         auth_mod.say(f"signed out: {u['name'] if u else '?'} from {_who()}")
         r = jsonify(ok=True)
         AUTH.clear(r)
