@@ -971,9 +971,17 @@ function tpWifiCard(tp) {
     return `<li class="${n.enabled ? "" : "off"}"><span class="sicon">${ico(n.group === "guest" ? "users" : n.group === "iot" ? "cpu" : "wifi")}</span>
       <div><strong>${esc(n.ssid)}</strong><p>${esc(detail)}</p></div>${ctl}</li>`;
   };
+  const allRow = (list) => {
+    const n = list.filter((x) => x.enabled).length, on = n > 0;
+    return `<li class="wifiall${on ? "" : " off"}"><span class="sicon">${ico("power")}</span>
+      <div><strong>All Guest Wi-Fi</strong><p>${n} of ${list.length} on · one switch for every guest band</p></div>
+      <button class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" data-act="tp-wifi-guest-all"${busy ? " disabled" : ""}
+        title="Switch all guest Wi-Fi ${on ? "off" : "on"}" aria-label="All guest Wi-Fi"><i></i></button></li>`;
+  };
   const cols = WIFI_GROUPS.map(([g, name, note]) => {
     const list = nets.filter((n) => n.group === g);
-    return list.length ? `<section><h4 class="sechead">${name} <span>${note}</span></h4><ul class="seclist wifilist">${list.map(row).join("")}</ul></section>` : "";
+    const top = g === "guest" && w && list.length > 1 ? allRow(list) : "";
+    return list.length ? `<section><h4 class="sechead">${name} <span>${note}</span></h4><ul class="seclist wifilist">${top}${list.map(row).join("")}</ul></section>` : "";
   }).join("");
   const on = nets.filter((n) => n.enabled).length;
   return card("wifi", "Wi-Fi Networks", nets.length
@@ -1008,6 +1016,22 @@ async function toggleTpWifi(id, btn) {
     const r = await api(`/api/tplink/wifi/${encodeURIComponent(id)}`, { enable: on, confirm });
     Object.assign(n, r.network);
     toast(`${n.ssid} is ${on ? "on" : "off"}`);
+    drawTpWifi();
+  });
+}
+async function toggleTpWifiGuestAll(btn) {
+  const nets = state.tpWifi?.networks || [], list = nets.filter((x) => x.group === "guest"); if (!list.length) return;
+  const on = !list.some((x) => x.enabled);
+  const names = list.map((x) => x.label).join(" + ");
+  const restart = "To apply this the router restarts all of its Wi-Fi once, so every Wi-Fi device in the house - on every network - drops for a short while (usually under a minute) and then reconnects by itself. Devices on a cable are not affected.";
+  const here = nets.some((x) => x.enabled && pcOnNetwork(x, state.tpWifi.pc)) ? " The computer RouterDash runs on is on Wi-Fi too, so RouterDash loses the router for that moment and catches up afterwards." : "";
+  const who = on ? "" : " Every guest connected now is disconnected and can't rejoin until you switch it back on.";
+  if (!(await confirmBox(`Switch ${on ? "on" : "off"} all guest Wi-Fi`, `${on ? "Switch on" : "Switch off"} every guest network (${names}) in one go?${who} ${restart}${here}`,
+    on ? "Switch all on" : "Switch all off", !on))) return;
+  busy(btn, async () => {
+    const r = await api("/api/tplink/wifi-guest", { enable: on });
+    for (const n of r.networks || []) Object.assign(nets.find((x) => x.id === n.id) || {}, n);
+    toast(`All guest Wi-Fi is ${on ? "on" : "off"}`);
     drawTpWifi();
   });
 }
@@ -4178,6 +4202,7 @@ $("#content").addEventListener("click", async (e) => {
         run(async () => { const r = await api(`/api/remote/fix/${encodeURIComponent(fix)}`, {}); state.remote = r.check; drawRemote(); renderNav(); toast(r.message); await loadWg(); });
       break; }
     case "tp-wifi-toggle": toggleTpWifi(b.dataset.id, b); break;
+    case "tp-wifi-guest-all": toggleTpWifiGuestAll(b); break;
     case "tp-wifi-reload": loadTpWifi(); break;
     case "wg-server-toggle": { const on = b.dataset.on === "true";
       if (!on && !state.wg?.server?.peers?.length) { toast("Create a device first - the server needs at least one device.", true); break; }
@@ -5548,7 +5573,7 @@ function pcgCard(logOpen = false) {
       <span class="pcg-b ${tone}" title="${esc(x.state === "unlisted" ? "Parental Controls lists a device a little after it joins; it's added then" : x.state === "other" ? "A device belongs to one profile, so it stays where you put it" : x.added ? `Added ${ago(x.added)}` : "")}">${esc(word(x))}</span></li>`; }).join("");
   const away = (g.away || []).map((x) => {
     const left = Math.ceil(g.keep_days - (Date.now() / 1000 - x.last) / 86400);
-    const [tone, word, tip] = x.in ? ["", `In ${prof}`, left > 0 ? `RouterDash removes it from ${prof} in ${left} day${left === 1 ? "" : "s"} unless it comes back` : "Removed on the next check"]
+    const [tone, word, tip] = x.in ? ["", `In ${prof}`, left > 0 ? `RouterDash removes it from ${prof} in ${left} day${left === 1 ? "" : "s"} unless it comes back - sooner if it turns up on your main Wi-Fi` : "Removed on the next check"]
       : x.other ? ["", `In ${x.other}`, "A device belongs to one profile, so it stays where you put it"] : ["", "Not in a profile", ""];
     return `<li class="away"><span class="pcg-dot"></span><div class="dev"><strong>${esc(x.name)}</strong><span class="muted small">seen ${esc(ago(x.last))}</span></div>
       <span class="pcg-b ${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(word)}</span></li>`; }).join("");
@@ -5561,7 +5586,7 @@ function pcgCard(logOpen = false) {
   return card("users", TITLE, `
     <div class="pcg">
       <div class="pcg-side">
-        <p class="muted">Links the guest network to one profile: everyone who joins it gets that profile's filters, bedtime and pause. The router filters by device, not by network, so RouterDash adds each guest device about ${g.every} s after it joins, and removes the ones it added once they've been away for ${esc(g.keep_days)} days.</p>
+        <p class="muted">Links the guest network to one profile: everyone who joins it gets that profile's filters, bedtime and pause. The router filters by device, not by network, so RouterDash adds each guest device about ${g.every} s after it joins, and removes the ones it added once they move to your main Wi-Fi or have been away for ${esc(g.keep_days)} days.</p>
         ${netList}
         <div class="pcg-ctl">
           <label>Profile <select data-act="pcg-set" name="profile">${opts}</select></label>

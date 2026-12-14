@@ -2053,6 +2053,39 @@ class TpLink:
         label, group = next((lb, g) for f, lb, g in WIFI_NETWORKS if f == form)
         return _wifi_network(form, label, group, after)
 
+    # The router's own Guest Network switch saves guest_<band>_enable to this combined form (its web page,
+    # GuestNetworkCard: write "admin/wireless?form=guest_2g&form=guest_5g&form=guest_2g5g" {guest_2g_enable: on|off}).
+    GUEST_ALL = "admin/wireless?form=guest_2g&form=guest_5g&form=guest_2g5g"
+
+    def set_guest_wifi(self, on: bool) -> list:
+        """Switch every guest network on or off in one save (so one Wi-Fi restart), then read each back.
+        A band the combined save left as it was is switched on its own; anything else changing is an error."""
+        forms = [f for f, _, g in WIFI_NETWORKS if g == "guest"]
+        before = {f: self.safe(f"admin/wireless?form={f}") or {} for f in forms}
+        forms = [f for f in forms if before[f].get("ssid")]
+        if not forms:
+            raise TplinkError("No guest Wi-Fi is set up on this router")
+        todo = [f for f in forms if (before[f].get("enable") == "on") != on]
+        if todo:
+            self.call(self.GUEST_ALL, "write", **{f"{f}_enable": "on" if on else "off" for f in todo})
+            for f in todo:
+                after = self.call(f"admin/wireless?form={f}") or {}
+                if (after.get("enable") == "on") != on:
+                    self.set_wifi_enabled(f, on)          # not taken by the combined save: the one-band switch
+                    continue
+                changed = [k for k in ("ssid", "encryption", "hidden", "psk_key", "hwmode", "htmode", "channel")
+                           if k in before[f] and before[f].get(k) != after.get(k)]
+                if changed:
+                    raise TplinkError(f"Switching {before[f]['ssid']} also changed: {', '.join(changed)} - check it on the router")
+        out = []
+        for f in forms:
+            d = self.call(f"admin/wireless?form={f}") or {}
+            if (d.get("enable") == "on") != on:
+                raise TplinkError(f"The router did not switch {before[f]['ssid']} {'on' if on else 'off'}")
+            label, group = next((lb, g) for x, lb, g in WIFI_NETWORKS if x == f)
+            out.append(_wifi_network(f, label, group, d))
+        return [n for n in out if n]
+
 
 # Wi-Fi networks (access points) the router can switch on and off: admin/wireless?form=<id>, field "enable".
 # Read-only probe 22 Nov 2026 (BE400 1.5.4): mlo_host, wireless_2g/5g, guest_2g/5g and iot_2g/5g exist;

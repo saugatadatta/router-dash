@@ -546,7 +546,7 @@ _VW_LEVEL = {"ok": "ok", "error": "error", "warn": "warn", "info": "info"}
 PCG_EVERY = 20
 PCG_READ_EVERY = 300          # re-read the router's profiles at least this often (sooner when something is new)
 PCG_HISTORY = 60
-_pcg: dict = {"pc": None, "pc_t": 0.0, "seen": {}, "seen_saved": 0.0, "noted": set(), "error_until": 0.0, "kick": False}
+_pcg: dict = {"pc": None, "pc_t": 0.0, "seen": {}, "seen_saved": 0.0, "noted": set(), "error_until": 0.0, "kick": False, "moved": {}}
 
 
 def pcg_settings() -> dict:
@@ -570,6 +570,42 @@ def _pcg_log(level: str, text: str, s: dict | None = None) -> None:
 def _pcg_guests() -> dict:
     """Devices on the guest Wi-Fi right now: {MAC: name}."""
     return {tplink_mod._mac(c["mac"]): c.get("name") or c["mac"] for c in (_live["clients"] or []) if c.get("guest")}
+
+
+_MACLIKE = re.compile(r"^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$", re.I)
+
+
+def _pcg_where(c: dict) -> str:
+    b = str(c.get("band") or "")
+    return "a cable connection" if b == "Wired" else "the main Wi-Fi" + (f" ({b.replace('G', ' GHz')})" if b[:1].isdigit() else f" ({b})" if b else "")
+
+
+def _pcg_moved(s: dict, members: list, guests: dict, listed: dict, seen: dict, now: float) -> dict:
+    """Devices RouterDash added that are now online on another network of this router: {MAC: reason}.
+    Same address seen off the guest Wi-Fi, or (phones use a new private address per network) a device
+    with the same name that came online elsewhere after it left the guest Wi-Fi."""
+    off = {tplink_mod._mac(c["mac"]): c for c in (_live["clients"] or []) if not c.get("guest")}
+    named: dict = {}
+    for c in off.values():
+        n = (c.get("name") or "").strip().lower()
+        if n and not _MACLIKE.match(n):
+            named.setdefault(n, []).append(c)
+    out = {}
+    for m in members:
+        if m not in s["added"] or m in guests:
+            continue
+        if m in off:
+            out[m] = f"it moved to {_pcg_where(off[m])}"
+            continue
+        n = ((listed.get(m) or {}).get("name") or "").strip().lower()
+        if not n or _MACLIKE.match(n):
+            continue
+        left = seen.get(m, s["added"][m])
+        for c in named.get(n, []):
+            if now - (c.get("online_s") or 0) >= left - 120:     # came online after it left the guest Wi-Fi
+                out[m] = f"a device with the same name came online on {_pcg_where(c)} ({tplink_mod._mac(c['mac'])})"
+                break
+    return out
 
 
 def _pcg_round() -> None:
@@ -611,7 +647,14 @@ def _pcg_round() -> None:
             continue
         add.append(m)
     keep = s["keep_days"] * 86400
-    drop = [m for m in members if m in s["added"] and m not in guests and now - seen.get(m, s["added"][m]) > keep]
+    why = {m: f"not on the guest Wi-Fi for {s['keep_days']} days"
+           for m in members if m in s["added"] and m not in guests and now - seen.get(m, s["added"][m]) > keep}
+    moved = _pcg_moved(s, members, guests, listed, seen, now)
+    _pcg["moved"] = {m: _pcg["moved"].get(m, 0) + 1 for m in moved}    # must hold for 2 rounds in a row
+    for m, r in moved.items():
+        if _pcg["moved"][m] >= 2:
+            why.setdefault(m, r)
+    drop = [m for m in members if m in why]
     room = pc["limits"]["devices"] - (len(members) - len(drop))
     if len(add) > room:
         if "full" not in _pcg["noted"]:
@@ -632,7 +675,8 @@ def _pcg_round() -> None:
         for m in drop:
             s["added"].pop(m, None)
             nm = (listed.get(m) or {}).get("name") or m
-            _pcg_log("ok", f"Removed {nm} ({m}) from {prof['name']} - not on the guest Wi-Fi for {s['keep_days']} days", s)
+            _pcg["moved"].pop(m, None)
+            _pcg_log("ok", f"Removed {nm} ({m}) from {prof['name']} - {why[m]}", s)
         _pcg["noted"] -= set(add)
     if known_new or add or drop or now - _pcg["seen_saved"] > 600:
         s = pcg_settings() | {"seen": {m: t for m, t in seen.items() if now - t < keep + 86400}, "added": s["added"], "on": s["on"]}
@@ -1949,6 +1993,16 @@ def create_app(port: int) -> Flask:
             note(f"{n['ssid']} ({n['label']}) {'on' if on else 'off'}")
         _cache.update(t=0.0, data=None)       # the summary lists the networks too
         return jsonify(ok=True, network=n)
+
+    @app.post("/api/tplink/wifi-guest")
+    @logged("tplink", "Wi-Fi: switch all guest networks")
+    def tp_wifi_guest():
+        on = bool((request.get_json() or {}).get("enable"))
+        with tplink_client().session() as t:
+            nets = t.set_guest_wifi(on)
+        note(f"All guest Wi-Fi {'on' if on else 'off'} ({', '.join(n['label'] for n in nets)})")
+        _cache.update(t=0.0, data=None)
+        return jsonify(ok=True, networks=nets)
 
     # ---- TP-Link Router Internet Config ---------------------------------------------------------------
     @app.get("/api/tplink/internet")

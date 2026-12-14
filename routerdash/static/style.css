@@ -3340,3 +3340,10 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 .pcg-list li.away .dev strong { color: var(--text-2); }
 .pcg-sub { margin: 14px 0 8px; font-size: 13px; font-weight: 600; } .pcg-sub .muted { font-weight: 400; margin-left: 4px; }
 .pcg-logbox summary::marker { content: ""; }
+
+/* Wi-Fi card: the "All Guest Wi-Fi" master switch sits above the guest bands */
+.wifilist li.wifiall { background: var(--panel-2); margin-bottom: 2px; }
+.wifilist li.wifiall strong { font-weight: 650; }
+.wifilist li.wifiall .sicon { background: var(--accent-soft, var(--panel-3)); color: var(--accent); }
+.wifilist li.wifiall.off .sicon { background: var(--panel-3); color: var(--text-2); opacity: 1; }
+.wifilist li.wifiall + li { border-top-color: transparent; }
