@@ -2923,11 +2923,12 @@ function diagCard(r) {
   const num = (k, label, lo, hi) => `<label class="diagnum">${label}<input id="diag-${r}-${k}" type="number" min="${lo}" max="${hi}" value="${esc(d[k])}"${d.running ? " disabled" : ""}></label>`;
   const extra = tp ? (d.tool === "ping" ? num("count", "Count", 1, 50) + num("size", "Size", 4, 1472) : num("ttl", "Max hops", 1, 30)) : "";
   const run = d.running
-    ? (tp ? `<button class="btn" data-act="diag-stop" data-r="${r}">${ico("x")}Stop</button>` : `<button class="btn spin" disabled>${ico("refresh")}Running…</button>`)
+    ? (tp ? `<button class="btn spin diagstop" data-act="diag-stop" data-r="${r}" title="Stop the test" aria-label="Running - stop the test"><span class="ru">${ico("refresh")}Running…</span><span class="st">${ico("x")}Stop</span></button>`
+          : `<button class="btn spin" disabled>${ico("refresh")}Running…</button>`)
     : `<button class="btn primary" data-act="diag-run" data-r="${r}">${ico("play")}Run</button>`;
   const form = `<div class="diagform${tp ? "" : " short"}">${needsTarget ? `<label class="diagtarget">Target<input id="diag-${r}-target" value="${esc(d.target)}" placeholder="1.1.1.1 or google.com" spellcheck="false" autocomplete="off"${d.running ? " disabled" : ""}></label>` : `<span class="muted small diagtarget">Shows the gateway's ${d.tool === "route4" ? "IPv4" : "IPv6"} routing table.</span>`}${extra}${run}</div>`;
   const picks = needsTarget ? `<div class="diagpicks">${diagPicks(r, d.tool).map(([l, v]) => `<button class="pick" data-act="diag-pick" data-r="${r}" data-v="${esc(v)}"${d.running ? " disabled" : ""}>${esc(l)}</button>`).join("")}</div>` : "";
-  const note = tp ? "Output fills in while it runs - Stop at any time." : "The gateway answers in one go after a few seconds.";
+  const note = tp ? "Output fills in while it runs - click Running… to stop it at any time." : "The gateway answers in one go after a few seconds.";
   return card(tp ? "router" : "fiber", tp ? "TP-Link Router" : "Jio Gateway",
     `${tools}${form}${picks}<pre class="diagout" id="diag-${r}-out">${esc(d.out || "Results show here.")}</pre><p class="hint">${note}</p>`,
     `<span class="diaghost mono">${tp ? "192.168.0.1" : "192.168.29.1"}</span>`);

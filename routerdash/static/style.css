@@ -3347,3 +3347,12 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 .wifilist li.wifiall .sicon { background: var(--accent-soft, var(--panel-3)); color: var(--accent); }
 .wifilist li.wifiall.off .sicon { background: var(--panel-3); color: var(--text-2); opacity: 1; }
 .wifilist li.wifiall + li { border-top-color: transparent; }
+
+/* Diagnostics: TP-Link spins "Running…" like the Jio Gateway; the same button stops it (shows Stop on hover/focus) */
+.diagstop { display: inline-grid; }
+.diagstop > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: inherit; }
+.diagstop .st { visibility: hidden; }
+.diagstop .st .ico { animation: none; }
+.diagstop:hover .ru, .diagstop:focus-visible .ru { visibility: hidden; }
+.diagstop:hover .st, .diagstop:focus-visible .st { visibility: visible; }
+.diagstop:hover { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
