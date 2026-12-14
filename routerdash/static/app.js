@@ -1769,7 +1769,18 @@ async function loadWatchdog() {
   try { state.wd = await api("/api/wg/watchdog"); state.wdError = null; } catch (e) { state.wdError = e.message; }
   drawWatchdog();
 }
-function drawWatchdog() { const el = $("#wg-watchdog"); if (el) el.innerHTML = watchdogCard(); }
+function drawWatchdog() { const el = $("#wg-watchdog"); if (el) { el.innerHTML = watchdogCard(); wdPlace(); } if (state.tab === "wireguard") drawRemote(); }
+/* the strip's marks are placed here, not with a style attribute (the page's security policy allows no inline styles) */
+function wdPlace() { $$(".wds-m[data-x]").forEach((m) => m.style.setProperty("--x", `${m.dataset.x}%`)); }
+/* the last 48 hours of restarts on one line: a mark per restart (green confirmed, red needs a look) and the next one */
+function wdStrip(w) {
+  const now = Date.now() / 1000, t0 = now - 48 * 3600, x = (t) => ((t - t0) / (48 * 3600)) * 100;
+  const hh = (t) => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  const marks = (w.history || []).filter((h) => h.t >= t0).map((h) =>
+    `<i class="wds-m ${h.ok ? "ok" : "bad"}" data-x="${x(h.t).toFixed(2)}" data-tip="${esc(`${hh(h.t)} · ${h.ok ? "confirmed working" : "needs a look"}`)}"></i>`).join("");
+  return `<div class="wds"><div class="wds-track">${marks}<i class="wds-now"></i></div>
+    <div class="wds-ax"><span>48 h ago</span><span>24 h ago</span><span>Now</span></div></div>`;
+}
 function watchdogCard() {
   const w = state.wd;
   if (!w) return card("heart", "WireGuard watchdog", state.wdError ? `<p class="err">${esc(state.wdError)}</p>` : `<p class="muted">Reading…</p>`);
@@ -1779,10 +1790,10 @@ function watchdogCard() {
   const left = (t) => { const mins = Math.round(Math.max(0, t - Date.now() / 1000) / 60), h = Math.floor(mins / 60), m = mins % 60;
     return mins < 1 ? "due now" : `in ${h ? `${h} h` : ""}${h && m ? " " : ""}${m || !h ? `${m} min` : ""}`; };
   const conn = w.connected || [];
-  const sw = `<button class="switch${w.enabled ? " on" : ""}" role="switch" aria-checked="${w.enabled}" data-act="wd-toggle" title="Turn the watchdog ${w.enabled ? "off" : "on"}"><i></i></button>`;
+  const sw = `<button class="switch${w.enabled ? " on" : ""}" role="switch" aria-checked="${w.enabled}" data-act="wd-toggle" data-tip="Turn the watchdog ${w.enabled ? "off" : "on"}"><i></i></button>`;
   const seg = `<div class="seg small" role="group" aria-label="Restart every">${[3, 6, 12, 24].map((h) => `<button data-act="wd-hours" data-h="${h}" aria-pressed="${w.hours === h}">${h} h</button>`).join("")}</div>`;
   const last = w.last;
-  const stats = `<div class="wdstats">
+  const stats = `${wdStrip(w)}<div class="wdstats">
       <div class="wdst"><span>Next restart</span><b>${w.enabled && w.next ? esc(left(w.next)) : "—"}</b><small>${w.enabled && w.next ? `around ${esc(hhmm(w.next))}` : "watchdog is off"}</small></div>
       <div class="wdst"><span>Last restart</span><b>${last ? `${esc(day(last.t))} ${esc(hhmm(last.t))}` : "—"}</b><small class="${last && last.ok ? "ok" : last ? "bad" : ""}">${last ? (last.ok ? (last.steps ? "confirmed working" : `came back in ${last.back} s`) : "needs a look - see its log") : "none yet"}</small></div>
       <div class="wdst"><span>Connected now</span><b>${conn.length} ${conn.length === 1 ? "device" : "devices"}</b><small>${conn.length ? esc(conn.map((c) => c.user).join(", ")) + " · restart waits" : "free to restart"}</small></div>
@@ -1797,7 +1808,7 @@ function watchdogCard() {
       <ol>${stepsOf(h).map((s) => `<li class="${s.ok ? "ok" : "bad"}">${ico(s.ok ? "check" : "x")}<span><b>${esc(s.name)}</b>${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</span></li>`).join("")}</ol>
     </details>`).join("");
   const busy = w.busy ? `<div class="wdbusy">${ico("refresh")}<span>${esc(w.step || "Restarting")}…</span></div>` : "";
-  return card("heart", "WireGuard watchdog", `
+  return card("heart", "WireGuard Watchdog", `
     <p class="muted small wdsub">Restarts the server now and then, so a stuck server doesn't lock you out. Only while nobody is connected; never turns on a server you switched off.</p>
     <div class="wdbody${w.enabled ? "" : " off"}">
       <div class="wdrow"><span>Restart every</span>${seg}</div>
@@ -1805,50 +1816,76 @@ function watchdogCard() {
       ${stats}${wait}
     </div>
     ${busy}
-    ${hist ? `<h4 class="sechead mt">Watchdog log <span>each restart, step by step</span></h4><div class="wdhist">${hist}</div>` : ""}
+    ${hist ? `<details class="wdmore"${w.openFirst ? " open" : ""}><summary>Restart Log <span>${Math.min(8, w.history.length)} latest · each restart, step by step</span>${ico("chev")}</summary><div class="wdhist">${hist}</div></details>` : ""}
     <div class="wdfoot"><p class="hint">Runs while RouterDash is running. Each restart is confirmed with the remote-access check; it changes no settings.</p>
       <button class="btn small" data-act="wd-restart"${w.busy ? " disabled" : ""}>${ico("refresh")}${w.busy ? "Restarting…" : "Restart now"}</button></div>`, sw);
 }
 function renderWg() {
   const w = state.wg; if (!w) return; const sv = w.server;
-  const endpoint = $("#wg-endpoint")?.value || w.suggested_endpoint || "";
   $("#tab-wireguard").innerHTML = `
-    <div id="remote-check" class="mb">${remoteCheckCard()}</div>
-    <div class="g3">
-      ${tile({ icon: "power", label: "WireGuard Server", tone: sv.enabled ? "ok" : "bad",
-        valueHtml: `<span class="status-line"><button class="switch${sv.enabled ? " on" : ""}" role="switch" aria-checked="${sv.enabled}" data-act="wg-server-toggle" data-on="${sv.enabled}" title="Turn the WireGuard server ${sv.enabled ? "off" : "on"}"><i></i></button>${sv.enabled ? "Running" : "Off"}</span>`,
-        meta: sv.enabled ? `UDP ${esc(sv.port)} · ${sv.access === "home" ? "home network only" : "home + internet"}` : sv.peers.length ? "Turn on to allow remote access" : "Add a device first, then turn it on" })}
-      ${tile({ icon: "key", label: "Devices", value: sv.peers.length, meta: esc(sv.peers.map((p) => p.name).join(", ") || "none yet") })}
-      ${wgConnectedTile(sv.connected)}
-    </div>
-    <div class="mt">${card("activity", "Active Sessions", `<div id="wg-sessions">${wgSessionsTable(sv.connected)}</div>`,
-      `<span class="rchip done live"><span class="dot"></span>live · every 5 s</span>`)}</div>
-    <div class="mt" id="wg-watchdog">${watchdogCard()}</div>
-    <div class="g2 mt">
-      ${card("gear", "Server", `${kv([["Tunnel address", sv.address, 1], ["Public key", sv.public_key, 1], ["Router IPv6", w.wan_ipv6 || "none", 1], ["Last issued endpoint", w.issued_endpoint || "—", 1]])}
-        <form class="form" data-form="wg-hostname"><label>Endpoint name (DDNS)
+    <div id="remote-check">${remoteCheckCard()}</div>
+    <div class="mt" id="wg-devs">${wgDevicesCard()}</div>
+    <div class="wgg mt">
+      <div id="wg-watchdog">${watchdogCard()}</div>
+      ${card("gear", "Server", `<dl class="wgkv">
+          <div><dt>Tunnel address</dt><dd class="mono">${esc(sv.address || "—").replace(/,/g, "<br>")}</dd></div>
+          <div><dt>Public key</dt><dd class="mono wgkey"><span>${esc(sv.public_key || "—")}</span>${sv.public_key ? `<button class="btn small icon" type="button" data-act="wg-copykey" data-tip="Copy public key" aria-label="Copy public key">${ico("copy")}</button>` : ""}</dd></div>
+          <div><dt>Router IPv6</dt><dd class="mono">${esc(w.wan_ipv6 || "none")}</dd></div>
+          <div><dt>Last issued endpoint</dt><dd class="mono">${esc(w.issued_endpoint || "—")}</dd></div></dl>
+        <form class="form wgform" data-form="wg-hostname"><label>Endpoint Name (DDNS)
           <div class="row nowrap"><input name="hostname" value="${esc(w.hostname || "")}" placeholder="empty = router's IPv6 literal" spellcheck="false">
           <button class="btn" type="submit">${ico("check")}Save</button></div></label>
-          ${w.hostname_check ? `<p class="hint"><span class="chip ${w.hostname_check.level === "ok" ? "ok" : w.hostname_check.level === "bad" ? "bad" : "warn"}">${esc(w.hostname_check.title)}</span> ${esc(w.hostname_check.detail)}</p>`
+          ${w.hostname_check ? `<p class="wgcheck ${w.hostname_check.level === "ok" ? "ok" : w.hostname_check.level === "bad" ? "bad" : "warn"}">${ico(w.hostname_check.level === "ok" ? "check" : "alert")}<span><b>${esc(w.hostname_check.title)}</b> ${esc(w.hostname_check.detail)}</span></p>`
             : `<p class="hint">An AAAA-only name kept current by Home DDNS survives a Jio prefix change; phones then never need a new QR.</p>`}</form>
-        <form class="form" data-form="wg-access"><label>Access for connected devices<select name="access">
+        <form class="form wgform" data-form="wg-access"><label>Access for Connected Devices
+          <div class="row nowrap"><select name="access">
           <option value="home"${sv.access === "home" ? " selected" : ""}>Home network only</option>
-          <option value="internet"${sv.access === "internet" ? " selected" : ""}>Home network + internet</option></select></label>
-          <div class="row"><button class="btn" type="submit">${ico("check")}Save access</button></div></form>`)}
-      ${card("plus", "New device", `<form class="form" data-form="wg-add">
-          <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tab-s9"></label>
-          <label>Route through tunnel<select name="mode"><option value="lan">Home network only (recommended)</option><option value="all">All traffic</option></select></label>
-          <label>Endpoint <input name="endpoint" id="wg-endpoint" value="${esc(endpoint)}"></label>
-          <p class="hint">${w.hostname
-            ? `Uses ${esc(w.hostname)}: AAAA only, so the WireGuard app connects over IPv6, and it follows the router when Jio changes the prefix.`
-            : "With no endpoint name set, keep the IPv6 literal: the WireGuard Android app prefers IPv4 when a hostname has both records, and your IPv4 is CGNAT."}</p>
-          <div class="row"><button class="btn primary" type="submit">${ico("qr")}Create &amp; show QR</button></div></form>`)}
+          <option value="internet"${sv.access === "internet" ? " selected" : ""}>Home network + internet</option></select>
+          <button class="btn" type="submit">${ico("check")}Save</button></div></label></form>`)}
     </div>
-    <div class="mt">${card("key", "Devices", table(["Name", "Tunnel address", "Routes", ""], sv.peers.map((p) => `<tr>${td(p.name)}${td(p.address, "mono")}${td(p.allowed, "mono")}
-      <td class="actions"><button class="btn small" data-act="wg-qr" data-key="${esc(p.key)}">${ico("qr")}QR / config</button>
-      <button class="btn small danger" data-act="wg-del" data-key="${esc(p.key)}" data-name="${esc(p.name)}">${ico("trash")}Delete</button></td></tr>`), "No devices yet"))}</div>
     <div class="mt" id="wg-output"></div>`;
+  wdPlace();
   if (state.lastConf) showConf(state.lastConf);
+}
+/* Devices: every phone or laptop with a config, live sessions folded in (online, where from, Disconnect). */
+const wgIp4 = (a) => (a || "").split(",")[0].replace(/\/32$/, "");
+const wgAll = (p) => /0\.0\.0\.0\/0/.test(p.allowed || "");
+function wgDevicesCard() {
+  const sv = state.wg.server, conn = sv.connected || [];
+  const by = (p) => conn.find((c) => c.user === p.name);
+  const strays = conn.filter((c) => !sv.peers.some((p) => p.name === c.user));
+  const rows = sv.peers.map((p) => { const c = by(p);
+    return `<li class="wgdev${c ? " on" : ""}">
+      <span class="wgdev-st"><i></i></span>
+      <div class="wgdev-name"><b>${esc(p.name)}</b><span>${c ? `Online · from <span class="mono">${esc(c.endpoint)}</span>` : "Offline"}</span></div>
+      <div class="wgdev-ip"><span class="mono" data-tip="${esc((p.address || "").replace(",", "  ·  "))}">${esc(wgIp4(p.address))}</span></div>
+      <div class="wgdev-route ${wgAll(p) ? "all" : "home"}">${ico(wgAll(p) ? "globe" : "home")}<span>${wgAll(p) ? "All traffic" : "Home network"}</span></div>
+      <div class="wgdev-act">${c ? `<button class="btn small" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}">${ico("unplug")}Disconnect</button>` : ""}
+        <button class="btn small" data-act="wg-qr" data-key="${esc(p.key)}">${ico("qr")}QR / Config</button>
+        <button class="btn small icon danger" data-act="wg-del" data-key="${esc(p.key)}" data-name="${esc(p.name)}" data-tip="Delete ${esc(p.name)}" aria-label="Delete ${esc(p.name)}">${ico("trash")}</button></div>
+    </li>`; }).join("") + strays.map((c) => `<li class="wgdev on">
+      <span class="wgdev-st"><i></i></span>
+      <div class="wgdev-name"><b>${esc(c.user)}</b><span>Online · from <span class="mono">${esc(c.endpoint)}</span></span></div>
+      <div class="wgdev-ip"><span class="mono">${esc(c.tunnel_ip)}</span></div><div class="wgdev-route"></div>
+      <div class="wgdev-act"><button class="btn small" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}">${ico("unplug")}Disconnect</button></div></li>`).join("");
+  const n = conn.length;
+  return card("key", "Devices", sv.peers.length || strays.length ? `<ul class="wgdevs">${rows}</ul>`
+      : `<div class="wgnone">${ico("qr")}<div><b>No devices yet</b><span>Add a phone or laptop to get its QR code. Then turn the server on.</span></div></div>`,
+    `<span class="wgcount${n ? " on" : ""}"><i></i>${n ? `${n} online` : "Nobody online"}</span>
+     <button class="btn small primary" data-act="wg-add-open">${ico("plus")}Add Device</button>`);
+}
+function wgAddDialog() {
+  const w = state.wg;
+  formDialog({ title: "Add Device", ok: "Create & Show QR", body: `
+    <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9_\\-]+" placeholder="e.g. tab-s9"></label>
+    <label>Route Through Tunnel<select name="mode"><option value="lan">Home network only (recommended)</option><option value="all">All traffic</option></select></label>
+    <label>Endpoint <input name="endpoint" value="${esc(w.suggested_endpoint || "")}" spellcheck="false"></label>
+    <p class="hint">${w.hostname
+      ? `Uses ${esc(w.hostname)}: AAAA only, so the WireGuard app connects over IPv6, and it follows the router when Jio changes the prefix.`
+      : "With no endpoint name set, keep the IPv6 literal: the WireGuard Android app prefers IPv4 when a hostname has both records, and your IPv4 is CGNAT."}</p>`,
+    onSubmit: async (d) => {
+      if (d.mode === "all" && !(await confirmBox("All-traffic device", "This switches the WireGuard server to 'Home network + internet' access. Continue?"))) throw new Error("Cancelled");
+      const conf = await api("/api/wg/peers", d); await loadWg(); showConf(conf); return "Device created"; } });
 }
 /* Remote Access check: every link a phone needs, with a one-click fix per problem.
    Runs in the background every 5 min while RouterDash is open; "Auto-repair" applies the safe fixes itself. */
@@ -1874,18 +1911,33 @@ const REMOTE_STEPS = [
   { ids: ["wg-sessions"], icon: "activity", label: "Connected", cap: (c) => c ? (c.title.match(/^\d+/) || ["0"])[0] + " now" : "" },
 ];
 const LEVEL_RANK = { bad: 3, warn: 2, info: 1, ok: 0 };
+/* the hero's left side: the server switch, its state in big type, and what it serves */
+function wgHeroSide() {
+  const sv = state.wg?.server; if (!sv) return "";
+  const n = (sv.connected || []).length, wd = state.wd;
+  const left = wd?.enabled && wd.next ? Math.max(0, Math.round((wd.next - Date.now() / 1000) / 60)) : null;
+  const nxt = left == null ? "off" : left < 1 ? "due" : left < 60 ? `${left} min` : `${Math.floor(left / 60)} h ${left % 60 ? `${left % 60} min` : ""}`.trim();
+  return `<div class="wgh-side ${sv.enabled ? "on" : "off"}">
+    <div class="wgh-state"><button class="switch${sv.enabled ? " on" : ""}" role="switch" aria-checked="${sv.enabled}" data-act="wg-server-toggle" data-on="${sv.enabled}" data-tip="Turn the WireGuard server ${sv.enabled ? "off" : "on"}"><i></i></button>
+      <b>${sv.enabled ? "Running" : "Off"}</b></div>
+    <p class="wgh-sub">${sv.enabled ? `UDP ${esc(sv.port)} · ${sv.access === "home" ? "Home network only" : "Home network + internet"}` : sv.peers.length ? "Turn on to allow remote access" : "Add a device first, then turn it on"}</p>
+    <div class="wgh-nums">
+      <div><b>${sv.peers.length}</b><span>${sv.peers.length === 1 ? "Device" : "Devices"}</span></div>
+      <div class="${n ? "on" : ""}"><b id="wgh-online">${n}</b><span>Online</span></div>
+      <div><b>${esc(nxt)}</b><span>Next Restart</span></div></div></div>`;
+}
 function remoteCheckCard() {
   const r = state.remote;
   const head = r ? (r.status === "ok" ? chip("ok", "all links OK", "check") : chip(r.status === "bad" ? "bad" : "warn", `${r.problems} to fix`, "alert")) : "";
   const runBtn = `<button class="btn small" data-act="remote-run"${state.remoteLoading ? " disabled" : ""}>${ico("refresh")}${state.remoteLoading ? "Checking…" : "Check now"}</button>`;
   if (state.remoteError) return card("route", "Remote Access", `<p class="err">${esc(state.remoteError)}</p>`, runBtn);
-  if (!r) return card("route", "Remote Access", `<div class="rpath loading">${REMOTE_STEPS.map((s) => `<div class="rstep"><span class="rnode">${ico(s.icon)}</span><span class="rlabel">${s.label}</span><span class="rcap">checking…</span></div>`).join("")}</div>`, runBtn);
+  if (!r) return card("route", "Remote Access", `<div class="wgh">${wgHeroSide()}<div class="rpath loading">${REMOTE_STEPS.map((s) => `<div class="rstep"><span class="rnode">${ico(s.icon)}</span><span class="rlabel">${s.label}</span><span class="rcap">checking…</span></div>`).join("")}</div></div>`, runBtn);
   const steps = REMOTE_STEPS.map((s) => {
     const mine = r.checks.filter((c) => (s.ids && s.ids.includes(c.id)) || (s.prefix && c.id.startsWith(s.prefix)));
     const worst = mine.reduce((w, c) => (LEVEL_RANK[c.level] > LEVEL_RANK[w.level] ? c : w), mine[0] || { level: "info" });
     const level = mine.length ? worst.level : "info";
     const title = mine.map((c) => `${c.title}${c.detail ? ` - ${c.detail}` : ""}`).join("\n");
-    return `<div class="rstep ${level}" title="${esc(title)}"><span class="rnode">${ico(s.icon)}<i class="rbadge">${ico({ ok: "check", warn: "alert", bad: "x", info: "info" }[level])}</i></span>
+    return `<div class="rstep ${level}" data-tip="${esc(title)}"><span class="rnode">${ico(s.icon)}<i class="rbadge">${ico({ ok: "check", warn: "alert", bad: "x", info: "info" }[level])}</i></span>
       <span class="rlabel">${s.label}</span><span class="rcap">${esc(s.cap(worst, r.checks))}</span></div>`;
   }).join("");
   const issues = r.checks.filter((c) => c.level === "bad" || c.level === "warn");
@@ -1895,25 +1947,19 @@ function remoteCheckCard() {
         ${c.fix ? `<button class="btn small ${c.level === "bad" ? "primary" : ""}" data-act="remote-fix" data-fix="${esc(c.fix)}">${esc(c.fix_label || "Fix")}</button>` : ""}</li>`).join("")}</ul>`
     : `<p class="rcalm">${ico("check")} Everything a phone needs to reach your home network is in place.${r.checks.find((c) => c.id === "wg-sessions" && c.level !== "ok") ? " Nobody is connected right now — that is normal until a phone opens its tunnel." : ""}</p>`;
   const foot = `<div class="rfoot"><label class="checkline"><input type="checkbox" data-act="auto-repair" ${r.auto_repair ? "checked" : ""}> Auto-repair</label>
-    <span class="muted small" title="Restarts a stuck WireGuard server and restores the Jio Gateway rule by itself. Never turns on a server you switched off.">restarts a stuck server, restores the gateway rule · never turns on a server you switched off</span>
+    <span class="muted small">restarts a stuck server, restores the gateway rule · never turns on a server you switched off</span>
     <span class="muted small rwhen">checked ${esc(timeAgo(r.t))} · every 5 min</span></div>`;
-  return card("route", "Remote Access", `<div class="rpath">${steps}</div>${list}${foot}`, `<div class="row">${head}${runBtn}</div>`);
+  return card("route", "Remote Access", `<div class="wgh">${wgHeroSide()}<div class="rpath">${steps}</div></div>${list}${foot}`, `<div class="row">${head}${runBtn}</div>`);
 }
-/* Active WireGuard sessions come with the 5 s TP-Link Router sample; these two parts redraw in place. */
-const wgConnectedTile = (conn) => tile({ icon: "activity", label: "Connected Now", value: conn.length, tone: conn.length ? "ok" : "", id: "wg-connected-tile",
-  meta: conn.length ? esc(conn.map((c) => c.user).join(", ")) : "No active sessions" });
-function wgSessionsTable(conn) {
-  return table(["Device", "Tunnel IP", "From (endpoint)", ""], conn.map((c) => `<tr>${tdh(`<span class="peer on"><i></i>${esc(c.user)}</span>`)}${td(c.tunnel_ip, "mono nowrap")}${td(c.endpoint, "mono")}
-    <td class="actions"><button class="btn small danger" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}">${ico("unplug")}Disconnect</button></td></tr>`), "Nobody is connected right now");
-}
+/* Active WireGuard sessions come with the 5 s TP-Link Router sample; the Devices list and path redraw in place. */
 function applyLiveWg(conn) {
   if (!state.wg || !Array.isArray(conn)) return;
   const sig = (l) => l.map((c) => `${c.user}|${c.tunnel_ip}|${c.endpoint}`).join(",");
   const changed = sig(conn) !== sig(state.wg.server.connected || []);
   state.wg.server.connected = conn;
   if (!changed || state.tab !== "wireguard") return;   // redraw only when someone connects / disconnects
-  const box = $("#wg-sessions"); if (box) box.innerHTML = wgSessionsTable(conn);
-  const t = $("#wg-connected-tile"); if (t) t.outerHTML = wgConnectedTile(conn);
+  const box = $("#wg-devs"); if (box) { box.innerHTML = wgDevicesCard(); fillIcons(box); }
+  drawRemote();
 }
 function showConf(c) {
   state.lastConf = c;
@@ -4102,7 +4148,9 @@ $("#content").addEventListener("click", async (e) => {
         const c = state.jioClients?.clients.find((x) => x.mac === b.dataset.mac); if (c) { c.name = d.name.trim(); c.auto_name = false; }
         renderJioClients(); return d.name.trim() ? `Named ${d.name.trim()}` : "Name cleared"; } }); break;
     case "wg-kick": if (await confirmBox("Disconnect device", `Disconnect ${b.dataset.user} (${b.dataset.endpoint})? It can reconnect straight away; delete the device to block it.`, "Disconnect", true)) run(async () => { await api("/api/wg/connections/disconnect", { key: b.dataset.key, index: Number(b.dataset.index), user: b.dataset.user, endpoint: b.dataset.endpoint }); toast("Disconnected"); await loadWg(); }); break;
-    case "wg-qr": run(async () => showConf(await api(`/api/wg/peers/${encodeURIComponent(b.dataset.key)}/config`, { endpoint: $("#wg-endpoint")?.value || "" }))); break;
+    case "wg-qr": run(async () => showConf(await api(`/api/wg/peers/${encodeURIComponent(b.dataset.key)}/config`, { endpoint: state.wg?.suggested_endpoint || "" }))); break;
+    case "wg-add-open": wgAddDialog(); break;
+    case "wg-copykey": navigator.clipboard?.writeText(state.wg?.server?.public_key || "").then(() => toast("Public key copied"), () => toast("Couldn't copy", true)); break;
     case "wg-del": {
       const sv = state.wg?.server, last = sv && sv.enabled && sv.peers.length === 1;
       const ok = last
@@ -4173,7 +4221,6 @@ $("#content").addEventListener("submit", async (e) => {
     case "wg-hostname": busy(btn, async () => {
       const r = await api("/api/wg/hostname", { hostname: d.hostname });
       toast(r.hostname ? `New QR codes use ${r.hostname}` : "New QR codes use the router's IPv6 literal");
-      const ep = $("#wg-endpoint"); if (ep) ep.value = "";        // let the new default fill the endpoint field
       await loadWg(); loadRemote(true);
     }); break;
     case "save": busy(btn, async () => { const r = await api("/api/settings", { router: f.dataset.router, ...d }); toast(r.test.ok ? "Saved - login works" : "Saved, but login failed: " + r.test.message, !r.test.ok); loadSettings(); loadSummary(true); }); break;
@@ -5576,7 +5623,10 @@ function pcPanel(p) {
   const nb = ok ? r.blocked.length : null;
   // website lists
   const lst = (arr) => arr.length ? `<span class="pcp-urls">${arr.slice(0, 6).map((w) => `<span class="mono">${esc(w)}</span>`).join("")}${arr.length > 6 ? `<span class="muted">+${arr.length - 6} more</span>` : ""}</span>` : `<span class="muted">none</span>`;
-  return `<section class="card pcp">
+  const open = pcOpen().includes(p.id), nSites = ok ? r.sites.length : null, nLists = p.websites.length + p.allowed.length;
+  const sum = [nSites == null ? "" : nSites ? `${nSites} ${nSites === 1 ? "website" : "websites"} today` : "No websites today",
+    `${p.categories.length} of ${PC_CATS.length} filters on`, nLists ? `${nLists} listed ${nLists === 1 ? "website" : "websites"}` : "No website lists"].filter(Boolean);
+  return `<section class="card pcp${open ? " open" : ""}">
     <header class="pcp-head">
       <div class="pcp-who"><h3>${esc(p.name)}</h3><span>${esc(pcAge(p.age))}</span></div>
       <div class="pcp-devs">${devs.map((x) => `<span class="${x.online ? "on" : ""}"><i></i>${esc(x.name || x.mac)}</span>`).join("") || `<span class="muted">No devices yet</span>`}</div>
@@ -5595,7 +5645,11 @@ function pcPanel(p) {
         <div class="pcp-legend">${p.bedtime.on ? `<span><i class="bed"></i>Bedtime ${esc(p.bedtime.from)} – ${esc(p.bedtime.to)}</span>` : ""}<span><i class="tk"></i>Blocked try</span><span><i class="nw"></i>Now</span></div>
       </div>
     </div>
-    <div class="pcp-cols">
+    <button class="pcp-fold" type="button" data-act="pc-fold" data-id="${esc(p.id)}" aria-expanded="${open}">
+      <span class="pcp-fold-t">Websites, Filters & Lists</span>
+      <span class="pcp-fold-s">${sum.map((x) => `<span>${esc(x)}</span>`).join("")}</span>
+      <span class="pcp-fold-ic">${ico("chev")}</span></button>
+    <div class="pcp-body"><div class="pcp-cols">
       <div class="pcp-col"><h4>Most Time Today</h4>${time}</div>
       <div class="pcp-col"><h4>Content Filters <span>${p.categories.length} of ${PC_CATS.length} on</span></h4><ul class="pcp-filters">${rows.join("")}</ul>
         ${nb ? `<button class="linkbtn pcp-more" data-act="pc-det" data-id="${esc(p.id)}" data-tab="b">See what was blocked</button>` : ""}</div>
@@ -5604,7 +5658,7 @@ function pcPanel(p) {
         <div class="pcp-wl"><div class="pcp-k">Always Allowed</div>${lst(p.allowed)}</div>` : `<p class="pcp-wait">No website is always blocked or always allowed for ${esc(p.name)}.</p>
         <button class="linkbtn pcp-more" data-act="pc-edit" data-id="${esc(p.id)}">Add websites</button>`}
         <p class="pcp-hint">A blocked entry matches any address containing it. Allowed ones skip the content filters.</p></div>
-    </div>
+    </div></div>
   </section>`;
 }
 /* the site a hostname belongs to: the last two labels, or three for co.uk / com.au style endings */
@@ -5659,6 +5713,8 @@ function pcDialog(p) {
     if (pre.bed) { f.elements.bed_from.value = pre.bed[0]; f.elements.bed_to.value = pre.bed[1]; }
   };
 }
+/* which profile cards have their lower part open (folded by default, remembered in this browser) */
+function pcOpen() { try { const v = JSON.parse(localStorage.getItem("rd-pc-open") || "[]"); return Array.isArray(v) ? v.map(String) : []; } catch (_) { return []; } }
 async function parentalAction(b) {
   const a = b.dataset.act, s = state.pc, run = (fn) => busy(b, fn);
   const prof = s?.profiles.find((x) => x.id === b.dataset.id);
@@ -5668,6 +5724,11 @@ async function parentalAction(b) {
     case "pc-new": pcDialog(null); return true;
     case "pc-edit": if (prof) pcDialog(prof); return true;
     case "pc-det": if (prof) pcDetails(prof, b.dataset.tab || "w"); return true;
+    case "pc-fold": { const card = b.closest(".pcp"), open = !card.classList.contains("open");
+      card.classList.toggle("open", open); b.setAttribute("aria-expanded", String(open));
+      const ids = pcOpen().filter((x) => x !== b.dataset.id); if (open) ids.push(b.dataset.id);
+      try { localStorage.setItem("rd-pc-open", JSON.stringify(ids)); } catch (_) { /* private window: just don't remember */ }
+      return true; }
     case "pc-block": { const blocked = b.dataset.on === "true";     // the switch shows "internet on"
       run(async () => { state.pc = await api("/api/parental/block", { id: b.dataset.id, blocked, name: b.dataset.name }); renderParental();
         toast(`${b.dataset.name}: internet ${blocked ? "paused" : "back on"}`); }); return true; }
