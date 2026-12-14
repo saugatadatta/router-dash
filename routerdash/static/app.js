@@ -2076,7 +2076,8 @@ function renderVpn() {
     return `<li class="vpt${live1 ? " on" : ""}${p.enabled ? "" : " disabled"}" data-vpt="${i}">
       <div class="vpt-id"><div class="vpt-name"><i class="vpt-dot"></i><strong>${esc(p.name)}</strong><span class="vpt-st">${st}</span></div>
         <dl class="vpt-facts"><div><dt>Server</dt><dd class="mono">${esc(p.server || "—")}${p.port ? `:${esc(p.port)}` : ""}</dd></div>
-          <div><dt>Type</dt><dd>${esc(p.type_label)}</dd></div><div><dt>Kill switch</dt><dd>${p.kill_switch == null ? "—" : p.kill_switch ? "On" : "Off"}</dd></div></dl></div>
+          <div><dt>Type</dt><dd>${esc(p.type_label)}</dd></div><div><dt>Kill switch</dt><dd>${p.kill_switch == null ? "—" : p.kill_switch ? "On" : "Off"}</dd></div>
+          <div class="vpt-wd" data-wd="${esc(p.key)}">${vwFacts(p.key)}</div></dl></div>
       <div class="vpt-live"><div class="vpt-nums"><span>${arrows}<b class="vpt-dn">${live1 ? fmtMbps(p.down_bps || 0) : "—"}</b></span><span>${arrowsUp}<b class="vpt-up">${live1 ? fmtMbps(p.up_bps || 0) : "—"}</b></span><small>Mbps</small></div>
         ${live1 ? `<div class="spark nolegend vpt-spark"></div>` : `<div class="vpt-idle">${v.enabled ? (p.enabled ? "Waiting for the tunnel to connect" : "Switched off") : "VPN Merge is off"}</div>`}</div>
       <div class="vpt-who"><span class="k">Devices</span><div class="vpt-devs">${who}</div></div>
@@ -2099,9 +2100,62 @@ function renderVpn() {
       `<div class="row"><button class="btn small" data-act="vpn-reload">${ico("refresh")}Reload</button><button class="btn small primary" data-act="vpn-prof-new">${ico("plus")}New Profile</button></div>`)}</div>
     <div class="mt">${card("users", "Devices", devices,
       all ? `<button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button>`
-        : `<div class="row"><button class="btn small primary" data-act="vpn-assign-new">${ico("plus")}Add Devices</button><button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button></div>`)}</div>`;
+        : `<div class="row"><button class="btn small primary" data-act="vpn-assign-new">${ico("plus")}Add Devices</button><button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button></div>`)}</div>
+    <div class="mt" id="vpn-vwlog">${vwLogCard()}</div>`;
   fillIcons($("#tab-vpn"));
   pbVpnTab();
+  if (!state.vw) loadVw();
+}
+/* ---- VPN Merge watchdog: notices a tunnel that says Connected but carries nothing, and reconnects it.
+   On for every tunnel unless switched off in its row; every step goes to the Watchdog Log and the activity log. ---- */
+async function loadVw() {
+  try { state.vw = await api("/api/vpn/watchdog"); state.vwError = ""; } catch (e) { state.vwError = e.message; }
+  drawVw();
+}
+function drawVw() {
+  for (const el of $$("#tab-vpn [data-wd]")) { el.innerHTML = vwFacts(el.dataset.wd); fillIcons(el); }
+  const lg = $("#vpn-vwlog"); if (!lg) return;
+  const top = lg.querySelector(".vw-log")?.scrollTop || 0;                 // keep the reader's place
+  lg.innerHTML = vwLogCard(); fillIcons(lg);
+  const ol = lg.querySelector(".vw-log"); if (ol) ol.scrollTop = top;
+}
+setInterval(() => { if (state.tab === "vpn" && !document.hidden && state.vw) loadVw(); }, 5000);
+const vwAgo = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+const vwClock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function vwFacts(key) {
+  const w = state.vw, t = w?.tunnels?.find((x) => x.key === key);
+  if (!t) return `<div><dt>Watchdog</dt><dd class="muted">${state.vwError ? "Couldn't read" : "Reading…"}</dd></div>`;
+  const PH = {
+    unwatched: ["", "Off", "You switched the watchdog off for this tunnel"],
+    off: ["", "Waiting", "Checks start when the tunnel is switched on"],
+    idle: ["", "Idle", "No device is using it; checked the moment one starts"],
+    checking: ["info", "Checking", `${t.watch_who || "A device"} started using it; checking that traffic flows`],
+    healthy: ["ok", "Traffic flowing", `${t.users_online} ${t.users_online === 1 ? "device" : "devices"} online${t.last_good ? `, confirmed ${vwAgo(t.last_good)}` : ""}`],
+    suspect: ["warn", "Nothing coming back", `Devices are sending but nothing returns; it reconnects after ${w.dead_after} s of this`],
+    reconnecting: ["info", "Reconnecting", w.busy === t.name && w.step ? `${w.step}…` : "Switching the tunnel off and on"],
+    verifying: ["info", "Verifying", "Reconnected; waiting for traffic to come back"],
+    gave_up: ["bad", "Stopped", `Reconnecting didn't help ${w.max_tries} times in a row; the VPN server or provider is probably down`],
+  };
+  const [tone, word, why] = w.merge_on === false ? ["", "Waiting", "VPN Merge is off"] : (PH[t.phase] || PH.idle);
+  const note = t.phase === "gave_up" ? `<button class="vw-link" data-act="vw-reset" data-key="${esc(t.key)}" data-label="${esc(t.name)}">Try Again</button>` : "";
+  const more = !t.watch ? "" : t.cool_until ? ` · Next reconnect allowed after ${vwClock(t.cool_until)}` : t.last_action ? ` · Last reconnected ${vwAgo(t.last_action)}` : "";
+  const sw = `<button class="switch sm${t.watch ? " on" : ""}" role="switch" aria-checked="${t.watch}" aria-label="Watchdog for ${esc(t.name)}" data-act="vw-toggle" data-key="${esc(t.key)}" data-on="${t.watch}" data-label="${esc(t.name)}" title="${t.watch ? "Stop" : "Start"} watching ${esc(t.name)}"><i></i></button>`;
+  const ka = t.keepalive == null ? ""
+    : `<div><dt>Keepalive</dt><dd>${t.keepalive ? `<span class="vw-ka ok" title="The router sends a tiny packet every ${esc(t.keepalive)} s, so the tunnel doesn't go stale while idle">${ico("check")}${esc(t.keepalive)} s</span>`
+      : `<span class="vw-ka warn" title="Without keepalive a quiet WireGuard tunnel can go stale and stop carrying traffic">${ico("alert")}Off</span><button class="vw-link" data-act="vw-keepalive" data-key="${esc(t.key)}" data-label="${esc(t.name)}">Set 25 s</button>`}</dd></div>`;
+  return `<div class="vw-f ${tone}"><dt>Watchdog</dt><dd>${sw}<span class="vw-w" title="${esc(why + more)}">${word}</span>${note}</dd></div>${ka}`;
+}
+function vwLogCard() {
+  const w = state.vw; if (!w) return "";
+  const day = (t) => { const x = new Date(t * 1000), n = new Date(), y = new Date(n); y.setDate(n.getDate() - 1);
+    return x.toDateString() === n.toDateString() ? "Today" : x.toDateString() === y.toDateString() ? "Yesterday" : x.toLocaleDateString([], { day: "numeric", month: "short" }); };
+  const LV = { ok: ["ok", "check"], error: ["bad", "x"], warn: ["warn", "alert"], info: ["info", "info"] };
+  const hist = (w.history || []).slice(0, 40);
+  const log = hist.map((h) => { const [c, i] = LV[h.level] || LV.info;
+    return `<li class="${c}">${ico(i)}<time>${esc(day(h.t))} ${esc(vwClock(h.t))}</time><b>${esc(h.tunnel)}</b><span>${esc(h.text)}</span></li>`; }).join("");
+  return card("logs", "Watchdog Log", `
+    <p class="muted small wdsub">The watchdog checks each tunnel while devices use it, and the moment a device starts using it. If devices keep sending but nothing comes back for ${w.dead_after} s, it pings the VPN server, then switches the tunnel off and on: at most once every ${Math.round(w.cooldown / 60)} min per tunnel, stopping after ${w.max_tries} tries in a row. It never turns on a tunnel you switched off. Every step below is also in Logs › RouterDash activity.</p>
+    ${log ? `<ol class="vw-log">${log}</ol>` : `<div class="empty">Nothing logged yet.</div>`}`);
 }
 /* Profile form - fields follow the profile type, like the router's own dialog. */
 const VPN_TYPES = [["wireguard", "WireGuard"], ["openvpn", "OpenVPN"], ["pptpvpn", "PPTP"], ["l2tpvpn", "L2TP/IPsec"]];
@@ -2915,7 +2969,8 @@ function renderSecurity() {
   const bad = count("bad"), warn = count("warn"), good = count("ok"), acked = f.filter((x) => x.acked).length;
   const who = { tplink: ["router", "TP-Link"], jio: ["fiber", "Jio"] };
   const src = (x) => `<span class="src ${esc(x.router)}">${esc((who[x.router] || ["", x.router])[1])}</span>`;
-  const action = (x) => x.fix ? `<button class="btn small${x.fix.undo ? " ghost" : " primary"}" data-act="sec-fix" data-fix="${esc(x.fix.id)}" data-label="${esc(x.fix.label)}" data-title="${esc(x.title)}" data-confirm="${esc(x.fix.confirm)}">${esc(x.fix.label)}</button>`
+  const action = (x) => x.go?.kind === "password" ? `<button class="btn small primary" data-act="sec-pw" data-router="${esc(x.go.router)}">${ico("lock")}${esc(x.go.label)}</button>`
+    : x.fix ? `<button class="btn small${x.fix.undo ? " ghost" : " primary"}" data-act="sec-fix" data-fix="${esc(x.fix.id)}" data-label="${esc(x.fix.label)}" data-title="${esc(x.title)}" data-confirm="${esc(x.fix.confirm)}">${esc(x.fix.label)}</button>`
     : x.tab ? `<button class="btn small ghost" data-act="sec-go" data-tab="${esc(x.tab)}">Open</button>` : "";
   // full rows (needs a look, or worth knowing): icon | title + source + explanation | status | action - fixed columns
   const row = (x) => {
@@ -3415,7 +3470,7 @@ function renderStorage() {
 }
 function storageLogs(s) {
   const acts = state.storageActs || [];
-  const tone = (l) => ({ ok: "ok", error: "bad", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
+  const tone = (l) => ({ ok: "ok", error: "bad", warn: "warn", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
   return `<div class="g2 mt stgrid">
     ${card("logs", "TP-Link Storage Log", table(["Time", "Level", "Message"], s.log.slice(0, 200).map((x) => `<tr>${td(x.time, "nowrap")}${tdh(chip(tone(x.level), x.level))}${td(x.message.replace(/^\[\d+\]\s*/, ""))}</tr>`),
       "No USB entries in the router's system log"), `<span class="muted small">${s.log.length} entries</span>`, "stlog")}
@@ -3527,7 +3582,7 @@ async function loadLogs() {
 function logsShell(loading) {
   const L = state.logs;
   return `<div class="toolbar"><div class="seg" role="group">${[["activity", "RouterDash activity"], ["tplink", "TP-Link system log"]].map(([k, l]) => `<button data-act="logsrc" data-src="${k}" aria-pressed="${k === L.source}">${l}</button>`).join("")}</div>
-    <div class="row"><input id="log-filter" placeholder="Filter…" value="${esc(L.filter)}"><select id="log-level"><option value="">All levels</option>${(L.source === "activity" ? ["ok", "error", "info"] : ["ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"]).map((l) => `<option${L.level === l ? " selected" : ""}>${l}</option>`).join("")}</select>
+    <div class="row"><input id="log-filter" placeholder="Filter…" value="${esc(L.filter)}"><select id="log-level"><option value="">All levels</option>${(L.source === "activity" ? ["ok", "warn", "error", "info"] : ["ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"]).map((l) => `<option${L.level === l ? " selected" : ""}>${l}</option>`).join("")}</select>
     <button class="btn small" data-act="logs-reload">${ico("refresh")}Reload</button>${L.source === "activity" ? `<button class="btn small danger" data-act="logs-clear">${ico("trash")}Clear</button>` : ""}</div></div>
     <div class="mt" id="log-body">${loading ? `<div class="empty">Loading…</div>` : ""}</div>`;
 }
@@ -3536,7 +3591,7 @@ function renderLogs() {
   if (!$("#log-body", el)) el.innerHTML = logsShell(false);
   const f = L.filter.toLowerCase();
   const rows = L.entries.filter((e) => (!L.level || e.level === L.level) && (!f || JSON.stringify(e).toLowerCase().includes(f)));
-  const tone = (l) => ({ ok: "ok", error: "bad", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
+  const tone = (l) => ({ ok: "ok", error: "bad", warn: "warn", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
   const body = L.source === "activity"
     ? table(["Time", "Result", "Where", "Action", "Detail"], rows.map((e) => `<tr>${td(new Date(e.time * 1000).toLocaleString())}${tdh(chip(tone(e.level), e.level))}${td({ tplink: "TP-Link", jio: "Jio", app: "App" }[e.router] || e.router)}${td(e.action)}${td(e.detail)}</tr>`), "No activity recorded yet")
     : table(["Time", "Level", "Type", "Message"], rows.map((e) => `<tr>${td(e.time)}${tdh(chip(tone(e.level), e.level))}${td(e.type)}${td(e.message)}</tr>`), "The router log is empty");
@@ -3557,7 +3612,11 @@ function pwAgeLine(s, r) {
   if (!t) return `<p class="pwage muted small">${ico("lock")}Saved in ${where} · last change not recorded yet (it is from the next change on)</p>`;
   const days = Math.floor((Date.now() / 1000 - t) / 86400);
   const ago = days < 1 ? "today" : days === 1 ? "1 day ago" : days < 60 ? `${days} days ago` : `${Math.round(days / 30)} months ago`;
-  return `<p class="pwage small">${ico("lock")}<span>Saved in ${where} · <strong>last changed ${esc(new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong> <span class="muted">(${ago})</span></span></p>`;
+  const max = s.password_days || 45, left = max - days;
+  const due = left < 0 ? `<span class="pwdue bad">Overdue by ${-left} day${-left === 1 ? "" : "s"}</span>`
+    : left <= 7 ? `<span class="pwdue warn">Due ${left === 0 ? "today" : `in ${left} day${left === 1 ? "" : "s"}`}</span>`
+    : `<span class="pwdue ok">Next change in ${left} days</span>`;
+  return `<p class="pwage small">${ico("lock")}<span>Saved in ${where} · <strong>last changed ${esc(new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }))}</strong> <span class="muted">(${ago})</span> ${due}</span></p>`;
 }
 async function loadSettings() {
   try {
@@ -3578,6 +3637,10 @@ async function loadSettings() {
         <p class="hint">${r === "jio" ? "8-32 characters; no spaces, quotes, | or ;." : "6-32 characters."} Changes it on the router itself, then saves it here.</p>
         <div class="row"><button class="btn danger" type="submit">${ico("lock")}Change on router</button></div>
       </form>`, chip(s[r].has_password ? "ok" : "warn", s[r].has_password ? "saved" : "no password"))).join("")}</div>
+      <div class="mt">${card("shield", "Password Policy", `<form class="form pwpol" data-form="pw-days">
+        <p class="muted">Security flags a router's admin password once it's older than this, and shows Change Now. RouterDash records the date each time the password changes here, or when you save a different one after changing it on the router.</p>
+        <div class="pwpol-row"><label>Change every <span class="pwpol-in"><input name="days" type="number" min="15" max="365" step="1" value="${esc(s.password_days || 45)}" required><span>days</span></span></label>
+        <button class="btn primary" type="submit">${ico("check")}Save</button></div></form>`)}</div>
       </div>
       <div class="set-pane" data-pane="signin" id="auth-settings"></div>
       <div class="set-pane" data-pane="securedns" id="ag-settings"></div>
@@ -3960,6 +4023,15 @@ $("#content").addEventListener("click", async (e) => {
       run(async () => { if (jio) await api("/api/jio/access/block", { mac: b.dataset.mac, blocked: true });
         else await api("/api/tplink/clients/block", { mac: b.dataset.mac, name: b.dataset.name, ip: b.dataset.ip, blocked: true });
         await api("/api/activity/ack", { mac: b.dataset.mac }); await loadActivity(); toast("Blocked"); }); break; }
+    case "sec-pw": { const r = b.dataset.router;             // Settings > Routers, at that router's Change Password form
+      state.setTab = "routers"; showTab("settings");
+      for (let i = 0; i < 40; i++) {
+        const f = $(`#tab-settings form[data-form="password"][data-router="${r}"]`);
+        if (f && f.offsetParent) { f.scrollIntoView({ block: "center", behavior: "smooth" }); f.classList.add("pw-flash"); setTimeout(() => f.classList.remove("pw-flash"), 2400);
+          f.querySelector('input[name="new"]')?.focus({ preventScroll: true }); break; }
+        await new Promise((res) => setTimeout(res, 150));
+      }
+      break; }
     case "sec-go": { const [tab, view] = b.dataset.tab.split(":"); if (view) state.lanView = view; showTab(tab); break; }
     case "sec-fix": if (await confirmBox(`${b.dataset.label}: ${b.dataset.title}`, b.dataset.confirm, b.dataset.label))
       run(async () => { await api(b.dataset.fix.startsWith("jio-") ? "/api/security/fix-jio" : "/api/security/fix", { fix: b.dataset.fix });
@@ -4011,7 +4083,14 @@ $("#content").addEventListener("click", async (e) => {
     case "route-new": formDialog({ title: "New static route", body: routeForm(), ok: "Add route",
       onSubmit: async (d) => { await api("/api/tplink/routes", d); renderRouting(await api("/api/tplink/routes")); return "Route added"; } }); break;
     // ---- VPN Merge
-    case "vpn-reload": run(loadVpn); break;
+    case "vpn-reload": run(async () => { await loadVpn(); await loadVw(); }); break;
+    case "vw-toggle": { const on = b.dataset.on !== "true";
+      run(async () => { state.vw = await api(`/api/vpn/watchdog/tunnel/${encodeURIComponent(b.dataset.key)}`, { enabled: on }); drawVw();
+        toast(on ? `${b.dataset.label}: watchdog on` : `${b.dataset.label}: watchdog off`); }); break; }
+    case "vw-reset": run(async () => { state.vw = await api(`/api/vpn/watchdog/reset/${encodeURIComponent(b.dataset.key)}`, {}); drawVw(); toast(`${b.dataset.label}: the watchdog acts on it again`); }); break;
+    case "vw-keepalive":
+      if (!(await confirmBox(`Keepalive for ${b.dataset.label}`, "Sets Persistent Keepalive to 25 s in this WireGuard profile, so the router sends a tiny packet every 25 s and the tunnel doesn't go stale. Saving the profile makes the router reconnect the tunnel once (a few seconds without VPN for its devices).", "Set 25 s"))) break;
+      run(async () => { state.vw = await api(`/api/vpn/watchdog/keepalive/${encodeURIComponent(b.dataset.key)}`, {}); drawVw(); toast(`${b.dataset.label}: keepalive 25 s`); }); break;
     case "vpn-enable": { const on = b.dataset.on === "true";
       if (await confirmBox(on ? "Turn VPN Merge off" : "Turn VPN Merge on", on ? "Devices that use a VPN will go back to the normal internet connection." : "Devices assigned below will start going out through their VPN.", on ? "Turn off" : "Turn on", on))
         run(async () => { state.vpn = (await api("/api/vpn/enable", { on: !on })).vpn; renderVpn(); toast(`VPN Merge ${on ? "off" : "on"}`); }); break; }
@@ -4180,6 +4259,12 @@ $("#content").addEventListener("click", async (e) => {
 });
 document.addEventListener("change", (e) => {
   const act = e.target.dataset.act;
+  if (act === "pcg-set" && state.pcg) {
+    const box = $("#pc-guest"), profile = $('select[name="profile"]', box)?.value || "", keep = Number($('input[name="keep_days"]', box)?.value || 14);
+    if (!state.pcg.on) { state.pcg = { ...state.pcg, profile, keep_days: keep }; return; }      // used when it is switched on
+    api("/api/parental/guest", { on: true, profile, keep_days: keep }).then((g) => { state.pcg = g; drawPcg(); toast("Guest Wi-Fi: saved"); })
+      .catch((err) => { toast(err.message, true); loadPcg(); });
+  }
   if (act === "wd-jio") {
     const on = e.target.checked;
     api("/api/wg/watchdog", { jio_rule: on }).then((s) => { state.wd = { ...state.wd, ...s }; toast(on ? "Restarts also refresh the Jio rule" : "Restarts leave the Jio rule alone"); })
@@ -4224,6 +4309,8 @@ $("#content").addEventListener("submit", async (e) => {
       await loadWg(); loadRemote(true);
     }); break;
     case "save": busy(btn, async () => { const r = await api("/api/settings", { router: f.dataset.router, ...d }); toast(r.test.ok ? "Saved - login works" : "Saved, but login failed: " + r.test.message, !r.test.ok); loadSettings(); loadSummary(true); }); break;
+    case "pw-days": busy(btn, async () => { const r = await api("/api/settings/password-days", { days: Number(d.days) });
+      toast(`Admin passwords: a new one every ${r.days} days`); state.security = null; loadSettings(); }); break;
     case "password":
       if (d.new !== d.confirm) { toast("Passwords do not match", true); return; }
       if (!(await confirmBox("Change router password", `Change the admin password on the ${NAMES[f.dataset.router]}? You'll need the new one for its own web page too.`, "Change password", true))) return;
@@ -5427,6 +5514,48 @@ async function loadParental() {
   if (!state.pc) $("#tab-parental").innerHTML = `<div class="empty">Reading Parental Controls from the TP-Link Router…</div>`;
   try { state.pc = await api("/api/parental"); state.pcError = null; } catch (e) { state.pcError = e.message; }
   renderParental();
+  loadPcg();
+}
+/* ---- Guest Wi-Fi: the router filters by device, not network, so RouterDash keeps one profile filled with everyone
+   on the guest Wi-Fi. ---- */
+async function loadPcg() {
+  try { state.pcg = await api("/api/parental/guest"); state.pcgError = ""; } catch (e) { state.pcgError = e.message; }
+  drawPcg();
+}
+function drawPcg() { const el = $("#pc-guest"); if (!el) return; const lg = el.querySelector("details")?.open; el.innerHTML = pcgCard(lg); fillIcons(el); }
+setInterval(() => { if (state.tab === "parental" && !document.hidden && state.pcg) loadPcg(); }, 20000);
+function pcgCard(logOpen = false) {
+  const g = state.pcg, ps = state.pc?.profiles || [];
+  if (!g) return card("wifi", "Guest Wi-Fi", state.pcgError ? `<p class="err">${esc(state.pcgError)}</p>` : `<p class="muted">Reading…</p>`);
+  const prof = g.profile_name || ps.find((p) => p.id === g.profile)?.name || "";
+  const opts = `${g.profile ? "" : `<option value="" selected>Pick a profile</option>`}${ps.map((p) => `<option value="${esc(p.id)}"${p.id === g.profile ? " selected" : ""}>${esc(p.name)}</option>`).join("")}`;
+  const sw = swBtn(g.on, "pc-guest-toggle", "", g.on ? "Stop adding guest devices to the profile" : "Put everyone on the guest Wi-Fi into the profile");
+  const ST = { in: ["ok", () => `In ${prof}`], adding: ["info", () => "Being added"], unlisted: ["", () => "Waiting for the router"], other: ["", (x) => `In ${x.other}`] };
+  const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+  const rows = g.guests.map((x) => { const [tone, word] = ST[x.state] || ST.adding;
+    return `<li><div class="dev"><strong>${esc(x.name)}</strong><span class="mono muted small">${esc(x.mac)}</span></div>
+      <span class="pcg-b ${tone}" title="${esc(x.state === "unlisted" ? "Parental Controls lists a device a little after it joins; it's added then" : x.state === "other" ? "A device belongs to one profile, so it stays where you put it" : x.added ? `Added ${ago(x.added)}` : "")}">${esc(word(x))}</span></li>`; }).join("");
+  const inN = g.guests.filter((x) => x.state === "in").length;
+  const now = !g.on ? `<p class="pcg-now muted">Off. Guest devices are filtered only if you put them in a profile yourself.</p>`
+    : `<p class="pcg-now"><b>${g.guests.length}</b> ${g.guests.length === 1 ? "device" : "devices"} on the guest Wi-Fi now · <b>${inN}</b> in ${esc(prof)}</p>`;
+  const LV = { ok: ["ok", "check"], error: ["bad", "x"], warn: ["warn", "alert"], info: ["info", "info"] };
+  const day = (t) => new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const log = (g.history || []).map((h) => { const [c, i] = LV[h.level] || LV.info; return `<li class="${c}">${ico(i)}<time>${esc(day(h.t))}</time><span>${esc(h.text)}</span></li>`; }).join("");
+  return card("wifi", "Guest Wi-Fi", `
+    <div class="pcg">
+      <div class="pcg-side">
+        <p class="muted">Everyone who joins the guest Wi-Fi goes into one profile, so its filters, bedtime and pause apply to them too. The router filters by device, not by network, so RouterDash adds each guest device to the profile about ${g.every} s after it joins, and removes the ones it added once they've been away for a while.</p>
+        <div class="pcg-ctl">
+          <label>Profile <select data-act="pcg-set" name="profile">${opts}</select></label>
+          <label>Remove after <span class="pcg-in"><input type="number" data-act="pcg-set" name="keep_days" min="1" max="90" value="${esc(g.keep_days)}"><span>days away</span></span></label>
+        </div>
+      </div>
+      <div class="pcg-main">${now}
+        ${g.guests.length ? `<ul class="pcg-list">${rows}</ul>` : `<div class="empty">No device on the guest Wi-Fi right now.</div>`}
+        <details class="pcg-logbox"${logOpen ? " open" : ""}><summary>${ico("logs")}Log <span class="muted">${(g.history || []).length ? "every add and remove" : "nothing yet"}</span></summary>
+          ${log ? `<ol class="pcg-log">${log}</ol>` : ""}</details>
+      </div>
+    </div>`, sw);
 }
 function renderParental() {
   const el = $("#tab-parental"), s = state.pc; if (!el) return;
@@ -5453,7 +5582,7 @@ function renderParental() {
       ${card("users", "Profiles", table(["Profile", "Devices", "Content filters", "Bedtime", "Internet", ""], rows, "No profiles yet - add one for each person whose devices you want to manage"),
         `<span class="row">${reload}${add}</span>`, "span2")}
       ${about}
-    </div><div class="pcp-list">${ps.map((p) => `<div class="pcp-slot" id="pcp-${esc(p.id)}">${pcPanel(p)}</div>`).join("")}</div>`;
+    </div><div class="mt" id="pc-guest">${pcgCard()}</div><div class="pcp-list">${ps.map((p) => `<div class="pcp-slot" id="pcp-${esc(p.id)}">${pcPanel(p)}</div>`).join("")}</div>`;
   applyMeters(el); pcWire(el); pcLoadReports();
 }
 /* A profile's activity today, as the router's own HomeShield page shows it: time online, websites visited and the
@@ -5719,6 +5848,12 @@ async function parentalAction(b) {
   const a = b.dataset.act, s = state.pc, run = (fn) => busy(b, fn);
   const prof = s?.profiles.find((x) => x.id === b.dataset.id);
   switch (a) {
+    case "pc-guest-toggle": { const on = b.dataset.on !== "true", g = state.pcg || {};
+      const box = $("#pc-guest"), profile = $('select[name="profile"]', box)?.value || g.profile || "", keep = Number($('input[name="keep_days"]', box)?.value || g.keep_days || 14);
+      if (on && !profile) { toast("Pick a profile first", true); return true; }
+      const pname = state.pc?.profiles?.find((p) => p.id === profile)?.name || "the profile";
+      if (on && !(await confirmBox("Guest Wi-Fi parental controls", `Every device that joins the guest Wi-Fi is added to ${pname}, so its filters, bedtime and pause apply. Each add and remove is a save on the TP-Link Router, and each is logged. Devices RouterDash added are removed after ${keep} days away.`, "Turn on"))) return true;
+      run(async () => { state.pcg = await api("/api/parental/guest", { on, profile, keep_days: keep }); drawPcg(); toast(on ? `Guest Wi-Fi goes into ${pname}` : "Guest Wi-Fi: off"); }); return true; }
     case "pc-reload": run(async () => { await loadParental(); await pcLoadReports(true); }); return true;
     case "pc-sel": $(`#pcp-${b.dataset.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }); return true;
     case "pc-new": pcDialog(null); return true;
@@ -6562,7 +6697,7 @@ function sptLine(el, data, series, { unit, plan, h = 260, floor = 0 }) {
     foc.setAttribute("visibility", best.fail ? "hidden" : "visible");
     $$("circle", foc).forEach((c) => { const v = best[c.dataset.k]; c.setAttribute("cx", X(best.t)); c.setAttribute("cy", Y(v ?? 0)); c.setAttribute("visibility", v == null ? "hidden" : "inherit"); });
     sptTip(e, `<div class="tiprow head"><span>${sptTime(best.t, true)}</span></div>` + (best.fail
-      ? `<div class="tiprow"><span>Test Failed</span><b>${esc(best.fail)}</b></div>`
+      ? `<div class="st-tfail"><b>✕ Test Failed</b><span>${esc(best.fail)}</span></div>`
       : series.map((s) => `<div class="tiprow"><span><i class="stk ${s.c}"></i>${s.name}</span><b>${sptF1(best[s.k])} ${unit}</b></div>`).join("")
         + (best.server ? `<div class="st-tnote">${esc(best.server)}${best.via ? ` · ${esc(best.via)}` : ""}</div>` : "")));
   });

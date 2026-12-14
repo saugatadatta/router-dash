@@ -12,7 +12,8 @@ import time
 # Services that should never face the internet (file sharing, remote desktop, databases, plain-text logins).
 RISKY_PORTS = {21: "FTP", 22: "SSH", 23: "Telnet", 135: "Windows RPC", 139: "NetBIOS", 445: "Windows file sharing (SMB)",
                1433: "SQL Server", 3306: "MySQL", 3389: "Remote Desktop", 5432: "PostgreSQL", 5900: "VNC", 8291: "Winbox"}
-PASSWORD_WARN_DAYS = 365
+PASSWORD_DAYS = 45          # default: change each router's admin password every 45 days (Settings can change it)
+PASSWORD_DUE_SOON = 7       # "due in N days" from this many days before
 
 
 def _ports(text) -> list[int]:
@@ -48,7 +49,7 @@ def _private(ip: str) -> bool:
 
 
 def findings(tp: dict | None, tp_error: str, jio_details: dict | None, jio_forwards: dict | None, jio_rules: dict | None,
-             jio_summary: dict | None, password_set: dict, tp_wan_ipv4: str = "") -> list[dict]:
+             jio_summary: dict | None, password_set: dict, tp_wan_ipv4: str = "", password_days: int = PASSWORD_DAYS) -> list[dict]:
     out: list[dict] = []
 
     # Who can reach the TP-Link Router's WAN side over IPv4? Behind the Jio Gateway (double NAT) only devices on the
@@ -66,8 +67,8 @@ def findings(tp: dict | None, tp_error: str, jio_details: dict | None, jio_forwa
             return True, "the internet (the Jio Gateway forwards it here)"
         return False, "devices on the Jio Gateway's network (192.168.29.x) only - not the internet"
 
-    def add(router, area, level, title, detail="", tab="", fix=None):
-        out.append({"router": router, "area": area, "level": level, "title": title, "detail": detail, "tab": tab, "fix": fix})
+    def add(router, area, level, title, detail="", tab="", fix=None, go=None):
+        out.append({"router": router, "area": area, "level": level, "title": title, "detail": detail, "tab": tab, "fix": fix, "go": go})
 
     def fix(fid, label, confirm, undo=False):
         return {"id": fid, "label": label, "confirm": confirm, "undo": undo}
@@ -201,13 +202,24 @@ def findings(tp: dict | None, tp_error: str, jio_details: dict | None, jio_forwa
     if jio_summary:
         add("jio", "firmware", "info", f"Firmware {jio_summary.get('firmware', '')}", "Jio updates the gateway itself.")
 
-    # ---- admin passwords -----------------------------------------------------------------------------
+    # ---- admin passwords: changed within the policy (default 45 days)? -------------------------------
     for router, label in (("tplink", "TP-Link Router"), ("jio", "Jio Gateway")):
         t = (password_set or {}).get(router)
+        go = {"kind": "password", "router": router, "label": "Change Now"}
         if not t:
-            add(router, "admin", "info", f"{label} admin password: age unknown", "RouterDash records the date from the next change (Settings).", "settings")
+            add(router, "admin", "warn", f"{label} admin password: last change unknown",
+                f"Change it once from RouterDash and it's tracked from then on (policy: every {password_days} days).", "settings", go=go)
+            continue
+        days = int((time.time() - t) / 86400)
+        left = password_days - days
+        when = time.strftime("%d %b %Y", time.localtime(t))
+        if left < 0:
+            add(router, "admin", "bad", f"{label} admin password overdue by {-left} day{'s' if -left != 1 else ''}",
+                f"Last changed {when} ({days} days ago). Your policy is a new password every {password_days} days.", "settings", go=go)
+        elif left <= PASSWORD_DUE_SOON:
+            add(router, "admin", "warn", f"{label} admin password due {'today' if left == 0 else f'in {left} day' + ('s' if left != 1 else '')}",
+                f"Last changed {when} ({days} days ago). Your policy is a new password every {password_days} days.", "settings", go=go)
         else:
-            days = int((time.time() - t) / 86400)
-            add(router, "admin", "warn" if days > PASSWORD_WARN_DAYS else "ok", f"{label} admin password changed {days} day(s) ago",
-                "Over a year old - consider a new one (Settings)." if days > PASSWORD_WARN_DAYS else "", "settings")
+            add(router, "admin", "ok", f"{label} admin password changed {days} day{'s' if days != 1 else ''} ago",
+                f"Next change due in {left} days (policy: every {password_days} days).", "settings")
     return out

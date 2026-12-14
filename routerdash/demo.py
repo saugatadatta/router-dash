@@ -1099,11 +1099,11 @@ def _remote_check(now: float) -> dict:
 
 def _security(now: float) -> dict:
     jio_wifi_n = sum(1 for d in _JIO if d["band"] and _online(d, now))
-    pw_days = int((now - 1795700000) // DAY) % 40 + 3
+    pw_days = 12
 
-    def f(router, tab, area, level, title, detail="", fix=None, acked=None):
+    def f(router, tab, area, level, title, detail="", fix=None, acked=None, go=None):
         return {"router": router, "tab": tab, "area": area, "level": level, "title": title, "detail": detail, "fix": fix,
-                "acked": acked, "key": f"{router}|{title}"}
+                "acked": acked, "key": f"{router}|{title}", "go": go}
     gc = next(d for d in _TP if d["name"] == "Game Console")
     rem = int(3600 - now % 3600)
     lease = f"{rem // 3600:02d}:{rem % 3600 // 60:02d}:{rem % 60:02d}"
@@ -1144,8 +1144,10 @@ def _security(now: float) -> dict:
                       "connect them to the TP-Link Router's Wi-Fi first. Wired devices are not affected."}, 1796400000.0),
         f("jio", "firewall", "exposure", "info", "IPv6 inbound allowed: WireGuard", "to ANY from ANY", None, 1796400100.0),
         f("jio", "", "firmware", "info", f"Firmware {JIO_FIRMWARE}", "Jio updates the gateway itself."),
-        f("tplink", "settings", "admin", "ok", f"TP-Link Router admin password changed {pw_days} day(s) ago"),
-        f("jio", "settings", "admin", "ok", f"Jio Gateway admin password changed {pw_days + 6} day(s) ago"),
+        f("tplink", "settings", "admin", "ok", f"TP-Link Router admin password changed {pw_days} days ago",
+          f"Next change due in {45 - pw_days} days (policy: every 45 days)."),
+        f("jio", "settings", "admin", "bad", "Jio Gateway admin password overdue by 3 days",
+          "Last changed 48 days ago. Your policy is a new password every 45 days.", go={"kind": "password", "router": "jio", "label": "Change Now"}),
     ]
     tp = {
         "checkup": {"DMZ": "safe", "UPnP": "unsafe", "WPS": "safe", "firmwareVer": "safe", "guestNetwork": "safe", "pingViaWAN": "safe",
@@ -1545,6 +1547,20 @@ def _parental(now: float) -> dict:
             "profiles": profiles,
             "devices": [{"mac": d["mac"], "name": d["name"], "type": d["type"], "online": _online(d, now), "owner": d["owner"]}
                         for d in _TP]}
+
+
+def _parental_guest(now: float) -> dict:
+    """Parental Controls for the guest Wi-Fi as a demo visitor sees it: on, filling the Guests profile."""
+    gp = next((d for d in _TP if d["name"] == "Guest Phone"), None)
+    rows = [{"mac": gp["mac"], "name": gp["name"], "state": "in", "other": "", "added": now - 3 * 3600}] if gp else []
+    rows.append({"mac": "8E:21:4B:00:5A:13", "name": "Visitor Laptop", "state": "adding", "other": "", "added": None})
+    H = [(40, "ok", "Added Visitor Laptop (8E:21:4B:00:5A:13) to Guests - it joined the guest Wi-Fi"),
+         (3 * 3600, "ok", "Added Guest Phone to Guests - it joined the guest Wi-Fi"),
+         (26 * 3600, "info", "Kids Tablet is on the guest Wi-Fi but already in Kids - left there"),
+         (3 * 86400, "ok", "Removed Old Visitor Phone from Guests - not on the guest Wi-Fi for 14 days"),
+         (21 * 86400, "info", "Switched on: everyone on the guest Wi-Fi goes into Guests; devices not seen for 14 days are removed")]
+    return {"on": True, "profile": "2", "profile_name": "Guests", "keep_days": 14, "guests": rows, "kept": len(rows),
+            "history": [{"t": now - a, "level": lv, "text": tx} for a, lv, tx in H], "every": 20}
 
 
 def _parental_details(oid: str, now: float):
@@ -2055,7 +2071,8 @@ def _ep_settings(a, now):
     def r(host, days):
         return {"host": host, "username": "admin", "has_password": True, "password_set": 1795700000.0 + days * DAY}
     note = "Demo - nothing is saved"
-    return {"tplink": r(f"http://{TP_LAN_IP}", 2), "jio": r(f"http://{JIO_IP}", -4), "server": True,
+    return {"tplink": {**r(f"http://{TP_LAN_IP}", 0), "password_set": now - 12 * DAY}, "jio": {**r(f"http://{JIO_IP}", 0), "password_set": now - 48 * DAY},
+            "password_days": 45, "server": True,
             "config_path": note, "activity_path": note, "vault": "Demo - no passwords or keys are kept"}
 
 
@@ -2088,6 +2105,41 @@ def _ep_storage_scan(ts: str, now: float):
     return {"entries": _scan_timeline(t) if t in known else []}
 
 
+def _vpn_watchdog(now: float) -> dict:
+    """The VPN Merge watchdog as a demo visitor sees it: on for every tunnel, tunnels in their states, a day of its log."""
+    v = _vpn(now)
+    by = {p["name"]: p for p in v["profiles"]}
+    st = {"Singapore": ("healthy", 2, now - 40, None), "Frankfurt": ("healthy", 2, now - 25, now - 2 * 3600 - 300),
+          "Tokyo": ("healthy", 1, now - 60, None), "London": ("off", 0, None, None)}
+    tunnels = []
+    for p in v["profiles"]:
+        ph, n, good, act = st.get(p["name"], ("idle", 0, None, None))
+        if p["status"] != "connected" and ph == "healthy":
+            ph = "suspect"
+        tunnels.append({"key": p["key"], "name": p["name"], "type": p["type"], "enabled": p["enabled"], "watch": True,
+                        "status": p["status"], "phase": ph, "fails": 0, "last_action": act, "last_good": good, "cool_until": None, "users_online": n,
+                        "watch_who": "", "keepalive": ("" if p["name"] == "Frankfurt" else "25") if p["type"] == "wireguard" else None})
+    k = lambda n: by[n]["key"] if n in by else ""   # noqa: E731
+    H = [  # (seconds ago, level, tunnel, text) - newest first
+        (180, "ok", "Tokyo", "Verified for Game Console: traffic flows (8.4 Mbps down, 0.6 Mbps up)"),
+        (200, "info", "Tokyo", "Game Console started using it - checking that traffic flows"),
+        (2 * 3600 + 210, "ok", "Frankfurt", "Reconnect worked - traffic is back (4.2 Mbps down)"),
+        (2 * 3600 + 236, "ok", "Frankfurt", "Connected again after 9 s - now checking that traffic flows"),
+        (2 * 3600 + 248, "info", "Frankfurt", "Switched the tunnel back on"),
+        (2 * 3600 + 251, "info", "Frankfurt", "Switched the tunnel off"),
+        (2 * 3600 + 256, "info", "Frankfurt", "VPN server de.vpn.example answers over the normal internet (3 of 3 replies, 24 ms) - the tunnel itself is stuck"),
+        (2 * 3600 + 262, "error", "Frankfurt", "Dead: devices sent up to 46.2 kbps into the tunnel for 46 s and nothing came back"),
+        (2 * 3600 + 306, "warn", "Frankfurt", "Devices are sending (12.8 kbps into the tunnel) but nothing is coming back - watching"),
+        (6 * 3600 + 30, "info", "Singapore", "No traffic from Work Phone yet - will check when it is used"),
+        (6 * 3600 + 120, "info", "Singapore", "Work Phone started using it - checking that traffic flows"),
+        (9 * 3600, "warn", "Tokyo", "Tunnel disconnected"),
+        (9 * 3600 - 45, "ok", "Tokyo", "Tunnel connected"),
+    ]
+    hist = [{"t": now - a, "level": lv, "key": k(n), "tunnel": n, "text": tx} for a, lv, n, tx in H]
+    return {"merge_on": True, "tunnels": tunnels, "history": hist, "busy": "", "step": "",
+            "max_tries": 3, "cooldown": 600, "dead_after": 45}
+
+
 _ROUTES = {
     "/api/summary": _ep_summary,
     "/api/live": _ep_live,
@@ -2113,6 +2165,7 @@ _ROUTES = {
     "/api/netmap/distance": lambda a, now: {"settings": {"on": True, "g24": {"ref": -35.0, "n": 3.0, "cal": ""},
                                                          "g5": {"ref": -42.0, "n": 3.3, "cal": ""}}},
     "/api/parental": lambda a, now: _parental(now),
+    "/api/parental/guest": lambda a, now: _parental_guest(now),
     "/api/security": lambda a, now: _security(now),
     "/api/settings": _ep_settings,
     "/api/speedtest": lambda a, now: _speedtest(a, now),
@@ -2143,6 +2196,7 @@ _ROUTES = {
     "/api/traffic/app": _ep_traffic_app,
     "/api/vpn": lambda a, now: _vpn(now),
     "/api/vpn/speeds": lambda a, now: _vpn_speeds(now),
+    "/api/vpn/watchdog": lambda a, now: _vpn_watchdog(now),
     "/api/wg": _ep_wg,
     "/api/wg/watchdog": lambda a, now: _watchdog(now),
     "/api/progress": _ep_progress,

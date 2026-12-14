@@ -127,7 +127,7 @@ strong { font-weight: 600; }
 .side-foot .ico { width: 14px; height: 14px; vertical-align: 0; }
 
 .main { min-width: 0; display: flex; flex-direction: column; }
-.head {
+header.head {
   position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 16px;
   padding: 14px 32px; min-height: 66px; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: saturate(1.4) blur(14px);
   border-bottom: 1px solid var(--line);
@@ -138,7 +138,7 @@ strong { font-weight: 600; }
 .rchip .rc-short { display: none; }
 /* phones: title on top, then one row - status chips on the left (short names), icon buttons on the right; never wraps */
 @media (max-width: 780px) {
-  .head { flex-direction: column; align-items: stretch; gap: 10px; }
+  header.head { flex-direction: column; align-items: stretch; gap: 10px; }
   .head-right { flex-wrap: nowrap; justify-content: flex-start; gap: 6px; min-width: 0; }
   .router-chips { gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .router-chips::-webkit-scrollbar { display: none; }
@@ -183,7 +183,7 @@ strong { font-weight: 600; }
   .nav-group, .side-foot { display: none; }
   .nav button { width: auto; white-space: nowrap; }
   .nav button[aria-selected="true"]::before { display: none; }
-  .head { position: static; flex-wrap: wrap; padding: 12px 16px; }
+  header.head { position: static; flex-wrap: wrap; padding: 12px 16px; }
   #content { padding: 16px 16px 48px; }
   .g2, .g3, .g4 { grid-template-columns: 1fr; }
   .span2 { grid-column: auto; }
@@ -3028,7 +3028,7 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
   .wgh .rstep:last-child { padding-bottom: 0; }
   .wgh-state b { font-size: 30px; }
 }
-@media (max-width: 640px) { .head > * { min-width: 0; max-width: 100%; } #page-sub, #page-sub * { white-space: normal; } }
+@media (max-width: 640px) { header.head > * { min-width: 0; max-width: 100%; } #page-sub, #page-sub * { white-space: normal; } }
 
 /* ---- Parental Controls: fold the lower part of a profile card ---- */
 .pcp-fold { display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 22px; border: 0; background: none;
@@ -3151,4 +3151,129 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
   .si-note { margin-top: 12px; padding-top: 10px; font-size: 11.5px; line-height: 1.45; gap: 8px; }
   .si-note svg { width: 16px; height: 16px; }
   .si-bg-top { width: 104px; }
+}
+
+/* ---- VPN Merge watchdog: its fields in each tunnel row, and the Watchdog Log card ---- */
+.vpt-facts .vpt-wd { display: contents; }
+.switch.sm { width: 28px; height: 16px; }
+.switch.sm i { top: 2px; left: 2px; width: 12px; height: 12px; }
+.switch.sm.on i { transform: translateX(12px); }
+.vpt-facts .vw-f dd, .vpt-facts .vpt-wd dd { display: flex; align-items: center; gap: 7px; }
+.vw-w { font-weight: 500; cursor: default; }
+.vw-f.ok .vw-w { color: var(--ok); } .vw-f.warn .vw-w { color: var(--warn); } .vw-f.bad .vw-w { color: var(--bad); } .vw-f.info .vw-w { color: var(--info); }
+.vw-f:not(.ok):not(.warn):not(.bad):not(.info) .vw-w { color: var(--muted); }
+.vw-f.warn .vw-w, .vw-f.info .vw-w { animation: vwPulse 1.4s ease-in-out infinite; }
+.vpt-facts dd small { font-size: 12px; color: var(--muted); }
+.vw-ka { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.vw-ka .ico, .vw-ka svg { width: 14px; height: 14px; }
+.vw-ka.ok .ico, .vw-ka.ok svg { color: var(--ok); } .vw-ka.warn { color: var(--warn); }
+.vw-link { border: 0; background: none; padding: 0; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.vw-link:hover { color: var(--text); }
+.vw-log { list-style: none; margin: 8px 0 0; padding: 0; max-height: 360px; overflow-y: auto; }
+.vw-log li { display: grid; grid-template-columns: 16px 118px minmax(80px, 140px) minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 2px; font-size: 13px; }
+.vw-log li + li { border-top: 1px dotted var(--line-strong); }
+.vw-log li .ico, .vw-log li svg { width: 14px; height: 14px; align-self: center; }
+.vw-log li.ok .ico, .vw-log li.ok svg { color: var(--ok); } .vw-log li.bad .ico, .vw-log li.bad svg { color: var(--bad); }
+.vw-log li.warn .ico, .vw-log li.warn svg { color: var(--warn); } .vw-log li.info .ico, .vw-log li.info svg { color: var(--info); }
+.vw-log time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vw-log b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vw-log span { color: var(--text-2); }
+@keyframes vwPulse { 50% { opacity: .5; } }
+@media (max-width: 900px) {
+  .vw-log li { grid-template-columns: 16px auto minmax(0, 1fr); gap: 4px 10px; }
+  .vw-log li > :first-child { grid-row: 1; grid-column: 1; }
+  .vw-log time { grid-row: 1; grid-column: 2; font-size: 12px; }
+  .vw-log b { grid-row: 1; grid-column: 3; }
+  .vw-log span { grid-row: 2; grid-column: 2 / -1; }
+}
+@media (max-width: 640px) {                            /* phone: the server on its own line, the rest in two columns */
+  .vpt-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 18px; }
+  .vpt-facts > div:first-child { grid-column: 1 / -1; }
+  .vpt-facts dd.mono { overflow: hidden; text-overflow: ellipsis; }
+}
+@media (prefers-reduced-motion: reduce) { .vw-f .vw-w { animation: none; } }
+
+/* ---- VPN Merge Devices, vplist: compact rows whenever the card is too narrow for the table ---- */
+.vplist { container-type: inline-size; }
+/* wide table: the remove button gets a narrow column of its own, so the spare width goes to the device names */
+.vplist th:nth-child(2) { width: 34%; } .vplist th:nth-child(3) { width: 200px; }
+.vplist th:nth-child(4) { width: 110px; } .vplist th:nth-child(5) { width: 60px; }
+.vplist th:nth-child(4), .vplist td:nth-child(4) { text-align: center; }
+.vplist td:nth-child(5) { text-align: right; }
+/* the tunnel state as a light badge - in Devices and next to each tunnel's name */
+.vplist .vpst, .vpt-st { padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: 600; line-height: 1.35;
+  background: color-mix(in srgb, var(--muted) 13%, transparent); }
+.vplist .vpst { gap: 6px; } .vplist .vpst::before { width: 6px; height: 6px; }
+.vplist .vpst.on, .vpt.on .vpt-st { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.vplist .vpst.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); }
+@container (max-width: 860px) {
+  .vplist .tablewrap { overflow: visible; }
+  .vplist table, .vplist tbody { display: block; width: 100%; }
+  .vplist thead { display: none; }
+  .vplist tr { display: grid; grid-template-columns: minmax(0, 1fr) 290px 46px 34px;
+    grid-template-areas: "dev srv sw act" "dev now sw act"; align-items: center; gap: 6px 18px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  .vplist tr:last-child { border-bottom: 0; }
+  .vplist td { display: block; padding: 0; border: 0; width: auto !important; min-width: 0; text-align: left !important; }
+  .vplist td:nth-child(1) { grid-area: dev; } .vplist td:nth-child(2) { grid-area: srv; }
+  .vplist td:nth-child(3) { grid-area: now; display: block; } .vplist td:nth-child(4) { grid-area: sw; } .vplist td:nth-child(5) { grid-area: act; }
+  .vpsrv { flex-direction: row; align-items: center; gap: 12px; }
+  .vpsrv select { width: 170px; }
+  .vpc-now { padding-left: 2px; }
+}
+@container (max-width: 520px) {
+  .vplist tr { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "dev sw act" "srv srv srv" "now now now"; gap: 10px 12px; padding: 14px 16px; }
+  .vpsrv select { flex: 1 1 auto; width: auto; min-width: 0; }
+  .vpdev .dev .mono { font-size: 11.5px; }
+  .vpc-now { padding-left: 34px; }                      /* line up with the name, past the icon */
+}
+
+/* Speed Test chart: a failed test in the tooltip - red label, the reason wrapped below */
+.tooltip .st-tfail { width: 240px; padding-top: 2px; }
+.tooltip .st-tfail b { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; color: var(--bad); font-size: 13px; }
+.tooltip .st-tfail span { display: block; color: var(--text-2); font-size: 12.5px; line-height: 1.45; white-space: normal; }
+
+/* ---- admin password policy ---- */
+.pwdue { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.pwdue.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); }
+.pwdue.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+.pwdue.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 13%, transparent); }
+.pwpol-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.pwpol-in { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.pwpol-in input { width: 96px; }
+.pwpol-in span { color: var(--muted); }
+form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
+@keyframes pwFlash { 0%, 40% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); } 100% { box-shadow: 0 0 0 3px transparent; } }
+
+/* ---- Parental Controls: Guest Wi-Fi ---- */
+.pcg { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.6fr); gap: 28px; align-items: start; }
+.pcg-side > p { margin: 0 0 14px; line-height: 1.55; }
+.pcg-ctl { display: flex; flex-wrap: wrap; gap: 14px 18px; }
+.pcg-ctl label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.pcg-ctl select { min-width: 170px; }
+.pcg-in { display: flex; align-items: center; gap: 8px; } .pcg-in input { width: 76px; } .pcg-in span { color: var(--muted); }
+.pcg-now { margin: 0 0 10px; font-size: 13.5px; } .pcg-now b { font-variant-numeric: tabular-nums; }
+.pcg-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
+.pcg-list li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 14px; }
+.pcg-list li + li { border-top: 1px solid var(--line); }
+.pcg-list .dev { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pcg-list .dev strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcg-b { flex: none; padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  color: var(--muted); background: color-mix(in srgb, var(--muted) 13%, transparent); }
+.pcg-b.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.pcg-b.info { color: var(--info); background: color-mix(in srgb, var(--info) 14%, transparent); }
+.pcg-logbox { margin-top: 12px; }
+.pcg-logbox summary { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 13px; font-weight: 600; list-style: none; }
+.pcg-logbox summary::-webkit-details-marker { display: none; }
+.pcg-logbox summary .ico, .pcg-logbox summary svg { width: 15px; height: 15px; }
+.pcg-log { list-style: none; margin: 8px 0 0; padding: 0; max-height: 240px; overflow-y: auto; }
+.pcg-log li { display: grid; grid-template-columns: 16px 118px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 6px 2px; font-size: 13px; }
+.pcg-log li + li { border-top: 1px dotted var(--line-strong); }
+.pcg-log li .ico, .pcg-log li svg { width: 14px; height: 14px; align-self: center; }
+.pcg-log li.ok svg { color: var(--ok); } .pcg-log li.bad svg { color: var(--bad); } .pcg-log li.warn svg { color: var(--warn); } .pcg-log li.info svg { color: var(--info); }
+.pcg-log time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pcg-log span { color: var(--text-2); }
+@media (max-width: 900px) {
+  .pcg { grid-template-columns: 1fr; gap: 18px; }
+  .pcg-log li { grid-template-columns: 16px minmax(0, 1fr); gap: 2px 10px; }
+  .pcg-log time { font-size: 12px; } .pcg-log span { grid-column: 2; }
 }

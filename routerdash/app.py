@@ -36,6 +36,7 @@ from . import security as security_mod
 from . import speedtests
 from . import qlstream
 from . import tplink as tplink_mod
+from . import vpnwatch
 from .tplink import TpLink, TplinkError, rewrite_endpoint
 
 if runtime.SERVER:       # Docker: everything in the SQLite database, router passwords in the encrypted vault
@@ -199,7 +200,7 @@ def _live_loop() -> None:
                     sample = {**(_live["last_full"] or {}), **t.speeds()}   # CPU / memory etc. from the last full sample
                 # VPN Merge tunnel speeds go with each reading while a page is open (one small read), so the Network
                 # Map and VPN Merge play them back like every other live number: {profile key: [down, up, status]}
-                if watching and time.time() >= _live["vpn_next"]:
+                if (watching or _vwi["enabled"]) and time.time() >= _live["vpn_next"]:
                     try:
                         sample["vpn"] = {x["key"]: [x["down_bps"] or 0, x["up_bps"] or 0, x["status"]]
                                          for x in t.vpn_speeds() if x["enabled"] or x["status"] == "connected"}
@@ -380,6 +381,8 @@ def start_live() -> None:
         threading.Thread(target=_live_loop, name="routerdash-live", daemon=True).start()
         threading.Thread(target=_ag_warm_loop, name="routerdash-adguard-warm", daemon=True).start()
         threading.Thread(target=_wg_watchdog_loop, name="routerdash-wg-watchdog", daemon=True).start()
+        threading.Thread(target=_vpn_watchdog_loop, name="routerdash-vpn-watchdog", daemon=True).start()
+        threading.Thread(target=_pc_guest_loop, name="routerdash-pc-guest", daemon=True).start()
         # both versions: read both routers at start-up and every 5 min (summary, Jio clients, Jio CPU / memory), so
         # the dashboard opens at once from what is already collected
         threading.Thread(target=_server_collector, name="routerdash-collector", daemon=True).start()
@@ -524,6 +527,369 @@ def _wg_watchdog_loop() -> None:
         except Exception as e:  # noqa: BLE001 - try again later
             _wd["next_check"] = time.time() + WD_WAIT_RECHECK
             activity.error("tplink", "WireGuard watchdog", str(e)[:200])
+
+
+# ---- VPN Merge watchdog --------------------------------------------------------------------------------------------
+# A VPN Merge tunnel can say Connected while carrying nothing. The router can't test traffic through its own tunnels,
+# so vpnwatch decides from the readings RouterDash already takes (tunnel speeds + each device's speed); this part
+# feeds it, does the reconnect it asks for (ping the VPN server over the normal internet, switch the tunnel off and
+# on, wait for it to connect) and logs every step - to the activity log and to the watchdog's own history.
+VW_INFO_EVERY, VW_HISTORY, VW_CONNECT_WAIT = 30, 80, 30
+_vw = vpnwatch.VpnWatch()
+_vwi: dict = {"enabled": True, "info": None, "t": 0.0, "busy": "", "step": "", "loaded": False}
+_VW_LEVEL = {"ok": "ok", "error": "error", "warn": "warn", "info": "info"}
+
+# ---- Parental Controls for the guest Wi-Fi ----------------------------------------------------------------------
+# The router's profiles hold devices, not networks. So RouterDash keeps one profile filled with whoever is on the guest
+# Wi-Fi: a guest device joins -> it is added within about 20 s; not seen on the guest Wi-Fi for keep_days -> removed
+# (only devices RouterDash added). A device already in another profile is left there. Every step is logged.
+PCG_EVERY = 20
+PCG_READ_EVERY = 300          # re-read the router's profiles at least this often (sooner when something is new)
+PCG_HISTORY = 60
+_pcg: dict = {"pc": None, "pc_t": 0.0, "seen": {}, "seen_saved": 0.0, "noted": set(), "error_until": 0.0, "kick": False}
+
+
+def pcg_settings() -> dict:
+    s = dict(store.load().get("pc_guest") or {})
+    s.setdefault("on", False)
+    s.setdefault("profile", "")
+    s.setdefault("keep_days", 14)
+    s.setdefault("seen", {})        # guest device -> last time seen on the guest Wi-Fi
+    s.setdefault("added", {})       # devices RouterDash put in the profile -> when (only these are ever removed)
+    s.setdefault("history", [])
+    return s
+
+
+def _pcg_log(level: str, text: str, s: dict | None = None) -> None:
+    activity.add(level, "tplink", "Parental Controls: Guest Wi-Fi", text)
+    s = s if s is not None else pcg_settings()
+    s["history"] = ([{"t": time.time(), "level": level, "text": text}] + s["history"])[:PCG_HISTORY]
+    store.set_value("pc_guest", s)
+
+
+def _pcg_guests() -> dict:
+    """Devices on the guest Wi-Fi right now: {MAC: name}."""
+    return {tplink_mod._mac(c["mac"]): c.get("name") or c["mac"] for c in (_live["clients"] or []) if c.get("guest")}
+
+
+def _pcg_round() -> None:
+    s = pcg_settings()
+    if not s["on"] or not s["profile"] or time.time() < _pcg["error_until"]:
+        return
+    now = time.time()
+    guests = _pcg_guests()
+    _pcg["seen"].update({m: now for m in guests})
+    seen = {**s["seen"], **_pcg["seen"]}
+    known_new = [m for m in guests if m not in (s["seen"] or {})]
+    pc = _pcg["pc"]
+    if pc is None or now - _pcg["pc_t"] > PCG_READ_EVERY or _pcg["kick"] or any(
+            m not in {d["mac"] for d in pc["devices"]} or m not in next((p["devices"] for p in pc["profiles"] if p["id"] == s["profile"]), [])
+            for m in guests if m not in _pcg["noted"]):
+        with tplink_client().session() as t:
+            pc = t.parental()
+        _pcg["pc"], _pcg["pc_t"], _pcg["kick"] = pc, now, False
+    prof = next((p for p in pc["profiles"] if p["id"] == s["profile"]), None)
+    if not prof:
+        s["on"] = False
+        _pcg_log("error", "The chosen profile is no longer on the router - switched off; pick a profile again", s)
+        return
+    listed = {d["mac"]: d for d in pc["devices"]}
+    others = {p["id"]: p["name"] for p in pc["profiles"] if p["id"] != prof["id"]}
+    members = list(prof["devices"])
+    add, notes = [], []
+    for m, name in guests.items():
+        if m in members:
+            continue
+        d = listed.get(m)
+        if not d:
+            if m not in _pcg["noted"]:
+                notes.append(("info", f"{name} ({m}) joined the guest Wi-Fi - waiting for the router to list it for Parental Controls"))
+            continue
+        if d.get("owner") in others:
+            if m not in _pcg["noted"]:
+                notes.append(("info", f"{name} ({m}) is on the guest Wi-Fi but already in {others[d['owner']]} - left there"))
+            continue
+        add.append(m)
+    keep = s["keep_days"] * 86400
+    drop = [m for m in members if m in s["added"] and m not in guests and now - seen.get(m, s["added"][m]) > keep]
+    room = pc["limits"]["devices"] - (len(members) - len(drop))
+    if len(add) > room:
+        if "full" not in _pcg["noted"]:
+            notes.append(("warn", f"{prof['name']} is full ({pc['limits']['devices']} devices) - {len(add) - max(room, 0)} guest device(s) not added"))
+            _pcg["noted"].add("full")
+        add = add[:max(room, 0)]
+    for lv, tx in notes:
+        _pcg_log(lv, tx, s)
+    _pcg["noted"].update(m for m in guests if m not in add)
+    if add or drop:
+        new = [m for m in members if m not in drop] + add
+        with tplink_client().session() as t:
+            t.parental_save({**prof, "devices": new})
+            _pcg["pc"], _pcg["pc_t"] = t.parental(), time.time()
+        for m in add:
+            s["added"][m] = now
+            _pcg_log("ok", f"Added {guests[m]} ({m}) to {prof['name']} - it joined the guest Wi-Fi", s)
+        for m in drop:
+            s["added"].pop(m, None)
+            nm = (listed.get(m) or {}).get("name") or m
+            _pcg_log("ok", f"Removed {nm} ({m}) from {prof['name']} - not on the guest Wi-Fi for {s['keep_days']} days", s)
+        _pcg["noted"] -= set(add)
+    if known_new or add or drop or now - _pcg["seen_saved"] > 600:
+        s = pcg_settings() | {"seen": {m: t for m, t in seen.items() if now - t < keep + 86400}, "added": s["added"], "on": s["on"]}
+        store.set_value("pc_guest", s)
+        _pcg["seen_saved"] = now
+
+
+def _pc_guest_loop() -> None:
+    time.sleep(15)
+    while True:
+        try:
+            if not paused():
+                _pcg_round()
+        except Exception as e:  # noqa: BLE001 - log it, wait a while, try again
+            _pcg["error_until"] = time.time() + 300
+            _pcg_log("error", f"Couldn't update the profile: {str(e)[:160]} - trying again in 5 min")
+        for _ in range(PCG_EVERY):
+            if _pcg["kick"]:
+                break
+            time.sleep(1)
+
+
+def pcg_status() -> dict:
+    s = pcg_settings()
+    pc = _pcg["pc"]
+    prof = next((p for p in (pc or {}).get("profiles", []) if p["id"] == s["profile"]), None)
+    listed = {d["mac"]: d for d in (pc or {}).get("devices", [])}
+    names = {p["id"]: p["name"] for p in (pc or {}).get("profiles", [])}
+    rows = []
+    for m, name in _pcg_guests().items():
+        d = listed.get(m)
+        state = ("in" if prof and m in prof["devices"] else "other" if d and d.get("owner") in names and d["owner"] != s["profile"]
+                 else "unlisted" if pc and not d else "adding")
+        rows.append({"mac": m, "name": name, "state": state, "other": names.get((d or {}).get("owner"), ""),
+                     "added": s["added"].get(m)})
+    return {"on": s["on"], "profile": s["profile"], "profile_name": (prof or {}).get("name", ""), "keep_days": s["keep_days"],
+            "guests": rows, "kept": len([m for m in s["added"] if prof and m in prof["devices"]]),
+            "history": s["history"][:30], "every": PCG_EVERY}
+
+
+
+def password_days() -> int:
+    """Settings > Routers: change each router's admin password every this many days (default 45)."""
+    try:
+        return max(15, min(365, int((store.load().get("password_policy") or {}).get("days") or security_mod.PASSWORD_DAYS)))
+    except (TypeError, ValueError):
+        return security_mod.PASSWORD_DAYS
+
+
+def vw_settings() -> dict:
+    s = dict(store.load().get("vpn_watchdog") or {})
+    s.pop("enabled", None)                                # the old all-tunnels switch; now it is per tunnel
+    s.setdefault("off", [])                               # tunnels you switched the watchdog off for (on by default)
+    s.setdefault("history", [])
+    s.setdefault("pending_on", "")
+    return s
+
+
+def _vw_log(ev: dict) -> None:
+    """One watchdog step: into the activity log and the watchdog's own history (newest first)."""
+    activity.add(_VW_LEVEL.get(ev["level"], "info"), "tplink", "VPN Merge watchdog", f"{ev['tunnel']}: {ev['text']}")
+    s = vw_settings()
+    s["history"] = ([{k: ev[k] for k in ("t", "level", "key", "tunnel", "text")}] + s["history"])[:VW_HISTORY]
+    store.set_value("vpn_watchdog", s)
+
+
+def _vw_event(level: str, key: str, tunnel: str, text: str) -> None:
+    _vw_log({"t": time.time(), "level": level, "key": key, "tunnel": tunnel, "text": text})
+
+
+def vw_take(vm: dict | None) -> None:
+    """A fresh VPN Merge read (from the page or the watchdog's own read) - which tunnels exist and who uses them."""
+    if vm and isinstance(vm.get("profiles"), list):
+        _vwi["info"], _vwi["t"] = vm, time.time()
+
+
+def _vw_watched(info: dict | None, off: list) -> bool:
+    """Whether any tunnel needs watching: VPN Merge on, a tunnel switched on, and its watchdog not switched off."""
+    return bool(info and info.get("enabled", True) and any(p["enabled"] and p["key"] not in off for p in info.get("profiles") or []))
+
+
+def _vw_inputs(info: dict, sample: dict, off: list) -> tuple[dict, dict, dict]:
+    live = sample.get("vpn") or {}
+    tunnels = {}
+    for p in info["profiles"]:
+        dn, up, st = live.get(p["key"], [0, 0, p.get("status", "disconnected")])
+        # a tunnel whose watchdog you switched off is treated like one switched off: no checks, no reconnects
+        tunnels[p["key"]] = {"name": p["name"], "enabled": p["enabled"] and p["key"] not in off, "status": st,
+                             "down": dn or 0, "up": up or 0}
+    rates = {tplink_mod._mac(c["mac"]): (c.get("name") or c["mac"], c.get("down_bps") or 0, c.get("up_bps") or 0)
+             for c in (_live["clients"] or [])}
+    members: dict = {}
+    if info.get("mode") == "all":
+        members[info.get("mode_server_key", "")] = [(m, r[0]) for m, r in rates.items()]
+    else:
+        for a in info.get("assigned") or []:
+            if a.get("enabled") and not a.get("stale"):
+                members.setdefault(a["server_key"], []).append((a["mac"], a.get("name") or a["mac"]))
+    return tunnels, members, rates
+
+
+def _vw_ping(server: str) -> tuple[bool | None, str]:
+    """Ping the tunnel's VPN server from the router, over the normal internet (the router's Diagnostics tool)."""
+    try:
+        target = diag_target(server)
+    except Exception:  # noqa: BLE001 - not an address or host name we'd send to the router
+        return None, f"server address '{server}' can't be pinged"
+    out = ""
+    try:
+        with tplink_client().session() as t:
+            r = t.diag("start", "ping", target, count=3)
+        out = r["result"]
+        for _ in range(15):
+            if r["finish"]:
+                break
+            time.sleep(1)
+            with tplink_client().session() as t:
+                r = t.diag("continue", "ping", target)
+            out = r["result"] or out
+    finally:
+        try:
+            with tplink_client().session() as t:
+                t.diag("stop", "ping", target)
+        except Exception:  # noqa: BLE001
+            pass
+    m = re.search(r"(\d+)\s+packets? transmitted,\s*(\d+)\s+(?:packets? )?received", out or "")
+    if m:
+        got, sent = int(m.group(2)), int(m.group(1))
+        avg = re.search(r"=\s*[\d.]+/([\d.]+)/", out)
+        return got > 0, f"{got} of {sent} replies" + (f", {round(float(avg.group(1)))} ms" if avg and got else "")
+    if "bytes from" in (out or ""):
+        return True, "replied"
+    return False, "no reply"
+
+
+def _vw_reconnect(key: str) -> None:
+    info = _vwi["info"] or {}
+    prof = next((p for p in info.get("profiles") or [] if p["key"] == key), None)
+    name = prof["name"] if prof else key
+    _vwi["busy"] = name
+    ok = False
+    try:
+        # 1. is the VPN server itself reachable? (some servers ignore ping, so this only informs the log)
+        server = (prof or {}).get("server") or ""
+        if server:
+            _vwi["step"] = "Pinging the VPN server"
+            answered, how = _vw_ping(server)
+            if answered:
+                _vw_event("info", key, name, f"VPN server {server} answers over the normal internet ({how}) - the tunnel itself is stuck")
+            elif answered is False:
+                _vw_event("warn", key, name, f"VPN server {server} didn't answer a ping ({how}); some servers ignore ping - reconnecting anyway")
+            else:
+                _vw_event("info", key, name, how)
+        # 2. switch it off and on - only if it is still switched on right now (never turns on what you switched off)
+        _vwi["step"] = "Switching the tunnel off and on"
+        with tplink_client().session() as t:
+            now_on = next((p for p in t.vpn_speeds() if p["key"] == key), None)
+            if not now_on or not now_on["enabled"]:
+                _vw_event("info", key, name, "Not reconnecting: the tunnel was switched off meanwhile")
+                return
+            s = vw_settings(); s["pending_on"] = key; store.set_value("vpn_watchdog", s)   # turned back on after a crash
+            t.vpn_profile_set_enabled(key, False)
+        _vw_event("info", key, name, "Switched the tunnel off")
+        time.sleep(3)
+        with tplink_client().session() as t:
+            t.vpn_profile_set_enabled(key, True)
+        s = vw_settings(); s["pending_on"] = ""; store.set_value("vpn_watchdog", s)
+        _vw_event("info", key, name, "Switched the tunnel back on")
+        # 3. wait for the router to say Connected
+        _vwi["step"] = "Waiting for the tunnel to connect"
+        t0 = time.time()
+        while time.time() - t0 < VW_CONNECT_WAIT:
+            time.sleep(3)
+            with tplink_client().session() as t:
+                st = next((p["status"] for p in t.vpn_speeds() if p["key"] == key), "")
+            if st == "connected":
+                ok = True
+                break
+        if ok:
+            _vw_event("ok", key, name, f"Connected again after {round(time.time() - t0)} s - now checking that traffic flows")
+        else:
+            _vw_event("error", key, name, f"Not connected {VW_CONNECT_WAIT} s after switching it on")
+    except Exception as e:  # noqa: BLE001
+        _vw_event("error", key, name, f"Reconnect failed: {str(e)[:160]}")
+    finally:
+        _vw.reconnected(key, ok)
+        _vwi["busy"], _vwi["step"] = "", ""
+        _vwi["t"] = 0.0                                  # re-read VPN Merge next round
+
+
+def _vw_restore_pending() -> None:
+    """RouterDash stopped between switching a tunnel off and back on: switch it back on."""
+    s = vw_settings()
+    key = s.get("pending_on")
+    if not key:
+        return
+    try:
+        with tplink_client().session() as t:
+            t.vpn_profile_set_enabled(key, True)
+            name = next((p["name"] for p in t.vpn_speeds() if p["key"] == key), key)
+        _vw_event("ok", key, name, "Switched back on: RouterDash had stopped in the middle of a reconnect")
+    except Exception as e:  # noqa: BLE001
+        _vw_event("error", key, key, f"Couldn't switch the tunnel back on after a stop mid-reconnect: {str(e)[:160]} - turn it on in VPN Merge")
+    s = vw_settings(); s["pending_on"] = ""; store.set_value("vpn_watchdog", s)
+
+
+def _vpn_watchdog_loop() -> None:
+    time.sleep(10)
+    if not paused():
+        _vw_restore_pending()
+    last_t = 0.0
+    while True:
+        time.sleep(2)
+        try:
+            if paused():
+                continue
+            now = time.time()
+            if now - _vwi["t"] >= VW_INFO_EVERY:
+                with tplink_client().session() as t:
+                    vw_take(t.vpn_merge())
+            info = _vwi["info"]
+            off = vw_settings()["off"]
+            _vwi["enabled"] = _vw_watched(info, off)          # tunnel speeds are read only while something is watched
+            if not _vwi["enabled"]:
+                continue
+            sample = _live["samples"][-1] if _live["samples"] else None
+            if not info or not sample or sample["t"] <= last_t or "vpn" not in sample or now - sample["t"] > 20:
+                continue
+            last_t = sample["t"]
+            events, act = _vw.observe(sample["t"], *_vw_inputs(info, sample, off), info.get("enabled", True))
+            for ev in events:
+                _vw_log(ev)
+            for key in act:
+                _vw_reconnect(key)
+        except Exception as e:  # noqa: BLE001 - try again shortly
+            activity.error("tplink", "VPN Merge watchdog", str(e)[:200])
+            time.sleep(30)
+
+
+def vw_status() -> dict:
+    s = vw_settings()
+    info = _vwi["info"] or {}
+    snap = _vw.snapshot()
+    tunnels = []
+    for p in info.get("profiles") or []:
+        st = snap.get(p["key"]) or {}
+        f = p.get("fields") or {}
+        watch = p["key"] not in s["off"]
+        tunnels.append({"key": p["key"], "name": p["name"], "type": p.get("type", ""), "enabled": p["enabled"], "watch": watch,
+                        "status": p.get("status", ""),
+                        "phase": "unwatched" if not watch else st.get("phase", "off" if not p["enabled"] else "idle"),
+                        "fails": st.get("fails", 0), "last_action": st.get("last_action"), "last_good": st.get("last_good"),
+                        "cool_until": st.get("cool_until"), "users_online": st.get("users_online", 0), "watch_who": st.get("watch_who", ""),
+                        "keepalive": (str(f.get("persistent_keepalive") or "") if p.get("type") == "wireguard" else None)})
+    return {"merge_on": info.get("enabled"), "tunnels": tunnels, "history": s["history"],
+            "busy": _vwi["busy"], "step": _vwi["step"], "max_tries": vpnwatch.MAX_TRIES, "cooldown": vpnwatch.COOLDOWN,
+            "dead_after": vpnwatch.DEAD_AFTER}
 
 
 def logged(router: str, action: str):
@@ -1090,6 +1456,7 @@ def create_app(port: int) -> Flask:
         changed = cfg.get("password_set") or {}
         out = {r: {"host": cfg[r]["host"], "username": cfg[r]["username"], "has_password": store.has_password(r),
                    "password_set": changed.get(r)} for r in ROUTERS}
+        out["password_days"] = password_days()
         if runtime.SERVER:
             return jsonify(out | {"server": True, "config_path": f"{store.path} (SQLite)", "activity_path": f"{store.path} (SQLite)",
                                   "vault": f"{store.vault.key_file} (AES-256-GCM master key, its own volume)"})
@@ -1116,6 +1483,19 @@ def create_app(port: int) -> Flask:
         activity.add("ok" if result["ok"] else "error", router, "Test login", result["message"])
         return jsonify(result)
 
+    @app.post("/api/settings/password-days")
+    def save_password_days():
+        try:
+            days = int((request.get_json() or {}).get("days"))
+        except (TypeError, ValueError):
+            abort(400, "Days must be a whole number.")
+        if not 15 <= days <= 365:
+            abort(400, "Pick between 15 and 365 days.")
+        store.set_value("password_policy", {"days": days})
+        activity.info("app", "Password policy", f"admin passwords: a new one every {days} days")
+        _security.update(t=0.0)                               # the Security page re-checks with the new policy
+        return jsonify(ok=True, days=days)
+
     @app.post("/api/password")
     def change_password():
         body = request.get_json()
@@ -1126,6 +1506,7 @@ def create_app(port: int) -> Flask:
         current = store.get_password(router)
         if not current:
             abort(400, "Save the current password under Settings first.")
+        set_before = (store.load().get("password_set") or {}).get(router)   # put back if the change doesn't stick
         try:
             if router == "jio":
                 problem = jio_password_problem(new)
@@ -1151,6 +1532,7 @@ def create_app(port: int) -> Flask:
                 # every background read would otherwise retry the refused new one and trigger its login lock.
                 # (The refused new password is now on hold, so it isn't tried again by accident.)
                 store.set_password(router, current)
+                store.set_value("password_set", {**(store.load().get("password_set") or {}), router: set_before})
                 result = {"ok": False, "message": "The Jio Gateway did not accept the new password, so RouterDash "
                           "went back to the old one. Your Jio password is unchanged. (" + result["message"] + ")"}
         activity.add("ok" if result["ok"] else "error", router, "Change admin password",
@@ -2264,6 +2646,40 @@ def create_app(port: int) -> Flask:
         resp.headers["Cache-Control"] = "private, max-age=604800"
         return resp
 
+    @app.get("/api/parental/guest")
+    def parental_guest_get():
+        return jsonify(pcg_status())
+
+    @app.post("/api/parental/guest")
+    def parental_guest_set():
+        b = request.get_json() or {}
+        on, prof = bool(b.get("on")), str(b.get("profile") or "")
+        try:
+            keep = int(b.get("keep_days") or 14)
+        except (TypeError, ValueError):
+            keep = 14
+        if not 1 <= keep <= 90:
+            return jsonify(error="Keep devices for 1 to 90 days"), 400
+        if on and not re.fullmatch(r"\d{1,6}", prof):
+            return jsonify(error="Pick a profile first"), 400
+        if on:
+            with tplink_client().session() as t:
+                pc = t.parental()
+            _pcg["pc"], _pcg["pc_t"] = pc, time.time()
+            name = next((p["name"] for p in pc["profiles"] if p["id"] == prof), None)
+            if not name:
+                return jsonify(error="That profile is no longer on the router - reload the page"), 400
+        s = pcg_settings()
+        was = (s["on"], s["profile"], s["keep_days"])
+        s.update(on=on, profile=prof if on else s["profile"], keep_days=keep)
+        if (on, s["profile"], keep) != was:
+            _pcg_log("info", (f"Switched on: everyone on the guest Wi-Fi goes into {name}; devices not seen for {keep} days are removed"
+                              if on else "Switched off by you - devices already added stay in the profile"), s)
+        store.set_value("pc_guest", s)
+        _pcg["noted"].clear()
+        _pcg["kick"] = on
+        return jsonify(pcg_status())
+
     @app.get("/api/parental/<oid>/details")
     def parental_details(oid):
         if not re.fullmatch(r"\d{1,6}", oid):
@@ -2308,7 +2724,9 @@ def create_app(port: int) -> Flask:
     @app.get("/api/vpn")
     def vpn_get():
         with tplink_client().session() as t:
-            return jsonify(t.vpn_merge())
+            vm = t.vpn_merge()
+        vw_take(vm)
+        return jsonify(vm)
 
     @app.get("/api/vpn/speeds")
     def vpn_speeds():
@@ -2316,7 +2734,9 @@ def create_app(port: int) -> Flask:
             return jsonify(profiles=t.vpn_speeds(), t=time.time())
 
     def _vpn_done(t):
-        return jsonify(ok=True, vpn=t.vpn_merge())
+        vm = t.vpn_merge()
+        vw_take(vm)                       # a device added or moved here is checked by the watchdog straight away
+        return jsonify(ok=True, vpn=vm)
 
     @app.post("/api/vpn/enable")
     @logged("tplink", "VPN Merge: on / off")
@@ -2411,6 +2831,53 @@ def create_app(port: int) -> Flask:
             out = _vpn_done(t)
         note(f"{op} {b.get('label', raw_mac)}")
         return out
+
+
+    # ---- VPN Merge watchdog ---------------------------------------------------------------------------------
+    @app.get("/api/vpn/watchdog")
+    def vpn_watchdog_get():
+        if not _vwi["info"]:
+            with tplink_client().session() as t:
+                vw_take(t.vpn_merge())
+        return jsonify(vw_status())
+
+    @app.post("/api/vpn/watchdog/tunnel/<key>")
+    def vpn_watchdog_set(key):
+        on = bool((request.get_json() or {}).get("enabled"))
+        info = _vwi["info"] or {}
+        p = next((x for x in info.get("profiles") or [] if x["key"] == key), None)
+        if not p:
+            return jsonify(error="No such tunnel - reload VPN Merge"), 404
+        s = vw_settings()
+        s["off"] = [k for k in s["off"] if k != key] + ([] if on else [key])
+        store.set_value("vpn_watchdog", s)
+        if on:
+            _vw.reset(key)                                    # start clean: no old suspicion, cooldown or tries
+        _vwi["enabled"] = _vw_watched(info, s["off"])
+        _vw_event("info", key, p["name"], "Watchdog switched on by you - checks it while devices use it, and when one starts"
+                  if on else "Watchdog switched off by you - this tunnel won't be checked or reconnected")
+        return jsonify(vw_status())
+
+    @app.post("/api/vpn/watchdog/reset/<key>")
+    def vpn_watchdog_reset(key):
+        for ev in _vw.reset(key):
+            _vw_log(ev)
+        return jsonify(vw_status())
+
+    @app.post("/api/vpn/watchdog/keepalive/<key>")
+    @logged("tplink", "VPN Merge watchdog: keepalive")
+    def vpn_watchdog_keepalive(key):
+        with tplink_client().session() as t:
+            raw = next((p for p in t._vpn_profiles_raw() if p.get("key") == key), None)
+            if not raw or raw.get("type") != "wireguard":
+                abort(400, "Keepalive applies to WireGuard tunnels only")
+            old = t._vpn_im(raw)
+            t.vpn_profile_save(old | {"persistent_keepalive": "25"}, key=key)
+            vw_take(t.vpn_merge())
+        name = raw.get("des", key)
+        _vw_event("ok", key, name, "Keepalive set to 25 s (was " + (f"{old.get('persistent_keepalive')} s" if old.get("persistent_keepalive") else "off") + ")")
+        note(f"{name}: 25 s")
+        return jsonify(vw_status())
 
     # ---- USB storage on the TP-Link Router ---------------------------------------------------------------
     @app.get("/api/storage")
@@ -2962,7 +3429,7 @@ def read_security(fresh: bool = False) -> dict:
         items = security_mod.findings(
             got.get("tp"), got.get("tp_error", ""), got.get("jio_details"), got.get("jio_forwards"),
             {"ipv6": jio_sum.get("ipv6_rules") or []} if jio_sum else None, jio_sum or None,
-            store.load().get("password_set") or {},
+            store.load().get("password_set") or {}, password_days=password_days(),
             tp_wan_ipv4=(((_cache["data"] or {}).get("tplink") or {}).get("wan") or {}).get("ipv4")
             or re.sub(r"^https?://|:\d+$", "", (got.get("tp") or {}).get("remote_address", "")))
         data = {"t": time.time(), "findings": items, "tp": got.get("tp"), "tp_error": got.get("tp_error"),

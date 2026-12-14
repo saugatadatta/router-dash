@@ -197,7 +197,7 @@ def run_test(provider: str, trigger: str = "manual", cfg: dict | None = None) ->
             row = {"provider": provider, "status": "ok", "trigger": trigger, **r}
         except Exception as e:  # noqa: BLE001 - a failed test is a result too
             row = {"provider": provider, "status": "failed", "trigger": trigger,
-                   "error": f"{type(e).__name__}: {e}"[:200], "secs": round(time.time() - _state["running"]["t0"], 1)}
+                   "error": plain_error(f"{type(e).__name__}: {e}"), "secs": round(time.time() - _state["running"]["t0"], 1)}
         return _record(row)
     finally:
         _state["running"] = None
@@ -432,8 +432,36 @@ def _measure(opts: dict, emit) -> dict:
             "secs": round(time.time() - t0, 1)}
 
 
+def plain_error(text: str) -> str:
+    """A failed test's reason in plain words - not a Python exception. Applied when saving and again when reading, so
+    results saved before this read the same way."""
+    t = str(text or "")
+    low = t.lower()
+    if not t:
+        return "The test failed"
+    if any(k in low for k in ("nameresolution", "getaddrinfo", "name or service not known", "temporary failure in name resolution",
+                              "nodename nor servname", "no address associated")):
+        return "Couldn't look up speedtest.net: DNS didn't answer, so the internet (or DNS) was down at that moment"
+    if any(k in low for k in ("timed out", "timeout")):
+        return "speedtest.net didn't answer in time: the connection was down or very slow at that moment"
+    if any(k in low for k in ("connectionerror", "max retries", "connection refused", "connection reset", "network is unreachable",
+                              "no route to host", "connection aborted")):
+        return "Couldn't reach speedtest.net: the internet connection was down at that moment"
+    if ": " in t and t.split(": ", 1)[0].replace(".", "").isidentifier() and t.split(": ", 1)[0][:1].isupper():
+        t = t.split(": ", 1)[1]                                # drop a leading "SomeError: "
+    return t[:160]
+
+
 # ---- reading ----------------------------------------------------------------------------------------------------
 def results(days: float) -> list:
+    rows = _results(days)
+    for x in rows:
+        if x.get("status") == "failed":
+            x["error"] = plain_error(x.get("error"))
+    return rows
+
+
+def _results(days: float) -> list:
     return dbmod.get().all("SELECT id, t, provider, status, error, down, up, ping, jitter, loaded, server, server_id, "
                            "km, isp, via, bytes, secs, trigger FROM speedtests WHERE t >= ? AND provider = 'ookla' ORDER BY t",
                            (time.time() - days * 86400,))
