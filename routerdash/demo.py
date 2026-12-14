@@ -1559,7 +1559,10 @@ def _parental_guest(now: float) -> dict:
          (26 * 3600, "info", "Kids Tablet is on the guest Wi-Fi but already in Kids - left there"),
          (3 * 86400, "ok", "Removed Old Visitor Phone from Guests - not on the guest Wi-Fi for 14 days"),
          (21 * 86400, "info", "Switched on: everyone on the guest Wi-Fi goes into Guests; devices not seen for 14 days are removed")]
-    return {"on": True, "profile": "2", "profile_name": "Guests", "keep_days": 14, "guests": rows, "kept": len(rows),
+    away = [{"mac": "5A:90:12:C4:07:3E", "name": "Grandma's Tablet", "last": now - 5 * 3600, "in": True, "other": ""},
+            {"mac": "AE:33:71:0B:9D:52", "name": "Plumber Phone", "last": now - 2 * 86400, "in": True, "other": ""},
+            {"mac": "7C:14:E8:61:2A:F0", "name": "Kids Tablet", "last": now - 26 * 3600, "in": False, "other": "Kids"}]
+    return {"on": True, "profile": "2", "profile_name": "Guests", "keep_days": 14, "guests": rows, "away": away, "kept": len(rows) + 2,
             "history": [{"t": now - a, "level": lv, "text": tx} for a, lv, tx in H], "every": 20}
 
 

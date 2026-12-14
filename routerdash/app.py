@@ -668,8 +668,13 @@ def pcg_status() -> dict:
                  else "unlisted" if pc and not d else "adding")
         rows.append({"mac": m, "name": name, "state": state, "other": names.get((d or {}).get("owner"), ""),
                      "added": s["added"].get(m)})
+    online = {r["mac"] for r in rows}
+    seen = {**(s.get("seen") or {}), **_pcg["seen"]}
+    away = [{"mac": m, "name": (listed.get(m) or {}).get("name") or m, "last": t, "in": bool(prof and m in prof["devices"]),
+             "other": names.get((listed.get(m) or {}).get("owner"), "") if (listed.get(m) or {}).get("owner") != s["profile"] else ""}
+            for m, t in sorted(seen.items(), key=lambda x: -x[1]) if m not in online][:20]
     return {"on": s["on"], "profile": s["profile"], "profile_name": (prof or {}).get("name", ""), "keep_days": s["keep_days"],
-            "guests": rows, "kept": len([m for m in s["added"] if prof and m in prof["devices"]]),
+            "guests": rows, "away": away, "kept": len([m for m in s["added"] if prof and m in prof["devices"]]),
             "history": s["history"][:30], "every": PCG_EVERY}
 
 

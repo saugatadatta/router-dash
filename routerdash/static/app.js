@@ -174,7 +174,7 @@ const fmtBytes = (b) => {
 const splitBytes = (b) => { const s = fmtBytes(b).split(" "); return { v: s[0], u: s[1] || "" }; };
 const fmtMbps = (bps) => { if (bps == null) return "—"; const m = bps / 1048576; return m >= 100 ? m.toFixed(0) : m.toFixed(1); };  // same maths as the router UI
 const fmtUptime = (s) => { if (s == null) return ""; const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return (d ? `${d}d ` : "") + `${h}h ${m}m`; };
-const timeAgo = (t) => { const s = Math.round(Date.now() / 1000 - t); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(t * 1000).toLocaleTimeString(); };
+const timeAgo = (t) => { const s = Math.round(Date.now() / 1000 - t); return s < 5 ? "just now" : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(t * 1000).toLocaleTimeString(); };
 const SERVICE_NAMES = { samba: "SMB", ftp: "FTP (LAN)", ftpex: "FTP via Internet", sftp: "SFTP", sftpex: "SFTP via Internet" };
 const BUILTIN_SERVICES = ["ANY", "HTTP", "HTTPS", "DNS", "DNS-TCP", "FTP", "SSH", "TELNET", "TFTP", "ICQ", "IRC", "IMAP2", "IMAP3", "NFS", "POP3", "PPTP", "REAL-AUDIO", "RIP", "SIP-UDP", "SIP-TCP"];
 
@@ -5525,33 +5525,49 @@ async function loadPcg() {
 function drawPcg() { const el = $("#pc-guest"); if (!el) return; const lg = el.querySelector("details")?.open; el.innerHTML = pcgCard(lg); fillIcons(el); }
 setInterval(() => { if (state.tab === "parental" && !document.hidden && state.pcg) loadPcg(); }, 20000);
 function pcgCard(logOpen = false) {
-  const g = state.pcg, ps = state.pc?.profiles || [];
-  if (!g) return card("wifi", "Guest Wi-Fi", state.pcgError ? `<p class="err">${esc(state.pcgError)}</p>` : `<p class="muted">Reading…</p>`);
+  const g = state.pcg, ps = state.pc?.profiles || [], TITLE = "Guest Network Profile";
+  if (!g) return card("users", TITLE, state.pcgError ? `<p class="err">${esc(state.pcgError)}</p>` : `<p class="muted">Reading…</p>`);
   const prof = g.profile_name || ps.find((p) => p.id === g.profile)?.name || "";
   const opts = `${g.profile ? "" : `<option value="" selected>Pick a profile</option>`}${ps.map((p) => `<option value="${esc(p.id)}"${p.id === g.profile ? " selected" : ""}>${esc(p.name)}</option>`).join("")}`;
-  const sw = swBtn(g.on, "pc-guest-toggle", "", g.on ? "Stop adding guest devices to the profile" : "Put everyone on the guest Wi-Fi into the profile");
-  const ST = { in: ["ok", () => `In ${prof}`], adding: ["info", () => "Being added"], unlisted: ["", () => "Waiting for the router"], other: ["", (x) => `In ${x.other}`] };
+  const sw = swBtn(g.on, "pc-guest-toggle", "", g.on ? "Stop adding guest devices to the profile" : "Put everyone on the guest network into the profile");
   const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+  // the guest networks themselves (from the TP-Link Router's Wi-Fi list)
+  const nets = (state.summary?.tplink?.wifi || []).filter((w) => /^guest/i.test(w.band || ""));
+  const anyOn = nets.some((w) => w.enabled);
+  const netList = nets.length ? `<ul class="pcg-nets">${nets.map((w) => `<li class="${w.enabled ? "on" : "off"}"><i></i><span class="nm">${esc(w.ssid)}</span>
+      <span class="muted small">${esc((w.band || "").replace(/^guest\s*/i, ""))}</span><span class="pcg-b ${w.enabled ? "ok" : ""}">${w.enabled ? "On" : "Off"}</span></li>`).join("")}</ul>
+    ${anyOn ? "" : `<p class="pcg-warn">${ico("alert")}<span>Guest networks are off, so nobody can join them right now.</span>
+      <button class="btn small" data-act="pc-guest-wifi">${ico("wifi")}Wi-Fi Networks</button></p>`}` : "";
+  // devices on the guest network now, then the ones seen there before
+  const ST = { in: ["ok", () => `In ${prof}`], adding: ["info", () => "Being added"], unlisted: ["", () => "Waiting for the router"], other: ["", (x) => `In ${x.other}`] };
   const rows = g.guests.map((x) => { const [tone, word] = ST[x.state] || ST.adding;
-    return `<li><div class="dev"><strong>${esc(x.name)}</strong><span class="mono muted small">${esc(x.mac)}</span></div>
+    return `<li><span class="pcg-dot live"></span><div class="dev"><strong>${esc(x.name)}</strong><span class="mono muted small">${esc(x.mac)}</span></div>
       <span class="pcg-b ${tone}" title="${esc(x.state === "unlisted" ? "Parental Controls lists a device a little after it joins; it's added then" : x.state === "other" ? "A device belongs to one profile, so it stays where you put it" : x.added ? `Added ${ago(x.added)}` : "")}">${esc(word(x))}</span></li>`; }).join("");
+  const away = (g.away || []).map((x) => {
+    const left = Math.ceil(g.keep_days - (Date.now() / 1000 - x.last) / 86400);
+    const [tone, word, tip] = x.in ? ["", `In ${prof}`, left > 0 ? `RouterDash removes it from ${prof} in ${left} day${left === 1 ? "" : "s"} unless it comes back` : "Removed on the next check"]
+      : x.other ? ["", `In ${x.other}`, "A device belongs to one profile, so it stays where you put it"] : ["", "Not in a profile", ""];
+    return `<li class="away"><span class="pcg-dot"></span><div class="dev"><strong>${esc(x.name)}</strong><span class="muted small">seen ${esc(ago(x.last))}</span></div>
+      <span class="pcg-b ${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(word)}</span></li>`; }).join("");
   const inN = g.guests.filter((x) => x.state === "in").length;
   const now = !g.on ? `<p class="pcg-now muted">Off. Guest devices are filtered only if you put them in a profile yourself.</p>`
-    : `<p class="pcg-now"><b>${g.guests.length}</b> ${g.guests.length === 1 ? "device" : "devices"} on the guest Wi-Fi now · <b>${inN}</b> in ${esc(prof)}</p>`;
+    : `<p class="pcg-now"><b>${g.guests.length}</b> on the guest network now · <b>${inN}</b> in ${esc(prof)}</p>`;
   const LV = { ok: ["ok", "check"], error: ["bad", "x"], warn: ["warn", "alert"], info: ["info", "info"] };
   const day = (t) => new Date(t * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const log = (g.history || []).map((h) => { const [c, i] = LV[h.level] || LV.info; return `<li class="${c}">${ico(i)}<time>${esc(day(h.t))}</time><span>${esc(h.text)}</span></li>`; }).join("");
-  return card("wifi", "Guest Wi-Fi", `
+  return card("users", TITLE, `
     <div class="pcg">
       <div class="pcg-side">
-        <p class="muted">Everyone who joins the guest Wi-Fi goes into one profile, so its filters, bedtime and pause apply to them too. The router filters by device, not by network, so RouterDash adds each guest device to the profile about ${g.every} s after it joins, and removes the ones it added once they've been away for a while.</p>
+        <p class="muted">Links the guest network to one profile: everyone who joins it gets that profile's filters, bedtime and pause. The router filters by device, not by network, so RouterDash adds each guest device about ${g.every} s after it joins, and removes the ones it added once they've been away for ${esc(g.keep_days)} days.</p>
+        ${netList}
         <div class="pcg-ctl">
           <label>Profile <select data-act="pcg-set" name="profile">${opts}</select></label>
           <label>Remove after <span class="pcg-in"><input type="number" data-act="pcg-set" name="keep_days" min="1" max="90" value="${esc(g.keep_days)}"><span>days away</span></span></label>
         </div>
       </div>
       <div class="pcg-main">${now}
-        ${g.guests.length ? `<ul class="pcg-list">${rows}</ul>` : `<div class="empty">No device on the guest Wi-Fi right now.</div>`}
+        ${g.guests.length ? `<ul class="pcg-list">${rows}</ul>` : `<div class="empty">${anyOn || !nets.length ? "No device on the guest network right now." : "Nobody can be on the guest network while it's off."}</div>`}
+        ${away ? `<h4 class="pcg-sub">Seen Before <span class="muted">on the guest network, not there now</span></h4><ul class="pcg-list">${away}</ul>` : ""}
         <details class="pcg-logbox"${logOpen ? " open" : ""}><summary>${ico("logs")}Log <span class="muted">${(g.history || []).length ? "every add and remove" : "nothing yet"}</span></summary>
           ${log ? `<ol class="pcg-log">${log}</ol>` : ""}</details>
       </div>
@@ -5848,6 +5864,9 @@ async function parentalAction(b) {
   const a = b.dataset.act, s = state.pc, run = (fn) => busy(b, fn);
   const prof = s?.profiles.find((x) => x.id === b.dataset.id);
   switch (a) {
+    case "pc-guest-wifi": { showTab("tplink"); let n = 0;
+      const go = () => { const w = $("#tp-wifi"); if (w?.querySelector(".wifigroups")) { w.scrollIntoView({ behavior: "smooth", block: "start" }); w.classList.add("pw-flash"); setTimeout(() => w.classList.remove("pw-flash"), 1600); } else if (++n < 40) setTimeout(go, 250); };
+      setTimeout(go, 300); return true; }
     case "pc-guest-toggle": { const on = b.dataset.on !== "true", g = state.pcg || {};
       const box = $("#pc-guest"), profile = $('select[name="profile"]', box)?.value || g.profile || "", keep = Number($('input[name="keep_days"]', box)?.value || g.keep_days || 14);
       if (on && !profile) { toast("Pick a profile first", true); return true; }
@@ -6848,7 +6867,7 @@ function renderSpeedtest() {
       : rise < 5 ? ["good", "activity", "Latency holds under load", `Ping stays at about ${sptF1(idle)} ms even while the line is full. Calls and games stay smooth during big downloads.`]
       : [rise < 60 ? "good" : "warn", "activity", `Latency +${Math.round(rise)} ms under load`, rise < 30 ? "Calls and games stay smooth during big downloads." : rise < 60 ? "Video calls may stutter a little while someone downloads." : "Calls and games will lag while the line is busy."],
     trD == null ? ["", "chart", "Trend", `Not enough history to compare with the previous ${rw} yet.`]
-      : [trD >= -3 ? "good" : "warn", "chart", `Download ${trD >= 0 ? "up" : "down"} ${Math.abs(trD).toFixed(0)}%`, `Against the previous ${rw}${trU != null ? `; upload ${trU >= 0 ? "up" : "down"} ${Math.abs(trU).toFixed(0)}%` : ""}.`],
+      : [trD >= -3 ? "good" : "warn", "chart", Math.round(trD) === 0 ? "Download About the Same" : `Download ${trD >= 0 ? "up" : "down"} ${Math.abs(trD).toFixed(0)}%`, `Against the previous ${rw}${trU != null ? `; upload ${Math.round(trU) === 0 ? "about the same" : `${trU >= 0 ? "up" : "down"} ${Math.abs(trU).toFixed(0)}%`}` : ""}.`],
     fails.length ? ["bad", "info", `${fails.length} failed test${fails.length > 1 ? "s" : ""}`, `Latest ${sptTime(fails[fails.length - 1].t, true)}: ${esc(fails[fails.length - 1].fail)}.`]
       : ["good", "check", "No outages", cur.length ? `All ${cur.length} test${cur.length === 1 ? "" : "s"} in the last ${rw} completed.` : "No tests in this period yet."],
   ];
@@ -6863,7 +6882,7 @@ function renderSpeedtest() {
   const tPages = Math.max(1, Math.ceil(table.length / ST_PAGE)), tPage = Math.min(Math.max(1, SPT.page || 1), tPages); SPT.page = tPage;
   const rows = table.slice((tPage - 1) * ST_PAGE, tPage * ST_PAGE);
   const fig = (k, a, b, fmt = sptF1, note = "") => `<div class="sp-fig"><span class="k">${esc(titleCase(k))}</span><span class="v">${a == null && b == null ? `<span class="muted">—</span>` : `${fmt(a)}<small>↓</small> ${fmt(b)}<small>↑</small>`}</span>${note ? `<span class="n">${note}</span>` : ""}</div>`;
-  const trF = (v) => (v == null ? "—" : `<span class="${v >= 0 ? "trend-up" : "trend-dn"}">${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(0)}%</span>`);
+  const trF = (v) => { if (v == null) return "—"; const r = Math.round(v); return r === 0 ? "0%" : `<span class="${r > 0 ? "trend-up" : "trend-dn"}">${r > 0 ? "+" : "−"}${Math.abs(r)}%</span>`; };
   const pctF = (v) => (v == null ? "—" : `${v}%`);
   const lp = (k) => (last ? sptPct(last[k], plan[k]) : null);
   const relPct = cur.length ? sptPct(c.length, cur.length) : null;
@@ -7167,3 +7186,36 @@ setInterval(() => { if (document.hidden || state.speed?.running) return;
   new MutationObserver((ms) => { for (const m of ms) if (m.target === cur) { grab(cur); if (cur.dataset.htip !== tip.textContent) { tip.textContent = cur.dataset.htip; place(); } } })
     .observe(document.body, { attributes: true, attributeFilter: ["title"], subtree: true });
 })();
+
+
+// ---- phones: wide tables become stacked rows ----
+const STK_TITLE = { aglog: 1 };            // Query Log: the domain is the row's name, not the time
+function stkTables() {
+  const phone = innerWidth <= 640;
+  for (const w of document.querySelectorAll(".tablewrap, .au-tbl")) {
+    const t = w.querySelector(":scope > table");
+    if (!t || !t.tBodies[0]) continue;
+    if (!phone) { w.classList.remove("tstk"); continue; }
+    if (!w.offsetParent) continue;
+    const heads = [...t.querySelectorAll(":scope > thead > tr:last-child > th")].map((th) => th.textContent.trim());
+    if (heads.filter(Boolean).length < 2) continue;
+    if (!w.classList.contains("tstk")) { if (t.scrollWidth <= w.clientWidth + 4) continue; w.classList.add("tstk"); }
+    const key = [...t.classList].find((c) => c in STK_TITLE);
+    const tc = key ? STK_TITLE[key] : heads.findIndex(Boolean);
+    for (const tr of t.tBodies[0].rows) {
+      let i = 0;
+      for (const td of tr.cells) {
+        const kind = td.colSpan > 1 || tr.cells.length === 1 ? "f" : i === tc ? "t" : heads[i] ? "l" : "a";
+        if (td.dataset.stk !== kind) td.dataset.stk = kind;
+        if (kind === "l" && td.dataset.l !== heads[i]) td.dataset.l = heads[i];
+        i += td.colSpan || 1;
+      }
+    }
+  }
+}
+{
+  let queued = false;
+  const run = () => { queued = false; stkTables(); };
+  new MutationObserver(() => { if (!queued) { queued = true; queueMicrotask(run); } }).observe(document.body, { childList: true, subtree: true });
+  addEventListener("resize", () => stkTables());
+}

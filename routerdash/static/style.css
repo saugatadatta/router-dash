@@ -3277,3 +3277,66 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
   .pcg-log li { grid-template-columns: 16px minmax(0, 1fr); gap: 2px 10px; }
   .pcg-log time { font-size: 12px; } .pcg-log span { grid-column: 2; }
 }
+
+
+/* ---- phones (whole-app check) ---- */
+/* Settings > Sign-In (all widths): the username isn't the big status word; the address line is one line of text */
+.au-state span b, .au-state.on span b { display: inline; font: inherit; font-weight: 600; letter-spacing: 0; color: var(--text); }
+.au-seen { display: block; line-height: 1.5; }
+.au-seen .ico { display: inline-block; vertical-align: -3px; margin-right: 6px; }
+/* header: no read times in the router chips, so both names fit */
+@media (max-width: 780px) { .rchip .rc-t { display: none; } }
+@media (max-width: 640px) {
+  /* card headers: actions drop to their own line instead of squeezing or hiding the title */
+  .card-head { flex-wrap: wrap; row-gap: 8px; }
+  .card-head > .t { flex: 1 1 auto; }
+  .card-head h3 { white-space: normal; overflow: visible; }
+  .card-head > :last-child:not(:first-child) { margin-left: auto; }
+  /* wide tables (marked by stkTables): one block per row */
+  .tablewrap.tstk, .au-tbl.tstk { overflow-x: visible; }
+  .tstk > table, .tstk > table > tbody { display: block; width: 100%; }
+  .tstk > table > thead { display: none; }
+  .tstk > table > tbody > tr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  .tstk > table > tbody > tr:last-child { border-bottom: 0; }
+  .tstk > table > tbody > tr > td { display: block; padding: 0; border: 0; min-width: 0; width: auto; max-width: none; position: static; flex: 0 0 calc(50% - 7px); white-space: normal; }
+  .tstk > table > tbody > tr > td[data-stk="t"] { order: -2; flex: 1 1 100%; }
+  .tstk > table > tbody > tr:has(> td[data-stk="a"]:not(:empty)) > td[data-stk="t"] { flex: 1 1 0; min-width: 55%; }   /* shares its line only with the row's buttons; they wrap below when they don't fit */
+  .tstk > table > tbody > tr > td[data-stk="a"]:empty { display: none; }
+  .tstk > table > tbody > tr > td[data-stk="a"] ~ td[data-stk="a"] { order: 9; flex-basis: 100%; display: flex; justify-content: flex-end; gap: 6px; }   /* a second set of buttons: bottom right */
+  .tstk > table > tbody > tr > td[data-stk="a"] { order: -1; flex: none; margin-left: auto; }
+  .tstk > table > tbody > tr > td[data-stk="f"] { flex-basis: 100%; }
+  .tstk > table > tbody > tr > td[data-stk="l"]::before { content: attr(data-l); display: block; margin-bottom: 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--muted); }
+  .tstk > table > tbody > tr > td[hidden] { display: none; }
+  .tstk > table.clients-live > tbody > tr > td:nth-child(2) { order: 1; }   /* Band last, so Download and Upload sit side by side */
+  /* Network Map: a frame sized for the map, the key without its long lines, zoom bar clear of the key */
+  .nm-stage { height: min(calc(100svh - 150px), 560px); min-height: 440px; }
+}
+@container nmstage (width < 520px) {
+  .nm-keys { left: 10px; bottom: 10px; max-width: calc(100% - 20px); padding: 8px 10px; font-size: 11.5px; }
+  .nm-keys > span:not(.nm-kline), .nm-keys .hint { display: none; }
+  .nm-zoom { right: 10px; bottom: auto; top: 112px; }
+  .nm-zoom .pct { min-width: 40px; }
+}
+
+
+/* Guest Network Profile, take 2 */
+.pcg-nets { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
+.pcg-nets li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; font-size: 13px; }
+.pcg-nets li + li { border-top: 1px solid var(--line); }
+.pcg-nets li > i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.pcg-nets li.on > i { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+.pcg-nets .nm { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcg-nets .pcg-b { margin-left: auto; }
+.pcg-nets li.off .nm { color: var(--text-2); }
+.pcg-b:not(.ok):not(.info) { color: var(--text-2); background: var(--panel-3); }
+.pcg-warn { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: -2px 0 14px; padding: 9px 12px; border-radius: 10px; font-size: 13px;
+  color: var(--text); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.pcg-warn > svg, .pcg-warn > .ico { flex: none; width: 15px; height: 15px; color: var(--warn); }
+.pcg-warn > span { flex: 1 1 180px; }
+.pcg-list li { justify-content: flex-start; }
+.pcg-list .pcg-b { margin-left: auto; }
+.pcg-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.pcg-dot.live { background: var(--ok); }
+.pcg-list li.away .dev strong { color: var(--text-2); }
+.pcg-sub { margin: 14px 0 8px; font-size: 13px; font-weight: 600; } .pcg-sub .muted { font-weight: 400; margin-left: 4px; }
+.pcg-logbox summary::marker { content: ""; }
