@@ -3130,3 +3130,25 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
   .wgdev-ip { grid-column: 2; } .wgdev-route { grid-column: 3; }
   .wgdev-act { grid-column: 2 / -1; justify-content: flex-start; flex-wrap: wrap; }
 }
+
+/* si-compact: on phones the card is shorter, so the Internet line above and the devices below stay in view */
+@media (max-width: 520px) {
+  .si-side { padding-inline: 22px; }
+  .si { padding: 18px 18px 14px; border-radius: 18px; }
+  .si-head { gap: 10px; margin-bottom: 12px; }
+  .si-head .si-logo { width: 38px; height: 38px; padding: 6px; border-radius: 11px; box-shadow: 0 1px 0 rgba(255, 255, 255, .3) inset, 0 8px 16px -8px rgba(37, 99, 235, .6); }
+  .si-bt strong { font-size: 15px; }
+  .si-bt small { font-size: 11.5px; }
+  .si-title { font-size: 22px; margin-bottom: 12px; }
+  .si-lede { display: none; }
+  .si-form { gap: 6px; }
+  .si-label { font-size: 12.5px; }
+  .si-form .si-label:not(:first-child) { margin-top: 4px; }
+  .si-field { height: 44px; border-radius: 11px; padding-left: 12px; }
+  .si-field input { font-size: 16px; }   /* 16px keeps phones from zooming in on the field */
+  .si-eye { width: 36px; height: 36px; }
+  .btn.si-go { height: 46px; margin-top: 8px; border-radius: 11px; font-size: 15px; }
+  .si-note { margin-top: 12px; padding-top: 10px; font-size: 11.5px; line-height: 1.45; gap: 8px; }
+  .si-note svg { width: 16px; height: 16px; }
+  .si-bg-top { width: 104px; }
+}
