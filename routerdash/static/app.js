@@ -994,13 +994,16 @@ function drawTpWifi() {
 async function toggleTpWifi(id, btn) {
   const n = state.tpWifi?.networks.find((x) => x.id === id); if (!n) return;
   const on = !n.enabled; let confirm = false;
+  const restart = "To apply this the router restarts all of its Wi-Fi, so every Wi-Fi device in the house - on every network - drops for a short while (usually under a minute) and then reconnects by itself. Devices on a cable are not affected.";
+  const onWifi = (state.tpWifi.networks || []).some((x) => x.enabled && pcOnNetwork(x, state.tpWifi.pc));
+  const here = onWifi ? " The computer RouterDash runs on is on Wi-Fi too, so RouterDash loses the router for that moment and catches up afterwards." : "";
   if (!on && n.group === "main") {
     const mine = pcOnNetwork(n, state.tpWifi.pc);
-    const msg = `Switch off ${n.ssid} (${n.label})? Every device on it disconnects.` +
-      (mine ? " This PC is connected through it: RouterDash loses the router until the PC reconnects another way (cable or another network)." : "");
+    const msg = `Switch off ${n.ssid} (${n.label})? Every device on it disconnects. ${restart}` +
+      (mine ? " This PC is connected through it: RouterDash loses the router until the PC reconnects another way (cable or another network)." : here);
     if (!(await confirmBox("Switch off Wi-Fi network", msg, "Switch off", true))) return;
     confirm = true;
-  }
+  } else if (!(await confirmBox(`Switch ${on ? "on" : "off"} ${n.ssid}`, `${on ? "Switch on" : "Switch off"} ${n.ssid} (${n.label})? ${restart}${here}`, on ? "Switch on" : "Switch off", !on))) return;
   busy(btn, async () => {
     const r = await api(`/api/tplink/wifi/${encodeURIComponent(id)}`, { enable: on, confirm });
     Object.assign(n, r.network);
