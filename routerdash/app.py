@@ -3237,7 +3237,7 @@ def create_app(port: int) -> Flask:
 
     @app.post("/api/speedtest/run")
     def speedtest_run():
-        if not speedtests.run_async(["ookla"]):
+        if not speedtests.run_async([speedtests.next_provider()]):
             return jsonify(error="A test is already running."), 409
         return jsonify(ok=True, **speedtests.status())
 

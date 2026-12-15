@@ -1803,7 +1803,8 @@ tr.sel td { background: var(--panel-2); }
 /* history */
 .sp-bar { display: flex; align-items: center; gap: 14px; margin: 26px 0 12px; flex-wrap: wrap; }
 .sp-bar h3 { font: 650 18px var(--font-display); letter-spacing: -.02em; margin: 0; text-transform: none; color: var(--text); }
-.sp-bar .seg { margin-left: auto; }
+.sp-bar .sp-segs { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.sp-bar .sp-segs .seg { margin-left: 0; }
 .sp-main { gap: 16px; }
 .sp-figs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border-bottom: 1px solid var(--line); padding-bottom: 14px; }
 .sp-fig { display: flex; flex-direction: column; gap: 4px; padding: 2px 16px; border-left: 1px solid var(--line); min-width: 0; }

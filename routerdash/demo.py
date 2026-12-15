@@ -1433,7 +1433,7 @@ _ST_SERVERS = [
 _PLAN = 300.0
 _ST_SETTINGS = {"enabled": True, "every_min": 60, "minute": 0, "from": "00:00", "to": "23:59", "days": [0, 1, 2, 3, 4, 5, 6],
                 "length": "thorough", "ookla_server": "auto", "plan_down": _PLAN, "plan_up": _PLAN, "skip_busy": True,
-                "busy_mbps": 20.0, "keep_days": 30}
+                "busy_mbps": 20.0, "keep_days": 30, "source": "alternate"}
 
 
 def _home_mbps(t: float) -> float:
@@ -1443,19 +1443,23 @@ def _home_mbps(t: float) -> float:
 def _st_result(t0: float, rid: int, trigger: str) -> dict:
     s = _seed("st", int(t0))
     busy = _home_mbps(t0)
-    base = {"id": rid, "provider": "ookla", "trigger": trigger, "isp": None}
+    cf = int(t0 // 3600) % 2 == 1                        # "alternate": speedtest.net and Cloudflare take turns
+    base = {"id": rid, "provider": "cloudflare" if cf else "ookla", "trigger": trigger, "isp": None}
     if trigger == "schedule" and busy > _ST_SETTINGS["busy_mbps"]:
         return base | {"t": t0 + 1.2, "status": "skipped", "error": f"The home was using {int(busy)} Mbps (over {int(_ST_SETTINGS['busy_mbps'])})",
                        "down": None, "up": None, "ping": None, "jitter": None, "loaded": None, "secs": None, "bytes": None,
                        "km": None, "server": None, "server_id": None, "via": None}
-    srv = _pick(s, 1, [(x, 6 if i == 0 else 3 if i < 2 else 1) for i, x in enumerate(_ST_SERVERS)])
+    srv = ({"sponsor": "Cloudflare", "name": "Mumbai (BOM)", "id": "BOM", "km": None} if cf
+           else _pick(s, 1, [(x, 6 if i == 0 else 3 if i < 2 else 1) for i, x in enumerate(_ST_SERVERS)]))
     evening = 0.12 * _curve("tv", _hod(t0))
     down = _PLAN * (0.97 - evening - 0.10 * _u(s, 2) - busy / _PLAN * 0.6) + (6 if _u(s, 3) < .5 else 0)
     if _u(s, 4) < .03:
         down *= 0.55                                     # now and then a slow run
     up = _PLAN * (0.965 - 0.05 * _u(s, 5) - evening * .3)
     secs = 20.4 + _u(s, 6) * 10.8
-    ping = 3.1 + _u(s, 7) * 5 + srv["km"] / 40
+    if cf:
+        down *= 0.97                                     # Cloudflare's edge reads a touch lower than a local server
+    ping = 3.1 + _u(s, 7) * 5 + (srv["km"] or 4) / 40
     return base | {"t": t0 + secs + 2, "status": "ok", "error": None, "down": _r(down, 2), "up": _r(up, 2), "ping": _r(ping),
                    "jitter": _r(0.3 + _u(s, 8) * 2.4), "loaded": _r(ping + 9 + _u(s, 9) * 24), "secs": _r(secs),
                    "bytes": int((down + up) * 1e6 / 8 * secs * 0.42), "km": srv["km"],

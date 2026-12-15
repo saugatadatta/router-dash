@@ -6724,7 +6724,9 @@ new MutationObserver(syncThemeButton).observe(document.documentElement, { attrib
 /* Scheduled speedtest.net tests run on the server. state.speed holds the settings and the last 62 days of
    results; the page, the Overview's Internet Speed tile and the Settings card all draw from it. */
 const SPT = { range: "7d", prov: "all", page: 1, poll: null, loadT: 0, servers: null };
-const SPT_PROV = { ookla: "speedtest.net" };
+const SPT_PROV = { ookla: "speedtest.net", cloudflare: "Cloudflare" };
+const SPT_SRC = { ookla: "speedtest.net", cloudflare: "Cloudflare", alternate: "speedtest.net and Cloudflare in turn" };
+const sptSrc = () => SPT_SRC[state.speed?.settings?.source] || "speedtest.net";
 const SPT_RANGES = { "24h": 86400e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3 };
 const SPT_RANGE_WORD = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" };
 const SPT_EVERY = { 30: "Every 30 minutes", 60: "Every hour", 120: "Every 2 hours", 180: "Every 3 hours", 360: "Every 6 hours", 720: "Every 12 hours", 1440: "Once a day" };
@@ -6992,7 +6994,9 @@ function spLive() {
 function renderSpeedtest() {
   const root = $("#tab-speedtest"); if (!root) return;
   if (!state.speed) { root.innerHTML = `<div class="card"><p class="muted">Loading speed tests…</p></div>`; return; }
-  const plan = sptPlan(), s = state.speed.settings, all = sptRows(), T = all.filter((x) => !x.skip);
+  const rowsAll = sptRows(), provs = [...new Set(rowsAll.filter((x) => !x.skip).map((x) => x.provider))].filter((p) => SPT_PROV[p]);
+  if (SPT.prov !== "all" && !provs.includes(SPT.prov)) SPT.prov = "all";
+  const plan = sptPlan(), s = state.speed.settings, all = rowsAll.filter((x) => SPT.prov === "all" || x.provider === SPT.prov), T = all.filter((x) => !x.skip);
   const now = Date.now(), span = SPT_RANGES[SPT.range];
   const cur = T.filter((x) => x.t > now - span), prev = T.filter((x) => x.t > now - 2 * span && x.t <= now - span);
   const c = sptOk(cur), p = sptOk(prev), last = [...T].reverse().find((x) => !x.fail);
@@ -7011,7 +7015,7 @@ function renderSpeedtest() {
   const slowH = known.length ? known.reduce((a, b) => (b[0] < a[0] ? b : a))[1] : null;
   const eve = sptMean(byH.slice(19, 24)), rest = sptMean(byH.slice(0, 19)), eveDrop = eve != null && rest ? Math.round((1 - eve / rest) * 100) : null;
   const rw = SPT_RANGE_WORD[SPT.range], pd = sptPct(mD, plan.down), pu = sptPct(mU, plan.up);
-  const verdict = mD == null ? ["No tests yet", `The first speedtest.net test runs ${sptNextText().replace(/<[^>]+>/g, "").replace(/^Next Test /, "at ") || "soon"}.`]
+  const verdict = mD == null ? ["No tests yet", `The first ${esc(SPT.prov === "all" ? sptSrc().replace(" in turn", "") : SPT_PROV[SPT.prov])} test runs ${sptNextText().replace(/<[^>]+>/g, "").replace(/^Next Test /, "at ") || "soon"}.`]
     : mD >= plan.down * 0.85 ? ["On plan", `Typically ${sptF1(mD)} down and ${sptF1(mU)} up over the last ${rw}: ${pd}% of the ${sptF1(plan.down)} Mbps you pay for.`]
     : mD >= plan.down * 0.6 ? ["A little under plan", `Typically ${sptF1(mD)} down and ${sptF1(mU)} up over the last ${rw}: ${pd}% of the ${sptF1(plan.down)} Mbps you pay for.`]
     : ["Well under plan", `Typically ${sptF1(mD)} down over the last ${rw}: only ${pd}% of the ${sptF1(plan.down)} Mbps you pay for.`];
@@ -7051,7 +7055,7 @@ function renderSpeedtest() {
       ${spDial("u", "Upload", last?.up, plan.up, last ? `${lp("up")}% of plan` : "no test yet")}
     </div>
     <div class="sp-verdict">
-      <div class="sp-when">${last ? `Latest Test · ${sptTime(last.t, true)} · ${esc(last.server || "")}${last.via ? ` · ${esc(last.via)}` : ""}` : "speedtest.net"}<span class="sp-livetag"><i></i>Testing Now</span></div>
+      <div class="sp-when">${last ? `Latest Test · ${sptTime(last.t, true)} · ${esc(last.server || "")}${last.via ? ` · ${esc(last.via)}` : ""}` : esc(sptSrc())}<span class="sp-livetag"><i></i>Testing Now</span></div>
       <h2 class="sp-head">${esc(titleCase(verdict[0]))}</h2>
       <p class="sp-lede">${verdict[1]}</p>
       <dl class="sp-facts">
@@ -7064,8 +7068,9 @@ function renderSpeedtest() {
     </div>
   </section>
 
-  <div class="sp-bar"><h3>History</h3><span class="muted small">${esc(SPT_EVERY[s.every_min] || "Scheduled")} · speedtest.net · run from the computer RouterDash runs on</span>
-    <div class="seg" role="group" aria-label="Period">${Object.keys(SPT_RANGES).map((r) => `<button type="button" data-act="st-range" data-range="${r}" aria-pressed="${SPT.range === r}">${{ "24h": "24 Hours", "7d": "7 Days", "30d": "30 Days" }[r]}</button>`).join("")}</div></div>
+  <div class="sp-bar"><h3>History</h3><span class="muted small">${esc(SPT_EVERY[s.every_min] || "Scheduled")} · ${esc(sptSrc())} · run from the computer RouterDash runs on</span>
+    <div class="sp-segs">${provs.length > 1 ? `<div class="seg" role="group" aria-label="Test service">${["all", "ookla", "cloudflare"].map((p) => `<button type="button" data-act="st-prov" data-prov="${p}" aria-pressed="${SPT.prov === p}">${p === "all" ? "Both" : SPT_PROV[p]}</button>`).join("")}</div>` : ""}
+    <div class="seg" role="group" aria-label="Period">${Object.keys(SPT_RANGES).map((r) => `<button type="button" data-act="st-range" data-range="${r}" aria-pressed="${SPT.range === r}">${{ "24h": "24 Hours", "7d": "7 Days", "30d": "30 Days" }[r]}</button>`).join("")}</div></div></div>
 
   <div class="card sp-main">
     <div class="sp-figs">
@@ -7113,8 +7118,8 @@ function sptCsv() {
   const now = Date.now(), span = SPT_RANGES[SPT.range];
   const rows = sptRows().filter((x) => x.t > now - span && (SPT.prov === "all" || x.provider === SPT.prov));
   const q = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
-  const csv = [["time", "status", "server", "via", "download_mbps", "upload_mbps", "ping_ms", "jitter_ms", "loaded_ping_ms", "data_mb", "trigger", "note"].join(","),
-    ...rows.map((x) => [new Date(x.t).toISOString(), x.status, x.server, x.via, x.down, x.up, x.ping, x.jitter, x.loaded, x.mb != null ? x.mb.toFixed(1) : "", x.trigger, x.error].map(q).join(","))].join("\n");
+  const csv = [["time", "status", "service", "server", "via", "download_mbps", "upload_mbps", "ping_ms", "jitter_ms", "loaded_ping_ms", "data_mb", "trigger", "note"].join(","),
+    ...rows.map((x) => [new Date(x.t).toISOString(), x.status, SPT_PROV[x.provider] || x.provider, x.server, x.via, x.down, x.up, x.ping, x.jitter, x.loaded, x.mb != null ? x.mb.toFixed(1) : "", x.trigger, x.error].map(q).join(","))].join("\n");
   const l = document.createElement("a"); l.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); l.download = `speedtests-${SPT.range}.csv`; l.click();
   setTimeout(() => URL.revokeObjectURL(l.href), 5000);
 }
@@ -7132,7 +7137,7 @@ function sptForm() {
   const v = (n) => f.querySelector(`[name="${n}"]`);
   return { every_min: +v("every_min").value, minute: +v("minute").value, from: v("from").value || "00:00", to: v("to").value || "23:59",
     days: $$("input[name='day']", f).filter((i) => i.checked).map((i) => +i.value),
-    ookla_server: v("ookla_server").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
+    source: v("source").value, ookla_server: v("ookla_server").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
     plan_down: +v("plan_down").value, plan_up: +v("plan_up").value, keep_days: +v("keep_days").value };
 }
 function sptEstimate() {
@@ -7204,8 +7209,10 @@ function renderSpeedSettings() {
     <div class="k">${titleCase("When")}<small>Outside these hours and days no test runs.</small></div>
     <div class="f"><span>from</span><input type="time" name="from" value="${esc(s.from)}"><span>to</span><input type="time" name="to" value="${esc(s.to)}">
       <span class="st-days">${["M", "T", "W", "T", "F", "S", "S"].map((d, i) => `<label title="${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][i]}"><input type="checkbox" name="day" value="${i}"${s.days.includes(i) ? " checked" : ""}><span>${d}</span></label>`).join("")}</span></div>
-    <div class="k">${titleCase("speedtest.net server")}</div>
-    <div class="f"><select name="ookla_server">${srvOpts}</select></div>
+    <div class="k">${titleCase("Test with")}<small>Both are measured the same way. In turn, each test uses the other service, so you can compare them.</small></div>
+    <div class="f"><select name="source">${[["ookla", "speedtest.net"], ["cloudflare", "Cloudflare"], ["alternate", "Both, in turn"]].map(([k, l]) => opt(k, l, s.source || "ookla")).join("")}</select></div>
+    <div class="k">${titleCase("speedtest.net server")}<small class="st-srvnote">${(s.source || "ookla") === "cloudflare" ? "Not used: Cloudflare picks its nearest data centre." : "Cloudflare always uses its nearest data centre."}</small></div>
+    <div class="f"><select name="ookla_server"${(s.source || "ookla") === "cloudflare" ? " disabled" : ""}>${srvOpts}</select></div>
     <div class="k">${titleCase("Test length")}<small>Longer tests are steadier but use more data.</small></div>
     <div class="f"><select name="length">${Object.entries(SPT_LEN).map(([k, [l, sec]]) => opt(k, `${l} · about ${sec} s each way`, s.length)).join("")}</select></div>
     <div class="k">${titleCase("Skip when busy")}<small>A test competes with whoever is using the line, and reads low.</small></div>
@@ -7220,6 +7227,11 @@ function renderSpeedSettings() {
   `<div class="row"><button class="btn small" type="button" data-act="st-run">${ico("zap")}Run a Test Now</button><button class="btn small primary" type="button" data-act="st-save">Save</button></div>`, "spt");
   const f = $("#st-form");
   f.addEventListener("input", (e) => {
+    if (e.target.name === "source") {
+      const cfOnly = e.target.value === "cloudflare";
+      f.querySelector("[name='ookla_server']").disabled = cfOnly;
+      f.querySelector(".st-srvnote").textContent = cfOnly ? "Not used: Cloudflare picks its nearest data centre." : "Cloudflare always uses its nearest data centre.";
+    }
     if (e.target.name === "plan_preset" && e.target.value !== "custom") { f.querySelector("[name='plan_down']").value = e.target.value; f.querySelector("[name='plan_up']").value = e.target.value; }
     if (e.target.name === "plan_down" || e.target.name === "plan_up") {
       const d = +f.querySelector("[name='plan_down']").value, u = +f.querySelector("[name='plan_up']").value, sel = f.querySelector("[name='plan_preset']");

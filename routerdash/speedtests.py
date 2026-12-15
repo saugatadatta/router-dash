@@ -1,4 +1,5 @@
-"""Internet speed tests against speedtest.net (its current nearby-server list, the lowest-ping server).
+"""Internet speed tests against speedtest.net (its current nearby-server list, the lowest-ping server) or Cloudflare
+(speed.cloudflare.com, its nearest data centre), or the two in turn (Settings > Speed Test > Test With).
 
 Tests run on a schedule from the machine RouterDash runs on (Settings > Speed Test) and on request. Each test runs
 in its own Python process, like the browser test: 4 connections each way, the first 2 s of ramp-up left out. Each result is a
@@ -26,8 +27,10 @@ BUSY_RETRY = 600                                              # home busy: try a
 DEFAULTS = {
     "enabled": True, "every_min": 60, "minute": 0, "from": "00:00", "to": "23:59", "days": [0, 1, 2, 3, 4, 5, 6],
     "ookla_server": "auto", "length": "standard", "skip_busy": True, "busy_mbps": 20,
-    "plan_down": 100, "plan_up": 100, "keep_days": 90,
+    "plan_down": 100, "plan_up": 100, "keep_days": 90, "source": "ookla",
 }
+SOURCES = ("ookla", "cloudflare", "alternate")                # alternate: speedtest.net and Cloudflare in turn
+NAMES = {"ookla": "speedtest.net", "cloudflare": "Cloudflare"}
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS speedtests (id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL, provider TEXT,
@@ -88,6 +91,10 @@ def save_settings(data: dict) -> dict:
         if v != "auto" and not v.isdigit():
             raise ValueError("Unknown speedtest.net server.")
         cfg["ookla_server"] = v
+    if "source" in data:
+        if data["source"] not in SOURCES:
+            raise ValueError("Test with speedtest.net, Cloudflare or both in turn.")
+        cfg["source"] = data["source"]
     if "length" in data:
         if data["length"] not in LENGTHS:
             raise ValueError("Unknown test length.")
@@ -165,16 +172,27 @@ def _loop() -> None:
         time.sleep(10)
 
 
+def next_provider(cfg: dict | None = None) -> str:
+    """The service the next test uses: the chosen one, or with "alternate" the one not used by the last test."""
+    cfg = cfg or settings()
+    if cfg["source"] != "alternate":
+        return cfg["source"]
+    last = dbmod.get().one("SELECT provider FROM speedtests WHERE status != 'skipped' AND provider IN ('ookla', 'cloudflare') "
+                           "ORDER BY t DESC LIMIT 1") or {}
+    return "ookla" if last.get("provider") == "cloudflare" else "cloudflare" if last.get("provider") == "ookla" else "ookla"
+
+
 def _scheduled(cfg: dict) -> None:
+    provider = next_provider(cfg)
     busy = _state["busy"]() if (cfg["skip_busy"] and _state["busy"]) else None
     if busy is not None and busy > cfg["busy_mbps"]:
         if not _state["retried"]:
             _state["retried"], _state["next_t"] = True, time.time() + BUSY_RETRY
             return
-        _record({"provider": "ookla", "status": "skipped", "trigger": "schedule",
+        _record({"provider": provider, "status": "skipped", "trigger": "schedule",
                  "error": f"The home was using {busy:.0f} Mbps (over {cfg['busy_mbps']:g})"})
     else:
-        run_test("ookla", trigger="schedule", cfg=cfg)
+        run_test(provider, trigger="schedule", cfg=cfg)
     _state["retried"] = False
     _state["next_t"] = next_due(cfg, time.time() + 60)
 
@@ -193,11 +211,11 @@ def run_test(provider: str, trigger: str = "manual", cfg: dict | None = None) ->
     try:
         _state["running"] = {"provider": provider, "phase": "starting", "t0": time.time(), "mbps": None}
         try:
-            r = _ookla(cfg)
+            r = _child(provider, cfg)
             row = {"provider": provider, "status": "ok", "trigger": trigger, **r}
         except Exception as e:  # noqa: BLE001 - a failed test is a result too
             row = {"provider": provider, "status": "failed", "trigger": trigger,
-                   "error": plain_error(f"{type(e).__name__}: {e}"), "secs": round(time.time() - _state["running"]["t0"], 1)}
+                   "error": plain_error(f"{type(e).__name__}: {e}", provider), "secs": round(time.time() - _state["running"]["t0"], 1)}
         return _record(row)
     finally:
         _state["running"] = None
@@ -262,14 +280,14 @@ def _server_list() -> list:
              "country": x.get("country") or "", "km": round(float(x.get("distance") or 0), 1)} for x in api]
 
 
-def _ookla(cfg: dict) -> dict:
+def _child(provider: str, cfg: dict) -> dict:
     """Runs the measurement in its own Python process, so RouterDash's other threads can't slow it down; its
     progress lines update the page while it runs."""
     import json
     import subprocess
     import sys
     args = [sys.executable, "-m", "routerdash.speedtests", "measure",
-            json.dumps({"length": LENGTHS[cfg["length"]], "server": cfg["ookla_server"]})]
+            json.dumps({"provider": provider, "length": LENGTHS[cfg["length"]], "server": cfg["ookla_server"]})]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     from pathlib import Path
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -324,12 +342,18 @@ class _Body:
 
 def _flow(worker, seconds: float, emit, phase: str) -> tuple:
     """Runs worker(stop, add) on STREAMS connections for `seconds`. Returns (Mbps over the steady part, bytes)."""
-    total, lock, marks, stop = [0], threading.Lock(), [], threading.Event()
+    total, lock, marks, stop, errs = [0], threading.Lock(), [], threading.Event(), []
 
     def add(n):
         with lock:
             total[0] += n
-    ths = [threading.Thread(target=worker, args=(stop, add), daemon=True) for _ in range(STREAMS)]
+
+    def run():
+        try:
+            worker(stop, add)
+        except Exception as e:  # noqa: BLE001 - a stream that fails stops; the test fails only if none moved data
+            errs.append(e)
+    ths = [threading.Thread(target=run, daemon=True) for _ in range(STREAMS)]
     t0 = time.perf_counter()
     for t in ths:
         t.start()
@@ -345,6 +369,8 @@ def _flow(worker, seconds: float, emit, phase: str) -> tuple:
     stop.set()
     for t in ths:
         t.join(3)
+    if not total[0]:
+        raise errs[0] if errs else RuntimeError(f"No data moved during the {phase}")
     # The result, the way speedtest.net works it out: the ramp-up is left out, the rest is cut into half-second
     # slices, the slowest 30% and the fastest 10% of slices are dropped (start-up stragglers, Wi-Fi hiccups, bursts)
     # and the remaining slices are averaged.
@@ -362,6 +388,8 @@ def _flow(worker, seconds: float, emit, phase: str) -> tuple:
 
 def _measure(opts: dict, emit) -> dict:
     import os
+    if opts.get("provider") == "cloudflare":
+        return _measure_cf(opts, emit)
     seconds = float(opts.get("length") or 10)
     emit({"phase": "finding a server"})
     near = _server_list()
@@ -432,21 +460,100 @@ def _measure(opts: dict, emit) -> dict:
             "secs": round(time.time() - t0, 1)}
 
 
-def plain_error(text: str) -> str:
+CF = "https://speed.cloudflare.com"
+CF_HOST = "speed.cloudflare.com"
+CF_CHUNK = 25_000_000          # bytes a download request asks for (Cloudflare refuses 100 MB and up)
+# Cloudflare data centres by airport code, for a readable server name (anything else shows its code)
+CF_CITY = {"BOM": "Mumbai", "DEL": "Delhi", "MAA": "Chennai", "CCU": "Kolkata", "BLR": "Bengaluru", "HYD": "Hyderabad",
+           "AMD": "Ahmedabad", "COK": "Kochi", "PNQ": "Pune", "NAG": "Nagpur", "IXC": "Chandigarh", "PAT": "Patna",
+           "BBI": "Bhubaneswar", "GAU": "Guwahati", "LKO": "Lucknow", "JAI": "Jaipur", "CMB": "Colombo", "KTM": "Kathmandu",
+           "DAC": "Dhaka", "KHI": "Karachi", "DXB": "Dubai", "SIN": "Singapore", "HKG": "Hong Kong", "NRT": "Tokyo",
+           "SYD": "Sydney", "FRA": "Frankfurt", "LHR": "London", "AMS": "Amsterdam", "CDG": "Paris", "IAD": "Ashburn",
+           "SJC": "San Jose", "LAX": "Los Angeles", "ORD": "Chicago", "DFW": "Dallas", "EWR": "Newark", "SEA": "Seattle"}
+
+
+def _measure_cf(opts: dict, emit) -> dict:
+    """The same test against Cloudflare: idle ping, 4 download and 4 upload streams with the ramp-up left out, ping
+    under load. Only a short User-Agent is sent; the address Cloudflare reports back is not read or kept."""
+    import os
+    seconds = float(opts.get("length") or 10)
+    emit({"phase": "ping"})
+    try:                                         # one address for every ping, so a name lookup is never timed
+        addr = socket.getaddrinfo(CF_HOST, 443, type=socket.SOCK_STREAM)[0]
+    except OSError as e:
+        raise RuntimeError(f"NameResolution: {e}") from e
+    ip, via = addr[4][0], "IPv6" if addr[0] == socket.AF_INET6 else "IPv4"
+    _ping_tcp(ip, 443, 1)                        # the first connection warms the path; it isn't counted
+    pings = _ping_tcp(ip, 443, 12)
+    if not pings:
+        raise RuntimeError("Cloudflare didn't answer")
+    colo = []
+
+    def session():
+        ss = requests.Session()
+        ss.headers["User-Agent"] = UA
+        return ss
+
+    def dl(stop, add):
+        ss = session()
+        while not stop.is_set():
+            with ss.get(f"{CF}/__down", params={"bytes": CF_CHUNK}, stream=True, timeout=15) as r:
+                r.raise_for_status()
+                ray = r.headers.get("cf-ray", "")
+                if "-" in ray and not colo:
+                    colo.append(ray.rsplit("-", 1)[1].upper())
+                for chunk in r.raw.stream(131072, decode_content=False):
+                    add(len(chunk))
+                    if stop.is_set():
+                        break
+    blob = os.urandom(8_000_000)                       # random, so nothing on the way can compress it
+
+    def ul(stop, add):
+        ss = session()
+        while not stop.is_set():
+            r = ss.post(f"{CF}/__up", data=_Body(blob, add), timeout=20,
+                        headers={"Content-Type": "application/octet-stream"})
+            r.raise_for_status()
+    loaded, lstop = [], threading.Event()
+
+    def pinger():
+        lstop.wait(WARMUP)
+        while not lstop.is_set():
+            loaded.extend(_ping_tcp(ip, 443, 1))
+            lstop.wait(0.3)
+    t0 = time.time()
+    lp = threading.Thread(target=pinger, daemon=True)
+    lp.start()
+    try:
+        down, bd = _flow(dl, seconds, emit, "download")
+    finally:
+        lstop.set()
+        lp.join(3)
+    up, bu = _flow(ul, seconds, emit, "upload")
+    code = colo[0] if colo else ""
+    where = f"{CF_CITY[code]} ({code})" if code in CF_CITY else code or "Nearest data centre"
+    return {"down": round(down, 2), "up": round(up, 2), "ping": round(statistics.median(pings), 1),
+            "jitter": _jitter(pings), "loaded": round(statistics.median(loaded), 1) if loaded else None,
+            "server": f"Cloudflare · {where}", "server_id": code or None, "km": None, "isp": None,
+            "via": via, "bytes": int(bd + bu), "secs": round(time.time() - t0, 1)}
+
+
+def plain_error(text: str, provider: str = "ookla") -> str:
     """A failed test's reason in plain words - not a Python exception. Applied when saving and again when reading, so
     results saved before this read the same way."""
+    name = NAMES.get(provider, "speedtest.net")
     t = str(text or "")
     low = t.lower()
     if not t:
         return "The test failed"
     if any(k in low for k in ("nameresolution", "getaddrinfo", "name or service not known", "temporary failure in name resolution",
                               "nodename nor servname", "no address associated")):
-        return "Couldn't look up speedtest.net: DNS didn't answer, so the internet (or DNS) was down at that moment"
+        return f"Couldn't look up {name}: DNS didn't answer, so the internet (or DNS) was down at that moment"
     if any(k in low for k in ("timed out", "timeout")):
-        return "speedtest.net didn't answer in time: the connection was down or very slow at that moment"
+        return f"{name} didn't answer in time: the connection was down or very slow at that moment"
     if any(k in low for k in ("connectionerror", "max retries", "connection refused", "connection reset", "network is unreachable",
                               "no route to host", "connection aborted")):
-        return "Couldn't reach speedtest.net: the internet connection was down at that moment"
+        return f"Couldn't reach {name}: the internet connection was down at that moment"
     if ": " in t and t.split(": ", 1)[0].replace(".", "").isidentifier() and t.split(": ", 1)[0][:1].isupper():
         t = t.split(": ", 1)[1]                                # drop a leading "SomeError: "
     return t[:160]
@@ -457,13 +564,14 @@ def results(days: float) -> list:
     rows = _results(days)
     for x in rows:
         if x.get("status") == "failed":
-            x["error"] = plain_error(x.get("error"))
+            x["error"] = plain_error(x.get("error"), x.get("provider") or "ookla")
     return rows
 
 
 def _results(days: float) -> list:
     return dbmod.get().all("SELECT id, t, provider, status, error, down, up, ping, jitter, loaded, server, server_id, "
-                           "km, isp, via, bytes, secs, trigger FROM speedtests WHERE t >= ? AND provider = 'ookla' ORDER BY t",
+                           "km, isp, via, bytes, secs, trigger FROM speedtests WHERE t >= ? AND provider IN ('ookla', 'cloudflare') "
+                           "ORDER BY t",
                            (time.time() - days * 86400,))
 
 
@@ -488,6 +596,11 @@ def start(store, busy_fn) -> None:
     d = dbmod.get()
     for sql in SCHEMA:
         d.run(sql)
+    if not (store.load().get("speedtest_cf_v2")):
+        # Cloudflare results from the early, since-replaced measurement were hidden; now that Cloudflare is back with
+        # the same method as speedtest.net, drop those old rows once rather than show them
+        d.run("DELETE FROM speedtests WHERE provider = 'cloudflare'")
+        store.set_value("speedtest_cf_v2", True)
     if not _state["started"]:
         _state["started"] = True
         threading.Thread(target=_loop, name="routerdash-speedtests", daemon=True).start()
