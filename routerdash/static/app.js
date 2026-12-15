@@ -2144,7 +2144,7 @@ function renderVpn() {
   const devices = all ? `<p class="vp-all">Every device on the Home Network goes through <strong>${allName}</strong>. The TP-Link Router can't work as a VPN server in this mode; switch to Selected Devices to pick devices one by one.</p>`
     : `<div class="vplist">` + table(["Device", "Tunnel", "Right Now", "VPN Access", ""], v.assigned.map((a) => { const sp = profOf(a.server_key), st = sp ? stWord(sp) : "";
       return `<tr class="${a.enabled ? "" : "off"}" data-vpc="${esc(a.mac)}">
-      <td><div class="vpdev"><svg class="vpdev-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${nmIcon(a.type || "")}"/></svg><div class="dev"><strong>${esc(a.name || a.mac)}</strong><span class="mono muted small">${esc(a.mac)}</span></div></div></td>
+      <td><div class="vpdev"><svg class="vpdev-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${nmIcon(a.type || "")}"/></svg><div class="dev"><strong>${esc(a.name || a.mac)}</strong><span class="mono muted small">${esc(a.mac)}</span><span class="vpf" data-vpf="${esc(a.mac)}">${vfTag(a.mac)}</span></div></div></td>
       <td><div class="vpsrv"><select data-act="vpn-assign-profile" data-mac="${esc(a.raw_mac)}" data-label="${esc(a.name)}" aria-label="Tunnel for ${esc(a.name)}">${a.stale ? `<option value="" selected>- Please Select -</option>` : ""}${profOpts(a.server_key)}</select>
         ${sp ? `<span class="vpst ${vpnOn(sp) ? "on" : ""}">${st}</span>` : `<span class="vpst warn">Tunnel deleted - pick another</span>`}</div></td>
       <td><span class="vpc-now">${arrows}<b class="vpc-dn">—</b>${arrowsUp}<b class="vpc-up">—</b><small>Mbps</small><span class="vpc-off">Offline</span></span></td>
@@ -2155,7 +2155,7 @@ function renderVpn() {
       `<div class="row"><button class="btn small" data-act="vpn-reload">${ico("refresh")}Reload</button><button class="btn small primary" data-act="vpn-prof-new">${ico("plus")}New Profile</button></div>`)}</div>
     <div class="mt">${card("users", "Devices", devices,
       all ? `<button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button>`
-        : `<div class="row"><button class="btn small primary" data-act="vpn-assign-new">${ico("plus")}Add Devices</button><button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button></div>`)}</div>
+        : `<div class="row"><span class="vf-ctl" id="vf-ctl">${vfCtl()}</span><button class="btn small primary" data-act="vpn-assign-new">${ico("plus")}Add Devices</button><button class="btn small" data-act="vpn-reload">${ico("refresh")}Refresh</button></div>`)}</div>
     <div class="mt" id="vpn-vwlog">${vwLogCard()}</div>`;
   fillIcons($("#tab-vpn"));
   pbVpnTab();
@@ -2169,12 +2169,37 @@ async function loadVw() {
 }
 function drawVw() {
   for (const el of $$("#tab-vpn [data-wd]")) { el.innerHTML = vwFacts(el.dataset.wd); fillIcons(el); }
+  drawVf();
   const lg = $("#vpn-vwlog"); if (!lg) return;
   const top = lg.querySelector(".vw-log")?.scrollTop || 0;                 // keep the reader's place
   lg.innerHTML = vwLogCard(); fillIcons(lg);
   const ol = lg.querySelector(".vw-log"); if (ol) ol.scrollTop = top;
 }
 setInterval(() => { if (state.tab === "vpn" && !document.hidden && state.vw) loadVw(); }, 5000);
+/* Follow by Name: phones and tablets that come back with a new private MAC are added to their tunnel again by name,
+   and their old offline MAC removed after 10 min. The switch sits in the Devices card; each row says what was done. */
+function vfCtl() {
+  const f = state.vw?.follow; if (!f) return "";
+  return `<button class="switch${f.on ? " on" : ""}" role="switch" aria-checked="${f.on}" aria-label="Follow Devices by Name" data-act="vpn-follow" data-on="${f.on}"><i></i></button>
+    <span class="vf-lbl">Follow by Name</span><button type="button" class="wx-q${state.vfHelp ? " on" : ""}" data-act="vf-help" aria-expanded="${!!state.vfHelp}" aria-controls="vf-pop" aria-label="What is Follow by Name?">?</button>
+    ${state.vfHelp ? `<div class="wx-pop vf-pop" id="vf-pop" role="note"><b>Follow Devices by Name</b>
+      Phones, tablets and many newer devices join with a private (random) address, sometimes a new one for each Wi-Fi network.
+      VPN Merge lists devices by address, so a new one drops the device out of its tunnel.
+      <span class="vf-p">When a device listed here comes back with a new private address and the same name, RouterDash adds it
+      to the same tunnel with the same VPN Access within about 30 s. The old address is removed once it has been offline for 10 min.</span>
+      <span class="vf-p">Devices with a real hardware address, blank or "Unknown" names, and any device you remove yourself are left alone.
+      Every change is in the Watchdog Log.</span></div>` : ""}`;
+}
+function vfTag(mac) {
+  const f = state.vw?.follow; if (!f || !f.on) return "";
+  if (f.added?.includes(mac)) return `<span class="vpf-tag ok">${ico("wand")}Added by name</span>`;
+  const w = f.waiting?.[mac];
+  return w != null ? `<span class="vpf-tag">${ico("clock")}Old address · removed in ${Math.max(1, Math.ceil(w / 60))} min</span>` : "";
+}
+function drawVf() {
+  const c = $("#vf-ctl"); if (c) { c.innerHTML = vfCtl(); fillIcons(c); }
+  for (const el of $$("#tab-vpn [data-vpf]")) { const h = vfTag(el.dataset.vpf); if (el.innerHTML !== h) { el.innerHTML = h; fillIcons(el); } }
+}
 const vwAgo = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 const vwClock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function vwFacts(key) {
@@ -4161,6 +4186,10 @@ $("#content").addEventListener("click", async (e) => {
     case "vw-toggle": { const on = b.dataset.on !== "true";
       run(async () => { state.vw = await api(`/api/vpn/watchdog/tunnel/${encodeURIComponent(b.dataset.key)}`, { enabled: on }); drawVw();
         toast(on ? `${b.dataset.label}: watchdog on` : `${b.dataset.label}: watchdog off`); }); break; }
+    case "vpn-follow": { const on = b.dataset.on !== "true";
+      run(async () => { state.vw = await api("/api/vpn/follow", { enabled: on }); drawVw();
+        toast(on ? "Follow by Name is on: devices back with a new private address rejoin their tunnel" : "Follow by Name is off"); }); break; }
+    case "vf-help": state.vfHelp = !state.vfHelp; drawVf(); break;
     case "vw-reset": run(async () => { state.vw = await api(`/api/vpn/watchdog/reset/${encodeURIComponent(b.dataset.key)}`, {}); drawVw(); toast(`${b.dataset.label}: the watchdog acts on it again`); }); break;
     case "vw-keepalive":
       if (!(await confirmBox(`Keepalive for ${b.dataset.label}`, "Sets Persistent Keepalive to 25 s in this WireGuard profile, so the router sends a tiny packet every 25 s and the tunnel doesn't go stale. Saving the profile makes the router reconnect the tunnel once (a few seconds without VPN for its devices).", "Set 25 s"))) break;
@@ -7434,4 +7463,5 @@ document.addEventListener("input", (e) => {
 // a "?" pop-over closes when you click anywhere else
 document.addEventListener("click", (e) => {
   if (state.wxHelp && !e.target.closest(".wx-q, .wx-pop")) { state.wxHelp = null; drawWx(); }
+  if (state.vfHelp && !e.target.closest(".wx-q, .wx-pop")) { state.vfHelp = false; drawVf(); }
 });

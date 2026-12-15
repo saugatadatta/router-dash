@@ -3533,3 +3533,15 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
   .wgd-top { flex-direction: column; align-items: flex-start; gap: 1px; }
   .wgd-top b, .wgd-st { max-width: 100%; }
 }
+
+/* VPN Merge > Devices: Follow by Name - its switch in the card header, and what it did on each row */
+.vf-ctl { position: relative; display: inline-flex; align-items: center; gap: 8px; margin-right: 8px; }
+.card-head:has(.vf-ctl) { position: relative; z-index: 6; }   /* its pop-over sits above the table below */
+.vf-lbl { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.vf-pop { left: auto; right: 0; top: 36px; width: min(360px, calc(100vw - 32px)); text-align: left; font-weight: 400; white-space: normal; }
+.vf-p { display: block; margin-top: 8px; }
+.vpf:empty { display: none; }
+.vpf-tag { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 11.5px; font-weight: 600; color: var(--warn); }
+.vpf-tag.ok { color: var(--ok); }
+.vpf-tag .ico, .vpf-tag svg { width: 13px; height: 13px; }
+@media (max-width: 640px) { .vf-ctl { margin-right: auto; } .vf-pop { right: auto; left: 0; } }

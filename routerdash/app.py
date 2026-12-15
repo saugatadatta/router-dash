@@ -31,6 +31,7 @@ from . import jio as jio_mod
 from .jio import Jio, JioError, jio_password_problem
 from . import metrics
 from . import trafhist
+from . import vpnfollow
 from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
@@ -539,6 +540,7 @@ def _wg_watchdog_loop() -> None:
 VW_INFO_EVERY, VW_HISTORY, VW_CONNECT_WAIT = 30, 80, 30
 _vw = vpnwatch.VpnWatch()
 _vwi: dict = {"enabled": True, "info": None, "t": 0.0, "busy": "", "step": "", "loaded": False}
+_vf: dict = {"seen": {}, "waiting": {}}     # Follow Devices by Name: when each MAC was last online; old ones waiting to go
 _VW_LEVEL = {"ok": "ok", "error": "error", "warn": "warn", "info": "info"}
 
 # ---- Parental Controls for the guest Wi-Fi ----------------------------------------------------------------------
@@ -754,6 +756,55 @@ def _vw_event(level: str, key: str, tunnel: str, text: str) -> None:
     _vw_log({"t": time.time(), "level": level, "key": key, "tunnel": tunnel, "text": text})
 
 
+def vf_settings() -> dict:
+    """VPN Merge > Follow Devices by Name (on by default): devices you removed yourself, and the ones RouterDash added."""
+    s = dict(store.load().get("vpn_follow") or {})
+    s.setdefault("on", True)
+    s.setdefault("dismissed", {})   # MAC -> when you removed it in RouterDash (not added back by name for 30 days)
+    s.setdefault("added", {})       # MAC -> when RouterDash added it by name
+    return s
+
+
+def _vf_round(t) -> None:
+    """After each VPN Merge read: add a listed device's new private MAC by its name, remove its old offline ones.
+    Every change goes to the Watchdog Log and the activity log."""
+    info, s = _vwi["info"], vf_settings()
+    if not s["on"] or not info or info.get("mode", "custom") != "custom":
+        _vf["waiting"] = {}
+        return
+    now = time.time()
+    names = {p["key"]: p["name"] for p in info.get("profiles") or []}
+    s["dismissed"] = vpnfollow.prune_dismissed(s["dismissed"], now)
+    s["added"] = {m: v for m, v in s["added"].items() if now - v < vpnfollow.DISMISS_KEEP}
+    p = vpnfollow.plan(info.get("assigned"), info.get("candidates"), _vf["seen"], now, s["dismissed"], set(names))
+    _vf["waiting"] = p["waiting"]
+    if not p["add"] and not p["remove"]:
+        return
+    for a in p["add"]:
+        tun = names.get(a["server_key"], "VPN Merge")
+        try:
+            t.vpn_assign([a], a["server_key"], enabled=a["enabled"])
+            s["added"][a["mac"]] = now
+            _vw_event("ok", a["server_key"], tun, f"{a['name']} came back with a new private address {a['mac']} - added it here, like "
+                      f"{a['from_mac']}" + ("" if a["enabled"] else " (VPN Access off, as before)"))
+        except Exception as e:  # noqa: BLE001
+            _vw_event("error", a["server_key"], tun, f"Couldn't add {a['name']}'s new address {a['mac']}: {str(e)[:160]}")
+    for r in p["remove"]:
+        tun = names.get(r["server_key"], "VPN Merge")
+        try:
+            t.vpn_unassign(r["raw_mac"])
+            s["added"].pop(r["mac"], None)
+            _vw_event("ok", r["server_key"], tun, f"Removed {r['name']}'s old address {r['mac']} - offline {round(r['offline_for'] / 60)} min "
+                      "while the device uses a newer one")
+        except Exception as e:  # noqa: BLE001
+            _vw_event("error", r["server_key"], tun, f"Couldn't remove {r['name']}'s old address {r['mac']}: {str(e)[:160]}")
+    s2 = vf_settings()                    # keep a switch flipped meanwhile
+    s2["added"], s2["dismissed"] = s["added"], s["dismissed"]
+    store.set_value("vpn_follow", s2)
+    vw_take(t.vpn_merge())
+    _invalidate()
+
+
 def vw_take(vm: dict | None) -> None:
     """A fresh VPN Merge read (from the page or the watchdog's own read) - which tunnels exist and who uses them."""
     if vm and isinstance(vm.get("profiles"), list):
@@ -901,9 +952,11 @@ def _vpn_watchdog_loop() -> None:
             if paused():
                 continue
             now = time.time()
-            if now - _vwi["t"] >= VW_INFO_EVERY:
+            if now - _vwi["t"] >= VW_INFO_EVERY or now - _vf.get("t", 0) >= VW_INFO_EVERY:   # page reads don't hold it off
                 with tplink_client().session() as t:
                     vw_take(t.vpn_merge())
+                    _vf["t"] = now
+                    _vf_round(t)
             info = _vwi["info"]
             off = vw_settings()["off"]
             _vwi["enabled"] = _vw_watched(info, off)          # tunnel speeds are read only while something is watched
@@ -938,7 +991,9 @@ def vw_status() -> dict:
                         "fails": st.get("fails", 0), "last_action": st.get("last_action"), "last_good": st.get("last_good"),
                         "cool_until": st.get("cool_until"), "users_online": st.get("users_online", 0), "watch_who": st.get("watch_who", ""),
                         "keepalive": (str(f.get("persistent_keepalive") or "") if p.get("type") == "wireguard" else None)})
+    fs = vf_settings()
     return {"merge_on": info.get("enabled"), "tunnels": tunnels, "history": s["history"],
+            "follow": {"on": fs["on"], "added": sorted(fs["added"]), "waiting": _vf["waiting"] if fs["on"] else {}},
             "busy": _vwi["busy"], "step": _vwi["step"], "max_tries": vpnwatch.MAX_TRIES, "cooldown": vpnwatch.COOLDOWN,
             "dead_after": vpnwatch.DEAD_AFTER}
 
@@ -2907,6 +2962,10 @@ def create_app(port: int) -> Flask:
         with tplink_client().session() as t:
             t.vpn_assign(devices, b.get("server_key", ""), enabled=True)
             out = _vpn_done(t)
+        fs = vf_settings()                                   # added back by you: may be followed again
+        for d in devices:
+            fs["dismissed"].pop(vpnfollow.norm_mac(d.get("raw_mac") or d.get("mac", "")), None)
+        store.set_value("vpn_follow", fs)
         note(f"{', '.join(d.get('name', d.get('raw_mac', '')) for d in devices)} -> {b.get('label', '')}")
         return out
 
@@ -2920,6 +2979,10 @@ def create_app(port: int) -> Flask:
                                         enabled=b.get("enabled") if "enabled" in b else None)
             elif op == "delete":
                 t.vpn_unassign(raw_mac)
+                fs = vf_settings()                           # removed by you: never added back by its name
+                fs["dismissed"][vpnfollow.norm_mac(raw_mac)] = time.time()
+                fs["added"].pop(vpnfollow.norm_mac(raw_mac), None)
+                store.set_value("vpn_follow", fs)
             else:
                 abort(400, "op must be update or delete")
             out = _vpn_done(t)
@@ -2950,6 +3013,18 @@ def create_app(port: int) -> Flask:
         _vwi["enabled"] = _vw_watched(info, s["off"])
         _vw_event("info", key, p["name"], "Watchdog switched on by you - checks it while devices use it, and when one starts"
                   if on else "Watchdog switched off by you - this tunnel won't be checked or reconnected")
+        return jsonify(vw_status())
+
+    @app.post("/api/vpn/follow")
+    def vpn_follow_set():
+        on = bool((request.get_json() or {}).get("enabled"))
+        fs = vf_settings(); fs["on"] = on; store.set_value("vpn_follow", fs)
+        _vf["waiting"] = {}
+        _vw_event("info", "", "All tunnels", "Follow Devices by Name switched on by you - a device back with a new private address is "
+                  "added to its tunnel, its old offline address removed after 10 min" if on
+                  else "Follow Devices by Name switched off by you - new addresses are no longer added")
+        if on:
+            _vf["t"] = 0.0                                    # look now rather than in up to 30 s
         return jsonify(vw_status())
 
     @app.post("/api/vpn/watchdog/reset/<key>")
