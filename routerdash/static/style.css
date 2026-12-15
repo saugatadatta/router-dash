@@ -175,7 +175,7 @@ header.head {
 .mt { margin-top: 16px; }
 @media (max-width: 1320px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #content { container-type: inline-size; }
-@container (max-width: 720px) { .g3 { grid-template-columns: minmax(0, 1fr); } .g3 .span2 { grid-column: auto; } }
+@container (max-width: 880px) { .g3 { grid-template-columns: minmax(0, 1fr); } .g3 .span2 { grid-column: auto; } }
 @media (max-width: 780px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .side { position: static; height: auto; padding: 10px; gap: 4px; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -740,11 +740,11 @@ dialog .toast { position: fixed; }
 .okhead .oklabel { flex: 1; text-align: left; }
 .okhead[aria-expanded="true"] > .ico:last-child { transform: rotate(180deg); }
 .oklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; padding: 2px 8px 4px; }
-.okitem { display: flex; align-items: center; gap: 7px; min-height: 30px; font-size: 12.5px; color: var(--text-2); }
+.okitem { display: flex; align-items: center; gap: 7px; min-height: 30px; min-width: 0; font-size: 12.5px; color: var(--text-2); }
 .okitem > .ico { color: var(--ok); width: 14px; height: 14px; flex: none; }
 .okitem .okname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .okitem .btn { margin-left: auto; }
-@media (max-width: 720px) { .secrow { grid-template-columns: 30px minmax(0, 1fr) auto; } .secact { grid-column: 2 / -1; justify-self: start; } .oklist { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .secrow { grid-template-columns: 30px minmax(0, 1fr) auto; } .secact { grid-column: 2 / -1; justify-self: start; } .oklist { grid-template-columns: minmax(0, 1fr); } .okitem { align-items: flex-start; padding: 6px 0; } .okitem .okname { white-space: normal; overflow: visible; line-height: 1.4; } .okitem > .ico { margin-top: 2px; } }
 /* narrow cards (two columns on a small window): status + button go under the text instead of squeezing it */
 .secrows { container-type: inline-size; }
 @container (max-width: 460px) {
@@ -1017,7 +1017,7 @@ tr.agdet td { background: var(--panel-2); padding: 4px 14px 14px; }
 /* every row of cards: same height, footers (actions / notes) pinned to the bottom */
 .stgrid { align-items: stretch; }
 .stgrid > .card { height: 100%; }
-@container (min-width: 721px) { .stgrid.g3 { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); } }
+@container (min-width: 881px) { .stgrid.g3 { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); } }
 .stdisk-h [data-tip] { position: relative; }
 .stdisk-h [data-tip]::after { content: attr(data-tip); position: absolute; top: calc(100% + 8px); right: -4px; white-space: nowrap; background: var(--text); color: var(--bg);
   font: 600 12px/1 var(--font); padding: 7px 10px; border-radius: 8px; box-shadow: var(--shadow); opacity: 0; pointer-events: none;
@@ -3499,3 +3499,23 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 
 /* grid cells never grow wider than their column (a wide table scrolls inside its card instead) */
 .g2 > *, .g3 > *, .g4 > * { min-width: 0; }
+
+/* phones: watchdog history rows stay inside their card */
+.wdhist { grid-template-columns: minmax(0, 1fr); }
+.wdlog { min-width: 0; }
+@media (max-width: 560px) {
+  .wdlog summary { flex-wrap: wrap; row-gap: 4px; }
+  .wdlog summary time { min-width: 0; }
+  .wdlog summary .wdhow { min-width: 0; }
+}
+/* phones: a tab switcher never runs off the screen - tighter buttons, and a second row if it still can't fit */
+@media (max-width: 420px) {
+  .seg:not(.tiny) { max-width: 100%; flex-wrap: wrap; height: auto; }
+  .seg:not(.tiny) button { padding: 0 9px; font-size: 12.5px; }
+}
+/* QoS: the bandwidth row wraps whenever its card is narrow, not only on narrow screens */
+.qos-bw { flex-wrap: wrap; row-gap: 6px; }
+.qos-bw .v { min-width: 0; }
+/* Storage: a partition row fits a narrow card - the free-space note wraps instead of pushing out */
+.stpart { grid-template-columns: minmax(0, max-content) minmax(40px, 1fr) minmax(0, max-content); }
+.stpart-n { text-align: right; }
