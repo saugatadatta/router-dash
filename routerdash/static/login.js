@@ -48,9 +48,11 @@
     lede.textContent = "Sign in to RouterDash to see your home network.";
     say(msg || "");
   }
+  // every new sign-in opens Overview, whatever page this browser last showed
+  function home() { try { localStorage.removeItem("rd-tab"); } catch (_) {} location.replace("/"); }
   function check() {
     fetch("/api/demo/queue", { credentials: "same-origin" }).then(function (r) { return r.json(); }).then(function (st) {
-      if (st.state === "active") { location.replace("/"); return; }
+      if (st.state === "active") { home(); return; }
       if (st.state === "queued") { render(st); return; }
       backToForm(st.state === "cooldown" ? st.text : "");
     }).catch(function () {});
@@ -69,7 +71,7 @@
           busy(false);
           if (r.ok && d.need_code) { codebox.hidden = false; code.value = ""; code.focus(); return; }
           if (r.ok && d.role === "demo" && d.demo && d.demo.state === "queued") { showQueue(d.demo); return; }
-          if (r.ok) { location.replace("/"); return; }
+          if (r.ok) { home(); return; }
           say(d.error || ("Couldn't sign in (HTTP " + r.status + ")."));
           if (!codebox.hidden) code.select(); else pw.select();
         });
@@ -80,7 +82,7 @@
   // back on this page with a demo session: still in line, or the turn is over
   fetch("/api/demo/queue", { credentials: "same-origin" }).then(function (r) { return r.json(); }).then(function (st) {
     if (st.state === "queued") showQueue(st);
-    else if (st.state === "active") location.replace("/");
+    else if (st.state === "active") home();
     else if (st.state === "cooldown") say(st.text);
   }).catch(function () {});
 })();

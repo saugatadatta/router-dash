@@ -422,6 +422,29 @@ function renderNav() {
   }).join("");
 }
 $("#nav").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) showTab(b.dataset.tab); });
+/* Phones and upright tablets: the side menu folds into a menu button (left, logo on the right) that drops the page list down. */
+(() => {
+  const side = $(".side"); if (!side || $("#nav-toggle")) return;
+  const btn = document.createElement("button");
+  btn.className = "nav-toggle"; btn.id = "nav-toggle"; btn.type = "button";
+  btn.setAttribute("aria-controls", "nav");
+  btn.innerHTML = `<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>`;
+  side.prepend(btn);
+  const isOpen = () => side.classList.contains("open");
+  const set = (open) => { side.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); btn.setAttribute("aria-label", open ? "Close Menu" : "Open Menu"); };
+  set(false);
+  btn.addEventListener("click", (e) => { e.stopPropagation(); set(!isOpen()); });
+  $("#nav").addEventListener("click", (e) => { if (e.target.closest("[data-tab]")) set(false); });
+  document.addEventListener("click", (e) => { if (isOpen() && !side.contains(e.target)) set(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isOpen()) { set(false); btn.focus(); } });
+  // the page title moves into the top bar (between the menu button and the logo) and back again on wider screens
+  const head = $("header.head"), ttl = head?.firstElementChild;
+  if (ttl) ttl.classList.add("page-ttl");
+  const fold = matchMedia("(max-width: 780px), (orientation: portrait) and (max-width: 1180px)");
+  const place = () => { if (!ttl) return; if (fold.matches) { if (ttl.parentNode !== side) btn.after(ttl); } else if (ttl.parentNode !== head) head.prepend(ttl); };
+  place();
+  fold.addEventListener?.("change", () => { if (!fold.matches) set(false); place(); });
+})();
 // pages about the TP-Link Router alone: Refresh there reads only the TP-Link (the Jio Gateway's reading is kept)
 const TP_TABS = new Set(["tplink", "internet", "routing", "wireguard", "vpn", "parental", "storage"]);
 function syncRefreshLabel() {
@@ -460,7 +483,7 @@ function showTab(id, keepScroll = false) {
   $("#tooltip").hidden = true;
   renderNav();
   try { localStorage.setItem("rd-tab", id); } catch (_) {}
-  const loaders = { speedtest: () => { renderSpeedtest(); loadSpeed(); }, internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), storage: () => loadStorage(), tplink: () => { loadBlocked(); loadTpWifi(); loadIsolation(); }, parental: () => loadParental(), netmap: () => nmOpen(), routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
+  const loaders = { speedtest: () => { renderSpeedtest(); loadSpeed(); }, internet: () => loadInternet(), wireguard: loadWg, logs: loadLogs, settings: loadSettings, jio: () => { loadJioClients(); loadJioDetails(); pollJioLoad(); pollJioLive(); if (!state.jioRes) loadJioReservations(); }, overview: () => pollJioLoad(), vpn: () => loadVpn(), storage: () => loadStorage(), tplink: () => { loadBlocked(); loadTpWifi(); loadIsolation(); loadWifiExtra(); }, parental: () => loadParental(), netmap: () => nmOpen(), routing: () => lanOpen(), "routing-jio": () => lanOpen(), security: () => loadSecurity(), activity: () => loadActivity(), diag: () => renderDiag(), dns: () => dnsOpen(),
     traffic: () => { pollLive();
       // Today's data often comes with the summary, so loadTraffic() is skipped - still learn whether Apps is offered
       if (state.traffic.appsAvail === null) loadTrafficApps();
@@ -1040,6 +1063,7 @@ function renderTplink(tp) {
   if (!tp || tp.error) { el.innerHTML = errCard(tp?.error || "No data"); return; }
   const pd = { prefix: "on (LAN gets IPv6)", non_temp: "off (router only)" }[tp.wan.prefix_delegation] || tp.wan.prefix_delegation;
   const st = tp.storage, sd = tp.secure_dns, sn = storageNumbers(st);
+  const keep = $("#tp-extra");    // the Additional Settings card keeps any unsaved edits across refreshes
   el.innerHTML = `<div class="g3">
     ${card("router", `TP-Link Router · ${tp.model}`, `${kv([["Hardware", tp.hardware], ["Firmware", tp.firmware], ["LAN", tp.lan_ip, 1], ["LAN MAC", tp.lan_mac, 1]])}
       <div class="duo ld-duo"><div><div class="ld-k"><i class="sw s1"></i><span id="live-cpu-t">CPU ${tp.cpu ?? "?"}%</span></div><div class="meter s1"><i id="live-cpu" data-w="${tp.cpu || 0}"></i></div></div>
@@ -1051,6 +1075,9 @@ function renderTplink(tp) {
       <div class="spark tall nolegend" id="spark-tp"></div>
       <div class="tpt-foot" id="live-tp-hint"></div></div>`, `<span class="rchip done live" id="live-badge-tp"><span class="dot"></span>live</span>`)}
     ${card("globe", "Internet side (WAN)", kv([["IPv4", tp.wan.ipv4, 1], ["Gateway", tp.wan.gateway, 1], ["DNS", tp.wan.dns.join(", "), 1], ["Type", tp.wan.type], ["WAN MAC", tp.wan.mac, 1], ["Uptime", fmtUptime(tp.wan.uptime_s)]]))}
+  </div>
+  <h4 class="tp-sec">Internet &amp; DNS</h4>
+  <div class="g3">
     ${card("link", "IPv6", kv([["Status", tp.wan.ipv6_enabled ? "on" : "off"], ["Address", tp.wan.ipv6 || "none", 1], ["Gateway", tp.wan.ipv6_gateway, 1], ["Type", tp.wan.ipv6_type], ["Prefix delegation", pd], ["LAN IPv6", tp.lan_ipv6.prefix || "none (IPv4 only)"]]))}
     ${card("lock", "Secure DNS", `${kv([["Protocol", sd.mode === "dot" ? "DNS over TLS (DoT)" : sd.mode === "doh" ? "DNS over HTTPS (DoH)" : "off"],
         ["Mode", sd.strict ? "Strict - no fallback to plain DNS" : "Opportunistic - falls back to plain DNS"]])}
@@ -1058,13 +1085,12 @@ function renderTplink(tp) {
         chip(sd.mode && sd.mode !== "none" ? "ok" : "warn", sd.mode && sd.mode !== "none" ? "encrypted" : "plain", sd.mode && sd.mode !== "none" ? "lock" : "alert"))}
     ${card("key", "VPN client", kv([["State", tp.vpn_client.enabled ? "on" : "off"], ["Server", tp.vpn_client.endpoint, 1], ["Tunnel address", tp.vpn_client.address, 1]]),
         chip(tp.vpn_client.enabled ? "info" : "neutral", tp.vpn_client.enabled ? "connected" : "off"))}
-    ${card("disk", "USB storage", `${kv([["Disk", st.disks.join(", ")], ["Free", sn.free ? `${sn.free} of ${sn.cap} GB` : ""], ["Sharing login", st.auth]])}
-      ${sn.cap ? `<div class="meter ${sn.used / sn.cap > .9 ? "bad" : ""}"><i data-w="${(sn.used / sn.cap) * 100}"></i></div>` : ""}
-      ${table(["Service", "State", "Address"], st.services.map((x) => `<tr>${td(SERVICE_NAMES[x.protocol] || x.protocol)}${tdh(x.enabled ? chip(x.protocol.endsWith("ex") ? "warn" : "ok", "on") : chip("neutral", "off"))}${td(x.link || "", "mono")}</tr>`))}`)}
-    ${card("shield", "Shared folders", table(["Folder", "Write", "Guest Wi-Fi", "Auth"], st.folders.map((f) => `<tr>${td(`${f.volume} (${f.path})`)}${td(f.writable ? "yes" : "no")}${tdh(f.guest_network ? chip("warn", "yes") : chip("ok", "no"))}${td(f.authentication)}</tr>`)), "", "span2")}
   </div>
-  <div class="mt" id="tp-wifi">${tpWifiCard(tp)}</div>
-  <div class="g3 mt">
+  <h4 class="tp-sec">Wi-Fi</h4>
+  <div id="tp-wifi">${tpWifiCard(tp)}</div>
+  <div class="mt" id="tp-extra">${wxCard()}</div>
+  <h4 class="tp-sec">Devices</h4>
+  <div class="g3">
     <div class="span2">${card("users", `Clients (${tp.clients.length})`, table(["Name", "IP", "MAC", "Link", ""], tp.clients.map((c) => `<tr>${tdh(`<strong>${esc(c.name || "—")}</strong>`)}${td(c.ip, "mono nowrap")}${td(c.mac, "mono nowrap")}${tdh(chip(`${/5G/i.test(c.link) ? "info" : "neutral"} fixed-band`, c.link || "?"))}
       <td class="actions"><button class="btn small" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}">${ico("edit")}Rename</button>
       <button class="btn small danger" data-act="client-block" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}" data-ip="${esc(c.ip)}">${ico("x")}Block</button></td></tr>`)))}</div>
@@ -1072,6 +1098,7 @@ function renderTplink(tp) {
       <p class="hint">Blocked devices can still join Wi-Fi but get no internet. Uses the TP-Link Router's Access Control (deny list).</p>`)}
       <div id="tp-iso">${isolationCard()}</div></div>
   </div>`;
+  if (keep) $("#tp-extra").replaceWith(keep);
 }
 
 // ---- Jio ---------------------------------------------------------------------------------
@@ -2386,8 +2413,6 @@ function renderDnsShell() {
   const pick = (id, label, items, cur) => `<select id="${id}" aria-label="${label}">${items.map(([v, l]) => `<option value="${v}"${cur === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
   el.innerHTML = `<div class="agprotbar">
       <div class="agprots" id="ag-chips"></div>
-      <label class="agofffor">${ico("clock")}<span>Turning off lasts</span>
-        <select id="ag-offfor" aria-label="Turning protection off lasts">${AG_OFF_FOR.map(([v, l]) => `<option value="${v}"${a.offFor === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
     </div>
     <div class="card agb stale" id="ag-tiles"><div class="agb-wait">Reading statistics…</div></div>
     <div class="mt">${card("logs", "Query log", `
@@ -2419,8 +2444,9 @@ async function loadAgOverview() {
 const agLeft = (ms) => { const m = Math.floor(ms / 60000), sec = Math.floor((ms % 60000) / 1000);
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m}:${String(sec).padStart(2, "0")}`; };
 function agProtState(s) {
-  if (s.protection) return "Protection on";
-  return s.until ? `Off · back on in ${agLeft(Math.max(0, s.until - Date.now()))}` : "Off until turned on";
+  // the <span class="agx"> words drop on phones, where the two servers share one row
+  if (s.protection) return `<span class="agx">Protection </span>On`;
+  return s.until ? `Off · <span class="agx">back on in </span>${agLeft(Math.max(0, s.until - Date.now()))}` : `Off<span class="agx"> until turned on</span>`;
 }
 // One per server: name, version, state and its on/off switch
 function agProtChip(s) {
@@ -2431,7 +2457,7 @@ function agProtChip(s) {
   const on = !!s.protection;
   return `<div class="agprot ${on ? "on" : "off"}"><span class="dot"></span><b>${esc(s.name)}</b>
     <span class="agver">v${esc(String(s.version || "").replace(/^v/, ""))}</span>
-    <span class="agst" data-id="${esc(s.id)}">${esc(agProtState(s))}</span>
+    <span class="agst" data-id="${esc(s.id)}">${agProtState(s)}</span>
     <button class="switch${on ? " on" : ""}" data-act="ag-prot" data-id="${esc(s.id)}" data-name="${esc(s.name)}" data-on="${on ? "0" : "1"}" aria-pressed="${on}"
       aria-label="Protection on ${esc(s.name)}" data-tip="${on ? "Turn protection off" : "Turn protection on"}"><i></i></button></div>`;
 }
@@ -2442,7 +2468,7 @@ setInterval(() => {
   for (const s of a.overview?.servers || []) {
     if (!s.until) continue;
     const el = $(`#ag-chips .agst[data-id="${CSS.escape(s.id)}"]`);
-    if (el) el.textContent = agProtState(s);
+    if (el) el.innerHTML = agProtState(s);
     if (s.until <= Date.now()) ended = true;
   }
   if (ended && !a.ending) { a.ending = true; setTimeout(() => { a.ending = false; loadAgOverview(); }, 1500); }
@@ -2812,7 +2838,6 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "ag-reason" || e.target.id === "ag-status") {
     const a = agState(); a[e.target.id === "ag-reason" ? "reason" : "status"] = e.target.value; a.open = null; a.items = null; agPoll(true);
   }
-  if (e.target.id === "ag-offfor") agState().offFor = Number(e.target.value);
 });
 // Try one server that could not be reached; when it answers, the page reads everything again
 async function agRetry(b) {
@@ -2827,16 +2852,31 @@ async function agRetry(b) {
   if (back) { const a = agState(); a.ovT = Date.now(); await loadAgOverview(); agPoll(true); }
   else if (b.isConnected) { b.disabled = false; b.classList.remove("spin"); }
 }
-// Protection on, or off for the time picked next to the switches
+// Protection on straight away; off asks how long first (like Stop collecting), remembering the choice for each server
 async function agProtect(b) {
-  const a = agState(), on = b.dataset.on === "1", name = b.dataset.name;
-  b.disabled = true;
-  try {
-    const r = await api("/api/adguard/protection", { server: b.dataset.id, enabled: on, minutes: on ? 0 : a.offFor });
-    const how = on ? "on" : a.offFor ? `off - back on in ${AG_OFF_FOR.find(([m]) => m === a.offFor)[1]}` : "off until you turn it on";
-    toast(r.errors?.length ? r.errors.join(" · ") : `${name}: protection ${how}`, !!r.errors?.length);
-  } catch (e) { toast(e.message, true); }
-  await loadAgOverview();
+  const on = b.dataset.on === "1", name = b.dataset.name, id = b.dataset.id, key = `rd-ag-off-${id}`;
+  if (on) {
+    b.disabled = true;
+    try {
+      const r = await api("/api/adguard/protection", { server: id, enabled: true, minutes: 0 });
+      toast(r.errors?.length ? r.errors.join(" · ") : `${name}: protection on`, !!r.errors?.length);
+    } catch (e) { toast(e.message, true); }
+    await loadAgOverview();
+    return;
+  }
+  let last = 5;
+  try { const v = localStorage.getItem(key); if (v !== null && AG_OFF_FOR.some(([m]) => m === Number(v))) last = Number(v); } catch (_) { /* no storage: 5 min */ }
+  formDialog({ title: `Turn Off Protection · ${name}`, ok: "Turn Off", danger: true,
+    body: `<p class="muted">${esc(name)} stops filtering: ads, trackers and blocked sites load normally for every device that uses it. Queries are still logged.</p>
+      <label>Turn on again after <select name="minutes">${AG_OFF_FOR.map(([v, l]) => `<option value="${v}"${v === last ? " selected" : ""}>${l}</option>`).join("")}</select></label>`,
+    onSubmit: async (f) => {
+      const m = Number(f.minutes);
+      try { localStorage.setItem(key, String(m)); } catch (_) { /* private window: just don't remember */ }
+      const r = await api("/api/adguard/protection", { server: id, enabled: false, minutes: m });
+      if (r.errors?.length) throw new Error(r.errors.join(" · "));
+      loadAgOverview();
+      return m ? `${name}: protection off - back on in ${AG_OFF_FOR.find(([v]) => v === m)[1]}` : `${name}: protection off until you turn it on`;
+    } });
 }
 
 /* Settings > AdGuard Home servers */
@@ -4066,6 +4106,11 @@ $("#content").addEventListener("click", async (e) => {
         toast("Done - checking again"); await loadSecurity(true); }); break;
     case "route-tab": state.routeTab = b.dataset.tab; lanOpen(); break;
     case "lan-view": state.lanView = b.dataset.view; lanOpen(); break;
+    case "wx-help": state.wxHelp = state.wxHelp === b.dataset.k ? null : b.dataset.k; drawWx(); break;
+    case "wx-sw": { const k = b.dataset.k; state.wxEdit = state.wxEdit || {}; state.wxEdit[k] = !wxVal(k); drawWx(); break; }
+    case "wx-reset": state.wxEdit = {}; drawWx(); break;
+    case "wx-reload": state.wx = null; drawWx(); loadWifiExtra(); break;
+    case "wx-save": saveWx(b); break;
     case "fwd-reload": loadLanView(); break;
     case "res-reload": loadTpReservations(); break;
     case "jres-new": jioResForm(); break;
@@ -5492,6 +5537,89 @@ async function loadIsolation() {
   drawIsolation();
 }
 function drawIsolation() { const el = $("#tp-iso"); if (el) { el.innerHTML = isolationCard(); fillIcons(el); } }
+/* Wi-Fi > Additional Settings: the router's own advanced radio settings, each with a "?" that explains it.
+   Edits stay on the page until Save (one save, one Wi-Fi restart, after a confirm). */
+const WX = [
+  { k: "wmm", short: "Puts calls and video ahead of downloads.", label: "WMM", kind: "sw", locked: true,
+    help: "Wi-Fi Multimedia. It sends voice and video calls ahead of big downloads so they don't stutter. Wi-Fi 6 and Wi-Fi 7 need it, so the router keeps it on." },
+  { k: "isolate", short: "Wi-Fi devices can't see each other.", label: "AP Isolation", kind: "sw",
+    help: "Stops devices on your Wi-Fi from talking to each other: each one can reach the internet but nothing else on Wi-Fi. Useful for a shop or a hostel. At home keep it off, or casting to a TV, Wi-Fi printers, smart speakers and file sharing stop working." },
+  { k: "airtime_fairness", short: "Slow devices can't hold back fast ones.", label: "Airtime Fairness", kind: "sw",
+    help: "Gives every device an equal share of the radio's time instead of an equal share of data. A slow device far from the router then can't hold back the fast ones near it. Best left on." },
+  { k: "zerowait_dfs", short: "No 5 GHz gap while it checks for radar.", label: "Zero Wait DFS", kind: "sw",
+    help: "Some 5 GHz channels (DFS channels) are shared with weather and airport radar. Before using one the router must listen for radar for about a minute, and leave it if radar shows up. With Zero Wait DFS your 5 GHz Wi-Fi keeps running on another channel while it listens, so there's no minute without 5 GHz." },
+  { k: "shortgi", short: "About 10% more speed.", label: "Short GI", kind: "sw",
+    help: "A shorter pause (guard interval) between pieces of data, for about 10% more speed. Turn it off only if a device far away keeps dropping." },
+  { k: "beacon_int", short: "How often the Wi-Fi names are announced.", label: "Beacon Interval", kind: "num", unit: "ms", min: 40, max: 1000, def: 100,
+    help: "How often the router announces its Wi-Fi networks, in milliseconds (40-1000). 100 is the standard. Lower helps devices find the network a bit faster but uses more airtime; higher saves a little phone battery but can make moving between rooms less smooth." },
+  { k: "rts", short: "Packet size that asks before sending.", label: "RTS Threshold", kind: "num", unit: "bytes", min: 1, max: 2346, def: 2346,
+    help: "Packets bigger than this (1-2346 bytes) first ask permission to send. That avoids collisions when two devices can't hear each other, at the cost of some speed. 2346 means it's effectively off, which suits most homes." },
+  { k: "dtim_period", short: "How often sleeping devices wake up.", label: "DTIM Interval", kind: "num", unit: "beacons", min: 1, max: 15, def: 1,
+    help: "How many announcements pass before sleeping devices are woken for broadcast traffic (1-15). 1 is the quickest. Higher numbers save phone and smart-home batteries but can delay notifications and devices finding each other to cast." },
+  { k: "wpa_group_rekey", short: "How often the shared key changes. 0 = never.", label: "Group Key Update", kind: "num", unit: "s", min: 0, max: 86400, def: 0,
+    help: "How often the router changes the key that protects traffic sent to every device at once, in seconds. 0 never changes it; otherwise 30-86400. Changing it now and then (3600 is common) adds a little security; very short periods can briefly drop older devices." },
+];
+async function loadWifiExtra() {
+  try { const r = await api("/api/tplink/wifi-extra"); state.wx = r.settings; state.wxError = null; }
+  catch (e) { state.wxError = e.message; }
+  state.wxEdit = {}; drawWx();
+}
+function drawWx() { const el = $("#tp-extra"); if (el) { el.innerHTML = wxCard(); fillIcons?.(el); } }
+const wxVal = (k) => (k in (state.wxEdit || {}) ? state.wxEdit[k] : state.wx?.[k]);
+const wxDirty = () => Object.entries(state.wxEdit || {}).filter(([k, v]) => String(v) !== String(state.wx?.[k]));
+function wxBad(f, v) {
+  if (f.kind !== "num") return "";
+  const n = Number(v);
+  if (!/^\d+$/.test(String(v).trim()) || n < f.min || n > f.max) return f.k === "wpa_group_rekey" ? "0, or 30-86400" : `${f.min}-${f.max}`;
+  if (f.k === "wpa_group_rekey" && n > 0 && n < 30) return "0, or 30-86400";
+  return "";
+}
+function wxCell(f) {
+  const v = wxVal(f.k), open = state.wxHelp === f.k, id = `wx-${f.k}`, bad = wxBad(f, v);
+  const changed = String(v) !== String(state.wx?.[f.k]);
+  const ctl = f.kind === "sw"
+    ? `<button class="switch${v ? " on" : ""}" role="switch" aria-checked="${!!v}" data-act="wx-sw" data-k="${f.k}" aria-label="${esc(f.label)}"${f.locked ? " disabled" : ""}><i></i></button>`
+    : `<label class="wx-num${bad ? " bad" : ""}"><input id="${id}" inputmode="numeric" data-wx="${f.k}" value="${esc(String(v ?? ""))}" aria-label="${esc(f.label)}"><span>${f.unit}</span></label>`;
+  const was = state.wx?.[f.k], wasTxt = f.kind === "sw" ? (was ? "On" : "Off") : `${was} ${f.unit}`;
+  const foot = f.locked ? `<span class="wx-tag">Always On</span>`
+    : bad ? `<span class="wx-err">Use ${bad}</span>`
+    : changed ? `<span class="wx-chg">Changed · Was ${wasTxt}</span>`
+    : f.kind === "num" ? `<span class="wx-def${Number(v) !== f.def ? " off" : ""}">Default ${f.def} ${f.unit}</span>`
+    : `<span class="wx-state">${v ? "On" : "Off"}</span>`;
+  return `<div class="wx-cell${changed ? " dirty" : ""}${open ? " open" : ""}" data-cell="${f.k}">
+      <div class="wx-top">
+        <span class="wx-name">${esc(f.label)}<button type="button" class="wx-q${open ? " on" : ""}" data-act="wx-help" data-k="${f.k}" aria-expanded="${open}" aria-controls="${id}-help" aria-label="What is ${esc(f.label)}?">?</button></span>
+        ${ctl}
+      </div>
+      <p class="wx-what">${esc(f.short)}</p>
+      <div class="wx-foot">${foot}</div>
+      ${open ? `<div class="wx-pop" id="${id}-help" role="note"><b>${esc(f.label)}</b>${esc(f.help)}</div>` : ""}
+    </div>`;
+}
+function wxActions() {
+  const num = WX.filter((f) => f.kind === "num" && state.wx && f.k in state.wx);
+  const dirty = wxDirty(), bad = num.some((f) => wxBad(f, wxVal(f.k)));
+  return `<span class="wx-act">${dirty.length ? `<span class="wx-count">${dirty.length} unsaved</span><button class="btn small ghost" data-act="wx-reset">Undo</button><button class="btn small primary" data-act="wx-save"${bad ? " disabled" : ""}>${ico("check")}Save</button>` : ""}<button class="btn small ghost icon" data-act="wx-reload" data-tip="Read again from the router" aria-label="Read again">${ico("refresh")}</button></span>`;
+}
+function wxCard() {
+  const w = state.wx;
+  if (!w) return card("gear", "Additional Settings", state.wxError ? `<p class="err">${esc(state.wxError)}</p>` : `<div class="empty">Reading…</div>`);
+  const have = WX.filter((f) => f.k in w);
+  const sw = have.filter((f) => f.kind === "sw"), num = have.filter((f) => f.kind === "num");
+  return card("gear", "Additional Settings", `<div class="wx-grid">${[...sw, ...num].map(wxCell).join("")}</div>
+    <p class="wx-note-all">These apply to every Wi-Fi network on the router. Saving restarts its Wi-Fi once.</p>`, wxActions());
+}
+async function saveWx(btn) {
+  const dirty = wxDirty(); if (!dirty.length) return;
+  const name = (k) => WX.find((f) => f.k === k).label, show = (k, v) => (typeof v === "boolean" ? (v ? "On" : "Off") : `${v} ${WX.find((f) => f.k === k).unit}`);
+  const list = dirty.map(([k, v]) => `${name(k)}: ${show(k, state.wx[k])} → ${show(k, v)}`).join("\n");
+  if (!(await confirmBox("Save Wi-Fi Settings", `${list}\n\nThe router restarts all of its Wi-Fi to apply this, so every Wi-Fi device drops for a short while and then reconnects by itself.`, "Save"))) return;
+  busy(btn, async () => {
+    const changes = Object.fromEntries(dirty.map(([k, v]) => [k, typeof v === "boolean" ? v : Number(v)]));
+    const r = await api("/api/tplink/wifi-extra", { changes, confirm: true });
+    state.wx = r.settings; state.wxEdit = {}; drawWx(); toast("Wi-Fi settings saved");
+  });
+}
 function isolationCard() {
   const s = state.iso;
   if (!s) return card("lock", "Device Isolation", state.isoError ? `<p class="err">${esc(state.isoError)}</p>` : `<div class="empty">Reading…</div>`);
@@ -7248,3 +7376,20 @@ function stkTables() {
   new MutationObserver(() => { if (!queued) { queued = true; queueMicrotask(run); } }).observe(document.body, { childList: true, subtree: true });
   addEventListener("resize", () => stkTables());
 }
+
+// Additional Settings: typing keeps the edit and refreshes the cell's check and the Save button, without losing focus
+document.addEventListener("input", (e) => {
+  const k = e.target.dataset?.wx; if (!k) return;
+  state.wxEdit = state.wxEdit || {}; state.wxEdit[k] = e.target.value.trim();
+  const f = WX.find((x) => x.k === k), cell = e.target.closest(".wx-cell");
+  const tmp = document.createElement("div"); tmp.innerHTML = wxCell(f);
+  const nc = tmp.firstElementChild;
+  cell.className = nc.className;
+  e.target.closest(".wx-num").className = nc.querySelector(".wx-num").className;
+  cell.querySelector(".wx-foot").replaceWith(nc.querySelector(".wx-foot"));
+  const act = $("#tp-extra .wx-act"); if (act) { tmp.innerHTML = wxActions(); const na = tmp.firstElementChild; act.replaceWith(na); fillIcons?.(na); }
+});
+// a "?" pop-over closes when you click anywhere else
+document.addEventListener("click", (e) => {
+  if (state.wxHelp && !e.target.closest(".wx-q, .wx-pop")) { state.wxHelp = null; drawWx(); }
+});

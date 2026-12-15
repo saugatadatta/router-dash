@@ -2004,6 +2004,27 @@ def create_app(port: int) -> Flask:
         _cache.update(t=0.0, data=None)
         return jsonify(ok=True, networks=nets)
 
+    @app.get("/api/tplink/wifi-extra")
+    def tp_wifi_extra():
+        with tplink_client().session() as t:
+            return jsonify(settings=t.wifi_extra())
+
+    @app.post("/api/tplink/wifi-extra")
+    @logged("tplink", "Wi-Fi: additional settings")
+    def tp_wifi_extra_set():
+        b = request.get_json() or {}
+        changes = b.get("changes") or {}
+        if not isinstance(changes, dict) or not changes:
+            abort(400, "Nothing to save.")
+        with tplink_client().session() as t:
+            if not b.get("confirm"):
+                abort(409, "Saving restarts the router's Wi-Fi - confirm first.")
+            cur = t.wifi_extra()
+            new = t.set_wifi_extra(changes)
+        note("Wi-Fi additional settings: " + ", ".join(f"{k} {cur.get(k)} -> {new.get(k)}" for k in changes))
+        _cache.update(t=0.0, data=None)
+        return jsonify(ok=True, settings=new)
+
     # ---- TP-Link Router Internet Config ---------------------------------------------------------------
     @app.get("/api/tplink/internet")
     def tp_internet():

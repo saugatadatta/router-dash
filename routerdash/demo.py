@@ -2191,6 +2191,8 @@ _ROUTES = {
     "/api/tplink/wifi": lambda a, now: {"networks": [{k: v for k, v in w.items() if k != "band"} | {"held_off": False, "hidden": False,
                                                                                                    "radio_off": False} for w in _tp_wifi_list()],
                                         "pc": {"ip": HOST["ip"], "link": "wired", "name": HOST["name"]}},
+    "/api/tplink/wifi-extra": lambda a, now: {"settings": {"wmm": True, "isolate": False, "airtime_fairness": True, "zerowait_dfs": True,
+                                                          "beacon_int": 100, "rts": 2346, "dtim_period": 1, "wpa_group_rekey": 0}},
     "/api/tplink/device": _ep_device,
     "/api/tplink/device/apps": _ep_device_apps,
     "/api/traffic": _ep_traffic,

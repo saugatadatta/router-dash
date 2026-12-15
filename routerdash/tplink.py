@@ -2053,6 +2053,67 @@ class TpLink:
         label, group = next((lb, g) for f, lb, g in WIFI_NETWORKS if f == form)
         return _wifi_network(form, label, group, after)
 
+    # Wireless > Additional Settings. The router's page (index-B9Z_7yZP / AdditionalSettings) reads and writes
+    # "admin/wireless?form=wireless_addition_setting" with every field at once: wmm, shortgi, isolate,
+    # airtime_fairness, zerowait_dfs (on|off), beacon_int, rts, dtim_period, wpa_group_rekey (numbers).
+    WIFI_EXTRA = "admin/wireless?form=wireless_addition_setting"
+    EXTRA_SWITCHES = ("wmm", "shortgi", "isolate", "airtime_fairness", "zerowait_dfs")
+    EXTRA_NUMBERS = {"beacon_int": (40, 1000), "rts": (1, 2346), "dtim_period": (1, 15), "wpa_group_rekey": (0, 86400)}
+
+    def wifi_extra(self) -> dict:
+        """The Additional Settings, as switches (True/False) and numbers. A switch the router leaves out isn't offered."""
+        r = self.call(self.WIFI_EXTRA) or {}
+        out = {k: r[k] == "on" for k in self.EXTRA_SWITCHES if r.get(k) in ("on", "off")}
+        for k in self.EXTRA_NUMBERS:
+            try:
+                out[k] = int(r[k])
+            except (KeyError, TypeError, ValueError):
+                pass
+        return out
+
+    def set_wifi_extra(self, changes: dict) -> dict:
+        """Save Additional Settings the way the router's page does: every field in one write, the changed ones
+        replaced. Then read back: each change must have taken and nothing else may have moved."""
+        before = self.call(self.WIFI_EXTRA) or {}
+        if not before:
+            raise TplinkError("The TP-Link Router did not return its additional Wi-Fi settings")
+        body = {k: before[k] for k in (*self.EXTRA_SWITCHES, *self.EXTRA_NUMBERS) if k in before}
+        want = {}
+        for k, v in changes.items():
+            if k in self.EXTRA_SWITCHES:
+                if k not in before:
+                    raise TplinkError(f"This router has no {k} setting")
+                if not isinstance(v, bool):
+                    raise TplinkError(f"{k} must be on or off")
+                want[k] = "on" if v else "off"
+            elif k in self.EXTRA_NUMBERS:
+                lo, hi = self.EXTRA_NUMBERS[k]
+                try:
+                    n = int(v)
+                except (TypeError, ValueError):
+                    raise TplinkError(f"{k} must be a whole number") from None
+                if isinstance(v, bool) or str(v).strip() != str(n) or not lo <= n <= hi or (k == "wpa_group_rekey" and 0 < n < 30):
+                    rng = "0, or 30-86400" if k == "wpa_group_rekey" else f"{lo}-{hi}"
+                    raise TplinkError(f"{k} must be {rng}")
+                want[k] = n
+            else:
+                raise TplinkError(f"Unknown setting: {k}")
+        if want.get("wmm") == "off":
+            raise TplinkError("WMM stays on: Wi-Fi 6 and 7 need it")
+        want = {k: v for k, v in want.items() if str(before.get(k)) != str(v)}   # already so: nothing to send
+        if not want:
+            return self.wifi_extra()
+        body.update(want)
+        self.call(self.WIFI_EXTRA, "write", **body)
+        after = self.call(self.WIFI_EXTRA) or {}
+        missed = [k for k, v in want.items() if str(after.get(k)) != str(v)]
+        if missed:
+            raise TplinkError(f"The router did not save: {', '.join(missed)}")
+        moved = [k for k in body if k not in want and str(after.get(k)) != str(before.get(k))]
+        if moved:
+            raise TplinkError(f"Saving also changed: {', '.join(moved)} - check it on the router")
+        return self.wifi_extra()
+
     # The router's own Guest Network switch saves guest_<band>_enable to this combined form (its web page,
     # GuestNetworkCard: write "admin/wireless?form=guest_2g&form=guest_5g&form=guest_2g5g" {guest_2g_enable: on|off}).
     GUEST_ALL = "admin/wireless?form=guest_2g&form=guest_5g&form=guest_2g5g"
