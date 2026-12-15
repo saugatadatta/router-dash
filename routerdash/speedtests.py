@@ -259,6 +259,15 @@ def _ping_tcp(host: str, port: int, n: int = 5) -> list:
     return out
 
 
+def _resolve(host: str, port: int) -> str:
+    """The server's address, looked up once, so no ping ever times a name lookup (in a container each lookup can
+    take longer than the ping itself). Falls back to the name if the lookup fails."""
+    try:
+        return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
+    except OSError:
+        return host
+
+
 def _jitter(p: list) -> float | None:
     return round(statistics.mean(abs(p[i] - p[i - 1]) for i in range(1, len(p))), 1) if len(p) > 1 else None
 
@@ -394,18 +403,19 @@ def _measure(opts: dict, emit) -> dict:
     emit({"phase": "finding a server"})
     near = _server_list()
     want = [s for s in near if s["id"] == str(opts.get("server"))] if opts.get("server") not in (None, "", "auto") else []
-    best, best_p = None, None
+    best, best_p, ip = None, None, None
     for s in want or near[:6]:
         host, port = s["host"].rsplit(":", 1)
-        p = _ping_tcp(host, int(port), 3)
+        addr = _resolve(host, int(port))
+        p = _ping_tcp(addr, int(port), 3)
         if p and (best_p is None or min(p) < best_p):
-            best, best_p = s, min(p)
+            best, best_p, ip = s, min(p), addr
     if not best:
         raise RuntimeError("No speedtest.net server answered")
     host, port = best["host"].rsplit(":", 1)
     port, base = int(port), f"https://{best['host']}/speedtest"
     emit({"phase": "ping"})
-    pings = _ping_tcp(host, port, 12)
+    pings = _ping_tcp(ip, port, 12)
     if not pings:
         raise RuntimeError("The server stopped answering")
 
@@ -436,7 +446,7 @@ def _measure(opts: dict, emit) -> dict:
     def pinger():
         lstop.wait(WARMUP)
         while not lstop.is_set():
-            loaded.extend(_ping_tcp(host, port, 1))
+            loaded.extend(_ping_tcp(ip, port, 1))
             lstop.wait(0.3)
     t0 = time.time()
     lp = threading.Thread(target=pinger, daemon=True)
@@ -449,7 +459,7 @@ def _measure(opts: dict, emit) -> dict:
     up, bu = _flow(ul, seconds, emit, "upload")
     via = None
     try:                                         # the address family the test connections used
-        with socket.create_connection((host, port), timeout=3) as c:
+        with socket.create_connection((ip, port), timeout=3) as c:
             via = "IPv6" if c.family == socket.AF_INET6 else "IPv4"
     except OSError:
         pass
