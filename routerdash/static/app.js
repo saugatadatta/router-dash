@@ -1782,8 +1782,8 @@ function renderTraffic(loading = false) {
   // live sections first, then the usage history with its Today / Week / Month selector
   const liveBadge = `<span class="rchip done live" title="Read from the TP-Link Router every ${liveRate()} s and played back about ${PB_DELAY} s behind, gliding between readings"><span class="dot"></span>live</span>`;
   // Time window: 10 / 15 / 30 (default) / 60 min, remembered in this browser. (Speeds stream live; no pace to pick.)
-  const winSeg = `<div class="seg small" role="group" aria-label="Show the last">${[10, 15, 30, 60].map((m) =>
-    `<button data-act="live-window" data-m="${m}" aria-pressed="${liveWindow() === m}">${m} min</button>`).join("")}</div>`;
+  const winSeg = `<div class="seg small" role="group" aria-label="Show the last">${LIVE_WINS.map((m) =>
+    `<button data-act="live-window" data-m="${m}" aria-pressed="${liveWindow() === m}">${winWord(m)}</button>`).join("")}</div>`;
   const liveCards = `${card("activity", "Live Throughput · TP-Link Router", `<div class="lt"><div class="lt-figs" id="live-thru-now"></div><div class="spark tall xl nolegend" id="spark-traffic"></div></div>`,
     `<div class="hacts">${winSeg}${liveBadge}</div>`)}
     <div class="mt">${card("users", "Live Traffic by Client", `<div id="live-clients-body">${liveClientsTable()}</div>`, liveBadge)}</div>`;
@@ -1908,25 +1908,26 @@ function wgDevicesCard() {
   const sv = state.wg.server, conn = sv.connected || [];
   const by = (p) => conn.find((c) => c.user === p.name);
   const strays = conn.filter((c) => !sv.peers.some((p) => p.name === c.user));
+  const glyph = (name) => { if (/home|house|parent|office/i.test(name)) return P.home;
+    const d = nmIcon(name); return d === NM_IC.chip ? NM_IC.Mobile : d; };
+  const avatar = (name) => `<span class="wgd-av"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${glyph(name)}"/></svg><i></i></span>`;
+  const kick = (c) => `<button class="btn small icon" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}" data-tip="Disconnect ${esc(c.user)}" aria-label="Disconnect ${esc(c.user)}">${ico("unplug")}</button>`;
+  const qr = (p) => `<button class="btn small icon" data-act="wg-qr" data-key="${esc(p.key)}" data-tip="QR code and config file" aria-label="QR code for ${esc(p.name)}">${ico("qr")}</button>`;
+  const del = (p) => `<button class="btn small icon danger" data-act="wg-del" data-key="${esc(p.key)}" data-name="${esc(p.name)}" data-tip="Delete ${esc(p.name)}" aria-label="Delete ${esc(p.name)}">${ico("trash")}</button>`;
+  const route = (p) => `<span class="wgd-rt">${ico(wgAll(p) ? "globe" : "home")}${wgAll(p) ? "All traffic" : "Home network"}</span>`;
+  const state1 = (c) => (c ? `<span class="wgd-st on">Online from <span class="mono">${esc(c.endpoint)}</span></span>` : `<span class="wgd-st">Offline</span>`);
+  const item = (name, c, ip, ipTip, rt, acts) => `<li class="wgd${c ? " on" : ""}">${avatar(name)}
+      <div class="wgd-txt"><div class="wgd-top"><b>${esc(name)}</b>${state1(c)}</div>
+        <div class="wgd-sub"><span class="mono"${ipTip ? ` data-tip="${esc(ipTip)}"` : ""}>${esc(ip)}</span>${rt}</div></div>
+      <div class="wgd-act">${acts}</div></li>`;
   const rows = sv.peers.map((p) => { const c = by(p);
-    return `<li class="wgdev${c ? " on" : ""}">
-      <span class="wgdev-st"><i></i></span>
-      <div class="wgdev-name"><b>${esc(p.name)}</b><span>${c ? `Online · from <span class="mono">${esc(c.endpoint)}</span>` : "Offline"}</span></div>
-      <div class="wgdev-ip"><span class="mono" data-tip="${esc((p.address || "").replace(",", "  ·  "))}">${esc(wgIp4(p.address))}</span></div>
-      <div class="wgdev-route ${wgAll(p) ? "all" : "home"}">${ico(wgAll(p) ? "globe" : "home")}<span>${wgAll(p) ? "All traffic" : "Home network"}</span></div>
-      <div class="wgdev-act">${c ? `<button class="btn small" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}">${ico("unplug")}Disconnect</button>` : ""}
-        <button class="btn small" data-act="wg-qr" data-key="${esc(p.key)}">${ico("qr")}QR / Config</button>
-        <button class="btn small icon danger" data-act="wg-del" data-key="${esc(p.key)}" data-name="${esc(p.name)}" data-tip="Delete ${esc(p.name)}" aria-label="Delete ${esc(p.name)}">${ico("trash")}</button></div>
-    </li>`; }).join("") + strays.map((c) => `<li class="wgdev on">
-      <span class="wgdev-st"><i></i></span>
-      <div class="wgdev-name"><b>${esc(c.user)}</b><span>Online · from <span class="mono">${esc(c.endpoint)}</span></span></div>
-      <div class="wgdev-ip"><span class="mono">${esc(c.tunnel_ip)}</span></div><div class="wgdev-route"></div>
-      <div class="wgdev-act"><button class="btn small" data-act="wg-kick" data-key="${esc(c.key)}" data-index="${c.index}" data-user="${esc(c.user)}" data-endpoint="${esc(c.endpoint)}">${ico("unplug")}Disconnect</button></div></li>`).join("");
-  const n = conn.length;
-  return card("key", "Devices", sv.peers.length || strays.length ? `<ul class="wgdevs">${rows}</ul>`
+      return item(p.name, c, wgIp4(p.address), (p.address || "").replace(",", "  ·  "), route(p), `${c ? kick(c) : ""}${qr(p)}${del(p)}`); }).join("")
+    + strays.map((c) => item(c.user, c, c.tunnel_ip, "", "", kick(c))).join("");
+  const n = conn.length, total = sv.peers.length + strays.length;
+  return card("key", "Devices", total ? `<ul class="wgds">${rows}</ul>`
       : `<div class="wgnone">${ico("qr")}<div><b>No devices yet</b><span>Add a phone or laptop to get its QR code. Then turn the server on.</span></div></div>`,
-    `<span class="wgcount${n ? " on" : ""}"><i></i>${n ? `${n} online` : "Nobody online"}</span>
-     <button class="btn small primary" data-act="wg-add-open">${ico("plus")}Add Device</button>`);
+    `<div class="hacts"><span class="wgcount${n ? " on" : ""}"><i></i>${total ? `${n} of ${total} online` : "Nobody online"}</span>
+     <button class="btn small primary" data-act="wg-add-open">${ico("plus")}Add Device</button></div>`);
 }
 function wgAddDialog() {
   const w = state.wg;
@@ -4661,16 +4662,16 @@ function pbTraffic() {
   ltPaint(pbTot("down_bps"), pbTot("up_bps"));
   const el = $("#spark-traffic");
   if (el && !el.matches(":hover")) {          // the chart scrolls with the play position; it holds still while you read it
-    const w = liveWindow() * 60, { arr } = pbWin(w);
-    sparkline(el, arr, "thru", w);
+    const w = liveWindow() * 60, f = thFill(pbWin(Math.min(w, 3700)).arr, w);
+    sparkline(el, f.arr, "thru", f.w);
   }
 }
 /* Traffic's headline: download and upload right now, big, each with its line's colour (it is the chart's legend),
    with the peak and average over the chosen window underneath. Built once, then only the numbers change. */
 function ltStats() {
-  const w = liveWindow() * 60, last = live.samples[live.samples.length - 1], key = `${w}|${live.samples.length}|${last?.t}`;
+  const w = liveWindow() * 60, last = live.samples[live.samples.length - 1], key = `${w}|${live.samples.length}|${last?.t}|${TH.t}`;
   if (pb.ltKey === key) return pb.lt;
-  const arr = last ? live.samples.filter((x) => x.t >= last.t - w) : [];
+  const arr = thFill(last ? live.samples.filter((x) => x.t >= last.t - w) : [], w).arr;
   const st = (k) => { const v = arr.map((x) => (x[k] || 0) / 1048576); return v.length ? { peak: Math.max(...v), avg: v.reduce((a, b) => a + b, 0) / v.length } : null; };
   pb.ltKey = key; pb.lt = { dn: st("down_bps"), up: st("up_bps"), mins: Math.max(1, Math.round(Math.min(w, last ? last.t - (arr[0]?.t ?? last.t) : 0) / 60)) };
   return pb.lt;
@@ -4684,7 +4685,7 @@ function ltPaint(dn, up) {
   const put = (k, t) => { const e = $(`[data-lt="${k}"]`, box); if (e && e.textContent !== t) e.textContent = t; };
   put("dn", fmtMbps(dn)); put("up", fmtMbps(up));
   put("dns", st.dn ? `Peak ${f(st.dn.peak)} · Avg ${f(st.dn.avg)}` : ""); put("ups", st.up ? `Peak ${f(st.up.peak)} · Avg ${f(st.up.avg)}` : "");
-  put("sc", st.dn ? `Last ${st.mins} min · scale 0–${f(Math.max(st.dn.peak, st.up.peak, 0.5))} Mbps` : "");
+  put("sc", st.dn ? `Last ${winWord(st.mins)}${st.mins > 60 ? " · one point a minute" : ""} · scale 0–${f(Math.max(st.dn.peak, st.up.peak, 0.5))} Mbps` : "");
 }
 function liveEvery() { return ["traffic", "netmap", "overview", "tplink", "vpn"].includes(state.tab) && liveRate() === 2 && !(live.es && live.esOk) ? 1 : 5; }
 /* Network Map and Traffic: RouterDash pushes each TP-Link reading the moment it has it (one open connection), and the
@@ -4728,6 +4729,7 @@ async function pollLive() {
   live.polling = true; live.lastPoll = Date.now();
   try {
     const wantClients = ["traffic", "netmap", "vpn"].includes(state.tab);     // the map's popups show the last 10 minutes
+    if (state.tab === "traffic") thLoad();
     const r = await api(`/api/live?since=${live.since}&traffic_since=${live.trafficT}${wantClients ? `&clients=1&window=${state.tab === "netmap" ? 10 : liveWindow()}` : ""}`);
     live.jio = r.jio; live.tp = r.tplink;
     if (r.remote && r.remote.t !== live.remote?.t) {   // a background Remote Access check finished
@@ -4763,7 +4765,35 @@ function recent(mins) {
   const from = s[s.length - 1].t - mins * 60;
   return s.filter((x) => x.t >= from);
 }
-function liveWindow() { let v = 30; try { v = Number(localStorage.getItem("rd-live-window")) || 30; } catch (_) { /* default */ } return [10, 15, 30, 60].includes(v) ? v : 30; }
+function liveWindow() { let v = 30; try { v = Number(localStorage.getItem("rd-live-window")) || 30; } catch (_) { /* default */ } return LIVE_WINS.includes(v) ? v : 30; }
+const LIVE_WINS = [10, 15, 30, 60, 360, 1440];
+const winWord = (m) => (m >= 60 ? `${Math.round(m / 60)} h` : `${m} min`);
+/* Traffic history: the home's download / upload one point a minute for the last 24 hours, saved by RouterDash whether
+   or not a page is open. It draws the 6 h and 24 h views and fills the shorter ones after a restart (the live readings
+   in memory only reach back to when RouterDash last started). Read again once a minute while Traffic is open. */
+const TH = { pts: [], t: 0, busy: false };
+function thLoad() {
+  if (TH.busy || Date.now() - TH.t < 60000 || state.tab !== "traffic") return;
+  TH.busy = true;
+  api("/api/traffic/history?hours=24").then((r) => {
+    TH.pts = (r.points || []).map(([t, d, u]) => ({ t, down_bps: d, up_bps: u })); TH.t = Date.now(); pb.ltKey = null;
+    if (state.tab === "traffic" && !pb.raf) applyLive();
+  }).catch(() => { TH.t = Date.now() - 45000; }).finally(() => { TH.busy = false; });
+}
+/* The points to draw for a window: saved minutes from before the live readings begin, then the live readings. Views
+   longer than an hour show the live part as one-minute averages too, so the line has the same grain throughout. */
+function thFill(arr, win) {
+  const end = arr.length ? arr[arr.length - 1].t : Date.now() / 1000, first = arr.length ? arr[0].t : end;
+  const old = TH.pts.filter((p) => p.t >= end - win && p.t < first - 30);
+  let cur = arr;
+  if (win > 3600 && arr.length > 2) {
+    const by = new Map();
+    for (const x of arr.slice(0, -1)) { const m = Math.floor(x.t / 60), b = by.get(m) || { t: m * 60 + 30, down_bps: 0, up_bps: 0, n: 0 }; b.down_bps += x.down_bps || 0; b.up_bps += x.up_bps || 0; b.n += 1; by.set(m, b); }
+    cur = [...by.values()].map((b) => ({ t: b.t, down_bps: b.down_bps / b.n, up_bps: b.up_bps / b.n })).concat(arr.slice(-1));
+  }
+  const out = old.concat(cur);
+  return { arr: out, w: out.length > 1 && end - out[0].t >= win - 120 ? win : 0 };
+}
 /* windowSec > 0: a fixed time axis of that many seconds ending at the newest sample (Traffic page: 10 / 15 / 30 /
    60 min) - data fills in from the right; otherwise the axis spans the data there is. */
 function sparkline(el, samples, kind = "thru", windowSec = 0) {
@@ -4778,7 +4808,7 @@ function sparkline(el, samples, kind = "thru", windowSec = 0) {
   // only points later than the one before are drawn. Samples without a time (a device's own short history) are
   // spaced evenly, as they are taken at a steady rate.
   const timed = samples.every((s) => typeof s.t === "number");
-  if (timed) samples = samples.filter((s, i, a) => i === 0 || s.t > Math.max(...a.slice(0, i).map((p) => p.t)));
+  if (timed) { let hi = -Infinity; samples = samples.filter((s) => (s.t > hi ? ((hi = s.t), true) : false)); }
   const fixedAxis = timed && windowSec > 0 && samples.length > 0;
   if (fixedAxis) { const end = samples[samples.length - 1].t; samples = samples.filter((s) => s.t >= end - windowSec); }
   if (samples.length < 2) { el.innerHTML = `<span class="muted">${mini ? "…" : "collecting samples…"}</span>`; return; }
@@ -4848,7 +4878,7 @@ function liveClientsTable() {
   const totDown = rows.reduce((a, c) => a + c.down_bps, 0), totUp = rows.reduce((a, c) => a + c.up_bps, 0);
   const bar = (v, cls) => `<div class="rate"><span>${esc(fmtRate(v))}</span><i class="rbar ${cls}" data-w="${(v / max) * 100}"></i></div>`;
   return `<p class="hint">${rows.length} online · ${active} moving data · total ${esc(fmtRate(totDown))} ↓ / ${esc(fmtRate(totUp))} ↑ · bars share one scale (0–${esc(fmtRate(max))})</p>
-    <div class="tablewrap"><table class="clients-live"><thead><tr><th>Device</th><th>Band</th><th><i class="sw s1"></i> Download</th><th><i class="sw s2"></i> Upload</th><th>Last ${liveWindow()} min</th><th>Link</th><th>Online</th><th>Used</th></tr></thead><tbody>
+    <div class="tablewrap"><table class="clients-live"><thead><tr><th>Device</th><th>Band</th><th><i class="sw s1"></i> Download</th><th><i class="sw s2"></i> Upload</th><th>Last ${winWord(liveWindow())}</th><th>Link</th><th>Online</th><th>Used</th></tr></thead><tbody>
     ${rows.map((c, i) => `<tr class="${c.down_bps + c.up_bps ? "" : "idle"}" data-mac="${esc(c.mac)}">
       <td><div class="devname"><div class="dev"><strong>${esc(c.name)}</strong><span class="muted small">${esc([c.type, c.ip].filter(Boolean).join(" · "))}${c.guest ? " · guest" : ""}</span></div>
         <button class="btn small ghost icon" data-act="client-rename" data-mac="${esc(c.mac)}" data-name="${esc(c.name)}" title="Rename ${esc(c.name)}" aria-label="Rename ${esc(c.name)}">${ico("edit")}</button>
@@ -4972,7 +5002,7 @@ function applyLive() {
   const t = $("#live-tput");
   if (t) { if (!pb.raf) $(".value", t).innerHTML = tputHtml((s.down_bps || 0) + (s.up_bps || 0)); $(".meta", t).textContent = `Peak ${Math.max(...down).toFixed(1)} Mbps down + up in the last ${liveMins(ov)} min`; }
   if (!pb.raf) { sparkline($("#spark"), ov); sparkline($("#spark-tp"), ov); }
-  if (!pb.raf) sparkline($("#spark-traffic"), recent(liveWindow()), "thru", liveWindow() * 60);   // Traffic: drawn by the playback while it runs
+  if (!pb.raf) { const f = thFill(recent(Math.min(liveWindow(), 61)), liveWindow() * 60); sparkline($("#spark-traffic"), f.arr, "thru", f.w); }   // Traffic: drawn by the playback while it runs
   if (!pb.raf) sparkline($("#spark-load"), ov, "load");
   for (const k of ["cpu", "mem"]) {
     const el = $(`#live-${k}-tile`); if (!el) continue;

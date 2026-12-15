@@ -30,6 +30,7 @@ from .events import Tracker, norm_mac
 from . import jio as jio_mod
 from .jio import Jio, JioError, jio_password_problem
 from . import metrics
+from . import trafhist
 from . import runtime
 from .store import ROUTERS, Store
 from . import security as security_mod
@@ -214,6 +215,7 @@ def _live_loop() -> None:
                 while _live["samples"] and sample["t"] - _live["samples"][0]["t"] > LIVE_KEEP:
                     _live["samples"].popleft()
                 _live["clients"], _live["clients_t"] = rates, sample["t"]
+                trafhist.add(sample["t"], sample.get("down_bps"), sample.get("up_bps"), rates)   # one point a minute, kept 24 h
                 hist, now = _live["client_hist"], sample["t"]
                 for c in rates:                          # each device's last hour, at whatever pace
                     h = hist.setdefault(c["mac"], deque(maxlen=CLIENT_HIST))
@@ -1445,8 +1447,14 @@ def create_app(port: int) -> Flask:
         tr = _live["traffic"]
         clients = None
         if request.args.get("clients") == "1":  # only the Traffic tab asks for per-client rates
-            window = min(60, max(10, int(request.args.get("window", 30) or 30))) * 60
-            clients = [c | {"hist": _client_trend(_live["client_hist"].get(c["mac"], []), window)} for c in _live["clients"]]
+            window = int(request.args.get("window", 30) or 30)
+            window = (window if window in (360, 1440) else min(60, max(10, window))) * 60
+            try:      # saved minutes fill in what the last hour in memory doesn't cover (6 h, 24 h, or after a restart)
+                saved = trafhist.clients_since(time.time() - window)
+            except Exception:  # noqa: BLE001
+                saved = {}
+            clients = [c | {"hist": _client_trend(trafhist.merged(saved.get(c["mac"]), _live["client_hist"].get(c["mac"], [])), window)}
+                       for c in _live["clients"]]
         return jsonify(samples=samples, error=_live["error"], every=LIVE_EVERY, rate=_live["rate"],
                        clients=clients, clients_t=_live["clients_t"],
                        traffic=tr if tr and tr["t"] > float(request.args.get("traffic_since", 0) or 0) else None,
@@ -1489,6 +1497,12 @@ def create_app(port: int) -> Flask:
         now = time.time()
         return jsonify({r: {**p, "elapsed": round(now - p["since"], 1) if p["state"] == "reading" else None,
                             "expected": _last_timing.get(r)} for r, p in _progress.items()})
+
+    @app.get("/api/traffic/history")
+    def traffic_history():
+        """The home's download / upload, one point a minute, for the last `hours` (up to 24)."""
+        hours = min(24.0, max(0.1, float(request.args.get("hours", 24) or 24)))
+        return jsonify(points=trafhist.home(hours), hours=hours, now=time.time())
 
     @app.get("/api/traffic")
     def traffic():
@@ -3283,6 +3297,7 @@ def create_app(port: int) -> Flask:
         return jsonify(settings=cfg)
 
     activity.info("app", "RouterDash started", f"port {port}")
+    trafhist.start()                         # its table exists before the first reading is saved
     start_live()
     speedtests.start(store, _home_mbps)
     return app

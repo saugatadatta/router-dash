@@ -654,6 +654,41 @@ def _sample(tk: int) -> dict:
     return s
 
 
+_TH_CACHE: dict = {}
+
+
+def _home_minute(m: int) -> list:
+    """Traffic history: the home's average download / upload over minute m, like the saved one-a-minute points."""
+    hit = _TH_CACHE.get(m)
+    if hit is not None:
+        return hit
+    down = up = 0
+    for f in (10, 30, 50):
+        t, ks = m * 60 + f, {}
+        for d in _TP:
+            if not _online(d, t):
+                continue
+            k = ks.get(d["prof"])
+            if k is None:
+                k = ks[d["prof"]] = _curve(d["prof"], _hod(t)) * _daymod(d["prof"], t)
+            a, b = _rate(d, t, k)
+            down, up = down + a, up + b
+    out = [m * 60 + 30, round((down * 1.02 + 16000 * 3) / 3), round((up * 1.03 + 9600 * 3) / 3)]
+    if len(_TH_CACHE) > 3000:
+        _TH_CACHE.clear()
+    _TH_CACHE[m] = out
+    return out
+
+
+def _traffic_history(a: dict, now: float) -> dict:
+    try:
+        hours = min(24.0, max(0.1, float(a.get("hours", 24) or 24)))
+    except ValueError:
+        hours = 24.0
+    last = int(now // 60) - 1                       # the minute in progress isn't saved yet
+    return {"points": [_home_minute(m) for m in range(last - int(hours * 60) + 1, last + 1)], "hours": hours, "now": now}
+
+
 def _grid(t: float) -> int:
     return int(t // LIVE_STEP) * LIVE_STEP
 
@@ -1867,7 +1902,8 @@ def _ep_live(a, now):
     clients = None
     if a.get("clients") == "1":
         try:
-            window = min(60, max(10, int(a.get("window", 30) or 30))) * 60
+            window = int(a.get("window", 30) or 30)
+            window = (window if window in (360, 1440) else min(60, max(10, window))) * 60
         except ValueError:
             window = 1800
         clients = [r | {"hist": _client_hist(_TP_BY_MAC[r["mac"].replace("-", ":")], last, window)} for r in _client_rows(last, now)]
@@ -2150,6 +2186,7 @@ def _vpn_watchdog(now: float) -> dict:
 _ROUTES = {
     "/api/summary": _ep_summary,
     "/api/live": _ep_live,
+    "/api/traffic/history": lambda a, now: _traffic_history(a, now),
     "/api/jio/live": _ep_jio_live,
     "/api/jio/load": lambda a, now: _jio_load(now),
     "/api/jio/clients": _ep_jio_clients,

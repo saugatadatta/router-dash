@@ -2952,15 +2952,8 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
 .wgcount i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .wgcount.on { color: var(--text); } .wgcount.on i { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .wgdevs { list-style: none; margin: -4px 0 -6px; padding: 0; container-type: inline-size; }
-.wgdev { display: grid; grid-template-columns: 14px minmax(160px, 1fr) 120px 150px 300px; align-items: center; gap: 14px; padding: 12px 2px; }
 .wgdev + .wgdev { border-top: 1px solid var(--line); }
-.wgdev-st i { display: block; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
-.wgdev.on .wgdev-st i { background: var(--ok); box-shadow: 0 0 0 4px var(--ok-soft); }
 .wgdev-name { min-width: 0; }
-.wgdev-name b { display: block; font-weight: 600; font-size: 14px; }
-.wgdev-name > span { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wgdev.on .wgdev-name > span { color: var(--ok); }
-.wgdev.on .wgdev-name .mono { color: var(--text-2); }
 .wgdev-ip .mono { font-size: 12.5px; color: var(--text-2); cursor: default; }
 .wgdev-route { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); }
 .wgdev-route .ico, .wgdev-route svg { width: 15px; height: 15px; color: var(--muted); }
@@ -3007,11 +3000,6 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
 @media (max-width: 980px) {
   .wgh { grid-template-columns: 1fr; gap: 18px; }
   .wgh-side { padding: 0 0 16px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .wgdev { grid-template-columns: 14px auto minmax(0, 1fr); row-gap: 8px; column-gap: 14px; }
-  .wgdev-st { grid-row: 1; align-self: start; margin-top: 5px; }
-  .wgdev-name { grid-column: 2 / -1; }
-  .wgdev-ip { grid-column: 2; } .wgdev-route { grid-column: 3; }
-  .wgdev-act { grid-column: 2 / -1; justify-content: flex-start; flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
   .wgkv > div { grid-template-columns: minmax(0, 1fr); gap: 2px; } .wgkv dd { min-width: 0; }
@@ -3126,11 +3114,6 @@ body.is-demo #nav [data-tab="settings"] { display: none; }
 
 /* WireGuard Devices: stack each row when the card itself is too narrow for one line (sidebar open on a small laptop) */
 @container (max-width: 860px) {
-  .wgdev { grid-template-columns: 14px auto minmax(0, 1fr); row-gap: 8px; column-gap: 14px; }
-  .wgdev-st { grid-row: 1; align-self: start; margin-top: 5px; }
-  .wgdev-name { grid-column: 2 / -1; }
-  .wgdev-ip { grid-column: 2; } .wgdev-route { grid-column: 3; }
-  .wgdev-act { grid-column: 2 / -1; justify-content: flex-start; flex-wrap: wrap; }
 }
 
 /* si-compact: on phones the card is shorter, so the Internet line above and the devices below stay in view */
@@ -3520,3 +3503,33 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 /* Storage: a partition row fits a narrow card - the free-space note wraps instead of pushing out */
 .stpart { grid-template-columns: minmax(0, max-content) minmax(40px, 1fr) minmax(0, max-content); }
 .stpart-n { text-align: right; }
+
+/* Traffic: six window buttons and the live badge wrap on narrow screens instead of running off the card */
+@media (max-width: 560px) { .hacts { flex: 0 1 auto; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+  .hacts .seg.small { flex-wrap: nowrap; } .hacts .seg.small button { padding: 0 8px; } }
+
+/* WireGuard Devices: a compact list, two columns when there's room - icon, name and state, address and route, icon buttons */
+.wgds { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); column-gap: 36px; }
+.wgd { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; column-gap: 14px; padding: 12px 2px; border-top: 1px solid var(--line); }
+.wgd-av { position: relative; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--muted); }
+.wgd-av svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.wgd-av i { position: absolute; right: 0; bottom: 0; width: 11px; height: 11px; border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 2px var(--panel); }
+.wgd.on .wgd-av { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.wgd.on .wgd-av i { background: var(--ok); }
+.wgd-txt { min-width: 0; }
+.wgd-top { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.wgd-top b { font-weight: 600; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+.wgd-st { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wgd-st.on { color: var(--ok); font-weight: 500; } .wgd-st .mono { color: var(--text-2); font-weight: 400; }
+.wgd-sub { display: flex; align-items: center; gap: 14px; margin-top: 4px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.wgd-sub .mono { color: var(--text); font-size: 13px; }
+.wgd-rt { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.wgd-rt .ico svg { width: 14px; height: 14px; }
+.wgd-act { display: flex; gap: 6px; }
+.wgd-act .btn.icon { width: 32px; height: 32px; padding: 0; justify-content: center; }
+.wgcount { margin-right: 0; }
+@container (max-width: 520px) {
+  .wgd-top { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .wgd-top b, .wgd-st { max-width: 100%; }
+}
