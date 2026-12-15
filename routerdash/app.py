@@ -765,6 +765,24 @@ def vf_settings() -> dict:
     return s
 
 
+def _vf_online(info: dict, now: float) -> list:
+    """Who is online: the router's VPN Merge picker lists only devices not yet in VPN Merge, so the live client list
+    (read every 2 s) adds the listed ones - without it a device that was just added looks offline and its old
+    addresses are never removed."""
+    cands = [dict(c) for c in info.get("candidates") or []]
+    by = {vpnfollow.norm_mac(c.get("mac") or c.get("raw_mac")): c for c in cands}
+    if now - (_live.get("clients_t") or 0) < 60:
+        for c in _live["clients"] or []:
+            m = vpnfollow.norm_mac(c.get("mac", ""))
+            if not m:
+                continue
+            if m in by:
+                by[m]["online"] = True
+            else:
+                cands.append({"mac": m, "raw_mac": m.replace(":", "-"), "name": c.get("name", ""), "type": c.get("type", ""), "online": True})
+    return cands
+
+
 def _vf_round(t) -> None:
     """After each VPN Merge read: add a listed device's new private MAC by its name, remove its old offline ones.
     Every change goes to the Watchdog Log and the activity log."""
@@ -776,7 +794,7 @@ def _vf_round(t) -> None:
     names = {p["key"]: p["name"] for p in info.get("profiles") or []}
     s["dismissed"] = vpnfollow.prune_dismissed(s["dismissed"], now)
     s["added"] = {m: v for m, v in s["added"].items() if now - v < vpnfollow.DISMISS_KEEP}
-    p = vpnfollow.plan(info.get("assigned"), info.get("candidates"), _vf["seen"], now, s["dismissed"], set(names))
+    p = vpnfollow.plan(info.get("assigned"), _vf_online(info, now), _vf["seen"], now, s["dismissed"], set(names))
     _vf["waiting"] = p["waiting"]
     if not p["add"] and not p["remove"]:
         return
