@@ -6799,6 +6799,52 @@ function sptRows() {     // every stored row, times in ms; skipped tests are kep
   return (state.speed?.results || []).map((r) => ({ ...r, t: r.t * 1000, fail: r.status === "failed" ? (r.error || "Test failed") : null,
     skip: r.status === "skipped" ? (r.error || "Skipped") : null, mb: r.bytes ? r.bytes / 1e6 : null }));
 }
+// The narrowest band holding 90% of a test's half-second speeds: "held 95–105 Mbps for 90% of the test"
+function sptHeld(curve) {
+  const a = (curve || []).filter((v) => v != null).slice().sort((x, y) => x - y); if (a.length < 4) return null;
+  const k = Math.ceil(a.length * 0.9); let lo = 0;
+  for (let i = 1; i + k <= a.length; i++) if (a[i + k - 1] - a[i] < a[lo + k - 1] - a[lo]) lo = i;
+  return [a[lo], a[lo + k - 1]];
+}
+function sptHeldText(curve) { const b = sptHeld(curve); return b ? `held ${Math.round(b[0])}–${Math.round(b[1])} Mbps for 90% of the test` : ""; }
+// ping under load more than 10 times idle: the router queues too much while the line is full (bufferbloat)
+function sptBloat(x) { return x && x.ping > 0 && x.loaded != null && x.loaded > x.ping * 10 ? Math.round(x.loaded / x.ping) : null; }
+// a result's small curve (download over upload, same scale) for the table
+function sptSpark(x, w = 64, h = 22) {
+  const d = x.down_curve || [], u = x.up_curve || []; if (d.length < 2 && u.length < 2) return "";
+  const top = Math.max(1, ...d, ...u);
+  const path = (a) => (a.length < 2 ? "" : sptCurve(a.map((v, i) => [(i / (a.length - 1)) * (w - 2) + 1, h - 1.5 - (v / top) * (h - 4)])));
+  return `<svg class="st-spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><path class="u" d="${path(u)}"/><path class="d" d="${path(d)}"/></svg>`;
+}
+function sptCurveTip(x) {
+  const line = (k, a, p) => (a && a.length ? `${k} ${sptHeldText(a) || "too short to judge"}${p != null ? `; peak ${sptF1(p)}` : ""}` : "");
+  return [line("↓ Download", x.down_curve, x.down_peak), line("↑ Upload", x.up_curve, x.up_peak)].filter(Boolean).join("<br>");
+}
+// the latest test, half second by half second, under the dials
+function sptHeroCurve(x) {
+  const d = x?.down_curve || [], u = x?.up_curve || []; SPT.curveRow = x || null;
+  if (d.length < 2 && u.length < 2) return "";
+  const W = 470, H = 64, top = Math.max(1, ...d, ...u) * 1.08;
+  const pts = (a) => a.map((v, i) => [(i / Math.max(1, a.length - 1)) * W, H - (v / top) * H]);
+  const line = (a) => (a.length < 2 ? "" : sptCurve(pts(a)));
+  const key = (k, a, peak) => (a.length ? `<span class="${k}"><i></i>${k === "d" ? "Download" : "Upload"} ${sptHeldText(a) || ""}${peak != null ? ` · peak ${sptF1(peak)}` : ""}</span>` : "");
+  return `<div class="sp-curve"><div class="sp-curve-h">${esc(titleCase("Latest test, every half second"))}</div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Download and upload speed of the latest test, every half second">
+      <path class="ar" d="${d.length < 2 ? "" : `${line(d)}L${W},${H}L0,${H}Z`}"/><path class="u" d="${line(u)}"/><path class="d" d="${line(d)}"/>
+      <line class="cur" x1="0" x2="0" y1="0" y2="${H}"/></svg>
+    <div class="sp-curve-k">${key("d", d, x.down_peak)}${key("u", u, x.up_peak)}</div>
+    <p class="sp-curve-n">Counts useful data only, so it reads about 3–5% below the router's traffic graph, which also counts packet headers.</p></div>`;
+}
+function sptCurveHover(root) {
+  const svg = $(".sp-curve svg", root), x = SPT.curveRow; if (!svg || !x) return;
+  const d = x.down_curve || [], u = x.up_curve || [], n = Math.max(d.length, u.length), cur = $(".cur", svg);
+  svg.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))));
+    const vx = (i / Math.max(1, n - 1)) * 470; cur.setAttribute("x1", vx); cur.setAttribute("x2", vx);
+    sptTip(e, `<b>${(1.5 + (i + 1) * 0.5).toFixed(1)} s into the test</b>${d[i] != null ? `↓ ${sptF1(d[i])} Mbps` : ""}${d[i] != null && u[i] != null ? " · " : ""}${u[i] != null ? `↑ ${sptF1(u[i])} Mbps` : ""}`);
+  });
+  svg.addEventListener("mouseleave", sptTipHide);
+}
 function sptPlan() { const s = state.speed?.settings || {}; return { down: s.plan_down || 100, up: s.plan_up || 100 }; }
 
 async function loadSpeed(render = true) {
@@ -6833,9 +6879,10 @@ function sptRunLine() {
   el.innerHTML = r ? `<span class="st-live"><i></i>Testing · ${esc(r.phase)}${r.mbps != null ? ` <b>${sptF1(r.mbps)} Mbps</b>` : ""} · ${Math.round(r.elapsed || 0)} s</span>` : sptNextText();
 }
 function sptNextText() {
-  const s = state.speed?.settings, n = state.speed?.next_t;
+  const s = state.speed?.settings, n = state.speed?.next_t, cf = state.speed?.cf_until;
   if (!s) return "";
-  return n ? `Next Test <b>${sptTime(n * 1000, n * 1000 - Date.now() > 20 * 3600e3)}</b>` : "No test scheduled in the chosen hours and days";
+  const pause = cf && cf * 1000 > Date.now() ? ` · Cloudflare paused until <b>${sptTime(cf * 1000)}</b> (its hourly limit)` : "";
+  return (n ? `Next Test <b>${sptTime(n * 1000, n * 1000 - Date.now() > 20 * 3600e3)}</b>` : "No test scheduled in the chosen hours and days") + pause;
 }
 
 // ---- Overview tile ----
@@ -7105,17 +7152,17 @@ function renderSpeedtest() {
 
   root.innerHTML = `<div class="spt">
   <section class="sp-hero ${tone}">
-    <div class="sp-dials">
+    <div class="sp-dialcol"><div class="sp-dials">
       ${spDial("d", "Download", last?.down, plan.down, last ? `${lp("down")}% of plan` : "no test yet")}
       ${spDial("u", "Upload", last?.up, plan.up, last ? `${lp("up")}% of plan` : "no test yet")}
-    </div>
+    </div>${sptHeroCurve(last)}</div>
     <div class="sp-verdict">
       <div class="sp-when">${last ? `Latest Test · ${sptTime(last.t, true)} · ${esc(last.server || "")}${last.via ? ` · ${esc(last.via)}` : ""}` : esc(sptSrc())}<span class="sp-livetag"><i></i>Testing Now</span></div>
       <h2 class="sp-head">${esc(titleCase(verdict[0]))}</h2>
       <p class="sp-lede">${verdict[1]}</p>
       <dl class="sp-facts">
         <div><dt>Ping</dt><dd>${sptF1(last?.ping)}<small>ms</small></dd><span>jitter ${sptF1(last?.jitter)} ms</span></div>
-        <div><dt>Under Load</dt><dd>${sptF1(last?.loaded)}<small>ms</small><b class="st-grade ${gc}" title="Responsiveness: how much ping rises while the line is full">${gr}</b></dd><span>${lastRise == null ? "not measured" : lastRise < 5 ? "no rise while busy" : `+${Math.round(lastRise)} ms while busy`}</span></div>
+        <div><dt>Under Load</dt><dd>${sptF1(last?.loaded)}<small>ms</small><b class="st-grade ${gc}" title="Responsiveness: how much ping rises while the line is full">${gr}</b></dd><span>${lastRise == null ? "not measured" : lastRise < 5 ? "no rise while busy" : `+${Math.round(lastRise)} ms while busy`}${sptBloat(last) ? `<b class="st-bloat">${sptBloat(last)}× idle: bufferbloat</b>` : ""}</span></div>
         <div><dt>Reliability</dt><dd>${relPct == null ? "—" : relPct}<small>${relPct == null ? "" : "%"}</small></dd><span>${c.length} of ${cur.length} completed</span></div>
         <div><dt>Plan Delivered</dt><dd>${pd == null ? "—" : pd}<small>${pd == null ? "" : "%"}</small></dd><span>typical, of ${sptF1(plan.down)}/${sptF1(plan.up)} Mbps</span></div>
       </dl>
@@ -7147,15 +7194,16 @@ function renderSpeedtest() {
   <div class="sp-two">
     ${card("radar", "Latency", `<div class="legend st-legend"><span><i class="stk l"></i>Ping Under Load</span><span><i class="stk i"></i>Idle Ping</span></div><div class="chart st-chart" id="st-ch-lat"></div>`)}
     ${card("globe", "Servers", srvRows ? `<div class="sp-srvwrap"><div class="sp-srvs">${srvRows}</div>
-        <button class="sp-more up" type="button" aria-label="Scroll the server list up" hidden>${ico("chev")}</button><button class="sp-more dn" type="button" aria-label="Scroll the server list down" hidden>${ico("chev")}</button></div><p class="muted small st-note">Medians, last ${rw}. Each test uses the nearby server with the lowest ping; one that reads much lower than the rest points at that server, not your line.</p>`
+        <button class="sp-more up" type="button" aria-label="Scroll the server list up" hidden>${ico("chev")}</button><button class="sp-more dn" type="button" aria-label="Scroll the server list down" hidden>${ico("chev")}</button></div><p class="muted small st-note">Medians, last ${rw}. Automatic tests use your internet provider's own nearby server when there is one, otherwise the lowest ping; one that reads much lower than the rest points at that server, not your line.</p>`
       : `<p class="muted small">No tests in the last ${rw}.</p>`, "", "sp-srvcard")}
   </div>
-  <div class="mt">${card("logs", "All results", table.length ? `<div class="tablewrap"><table class="st-res"><thead><tr><th>Time</th><th>Server</th><th class="num">Download</th><th class="num">Upload</th><th class="num">Ping</th><th class="num">Jitter</th><th class="num">Under Load</th><th class="num">Data</th></tr></thead><tbody>
-    ${rows.map((x) => x.fail || x.skip ? `<tr class="${x.fail ? "failrow" : "skiprow"}"><td>${sptTime(x.t, true)}</td><td colspan="7">${x.fail ? "Failed" : "Skipped"}: ${esc(x.fail || x.skip)}</td></tr>`
+  <div class="mt">${card("logs", "All results", table.length ? `<div class="tablewrap"><table class="st-res"><thead><tr><th>Time</th><th>Server</th><th class="num">Download</th><th class="num">Upload</th><th>Curve</th><th class="num">Ping</th><th class="num">Jitter</th><th class="num">Under Load</th><th class="num">Data</th></tr></thead><tbody>
+    ${rows.map((x) => x.fail || x.skip ? `<tr class="${x.fail ? "failrow" : "skiprow"}"><td>${sptTime(x.t, true)}</td><td colspan="8">${x.fail ? "Failed" : "Skipped"}: ${esc(x.fail || x.skip)}</td></tr>`
       : `<tr><td>${sptTime(x.t, true)}${x.trigger === "manual" ? ` <span class="muted small">· manual</span>` : ""}</td><td><span class="st-src">${esc(x.server || "")}${x.via ? ` · ${esc(x.via)}` : ""}</span></td>
         <td class="num ${x.down < plan.down * 0.8 ? "below" : ""}">${sptF1(x.down)}</td><td class="num ${x.up < plan.up * 0.8 ? "below" : ""}">${sptF1(x.up)}</td>
-        <td class="num">${sptF1(x.ping)}</td><td class="num">${sptF1(x.jitter)}</td><td class="num">${sptF1(x.loaded)}</td><td class="num">${x.mb != null ? `${Math.round(x.mb)} MB` : "—"}</td></tr>`).join("")}</tbody></table></div>
-    ${pager(table.length, tPage, tPages, "st-page", ST_PAGE, "Result pages")}<p class="muted small st-note">Speeds below 80% of your plan are marked.</p>`
+        <td class="st-cv"${sptSpark(x) ? ` data-sttip="${esc(sptCurveTip(x))}"` : ""}>${sptSpark(x) || `<span class="muted">—</span>`}</td>
+        <td class="num">${sptF1(x.ping)}</td><td class="num">${sptF1(x.jitter)}</td>${sptBloat(x) ? `<td class="num bloat" data-sttip="${esc(`Ping rose to ${sptBloat(x)}× idle while the line was full: bufferbloat. The router queues too much, so calls and games lag during big downloads.`)}">${sptF1(x.loaded)}<i class="st-blx">${sptBloat(x)}×</i></td>` : `<td class="num">${sptF1(x.loaded)}</td>`}<td class="num">${x.mb != null ? `${Math.round(x.mb)} MB` : "—"}</td></tr>`).join("")}</tbody></table></div>
+    ${pager(table.length, tPage, tPages, "st-page", ST_PAGE, "Result pages")}<p class="muted small st-note">Speeds below 80% of your plan are marked, and so is ping under load more than 10× idle (bufferbloat). Speeds count useful data only, so they read about 3–5% below the router's traffic graph, which also counts packet headers.</p>`
     : `<p class="muted small">No tests in this period yet. ${sptNextText()}.</p>`,
     table.length ? `<div class="row"><button class="btn small" type="button" data-act="st-csv">${ico("download")}Export CSV</button></div>` : "")}</div></div>`;
 
@@ -7164,6 +7212,8 @@ function renderSpeedtest() {
   $$(".sp-dial", root).forEach((f) => spDialSet(f, 0));
   requestAnimationFrame(() => requestAnimationFrame(() => { spDialSet($(".sp-dial.d", root), last?.down); spDialSet($(".sp-dial.u", root), last?.up); spLive(); }));
   sptRunLine();
+  sptCurveHover(root);
+  $$("[data-sttip]", root).forEach((el) => { el.addEventListener("mousemove", (e) => sptTip(e, el.dataset.sttip)); el.addEventListener("mouseleave", sptTipHide); });
   sptLine($("#st-ch-speed"), cur, [{ k: "down", c: "d", name: "Download", area: true }, { k: "up", c: "u", name: "Upload" }], { unit: "Mbps", plan: plan.down, h: 260 });
   sptLine($("#st-ch-lat"), cur, [{ k: "loaded", c: "l", name: "Under Load" }, { k: "ping", c: "i", name: "Idle" }], { unit: "ms", h: 230, floor: 20 });
   sptSrvScroll();
@@ -7173,8 +7223,8 @@ function sptCsv() {
   const now = Date.now(), span = SPT_RANGES[SPT.range];
   const rows = sptRows().filter((x) => x.t > now - span && (SPT.prov === "all" || x.provider === SPT.prov));
   const q = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
-  const csv = [["time", "status", "service", "server", "via", "download_mbps", "upload_mbps", "ping_ms", "jitter_ms", "loaded_ping_ms", "data_mb", "trigger", "note"].join(","),
-    ...rows.map((x) => [new Date(x.t).toISOString(), x.status, SPT_PROV[x.provider] || x.provider, x.server, x.via, x.down, x.up, x.ping, x.jitter, x.loaded, x.mb != null ? x.mb.toFixed(1) : "", x.trigger, x.error].map(q).join(","))].join("\n");
+  const csv = [["time", "status", "service", "server", "via", "download_mbps", "upload_mbps", "ping_ms", "jitter_ms", "loaded_ping_ms", "data_mb", "trigger", "note", "download_peak_mbps", "upload_peak_mbps", "connection"].join(","),
+    ...rows.map((x) => [new Date(x.t).toISOString(), x.status, SPT_PROV[x.provider] || x.provider, x.server, x.via, x.down, x.up, x.ping, x.jitter, x.loaded, x.mb != null ? x.mb.toFixed(1) : "", x.trigger, x.error, x.down_peak, x.up_peak, x.method].map(q).join(","))].join("\n");
   const l = document.createElement("a"); l.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); l.download = `speedtests-${SPT.range}.csv`; l.click();
   setTimeout(() => URL.revokeObjectURL(l.href), 5000);
 }
@@ -7192,7 +7242,7 @@ function sptForm() {
   const v = (n) => f.querySelector(`[name="${n}"]`);
   return { every_min: +v("every_min").value, minute: +v("minute").value, from: v("from").value || "00:00", to: v("to").value || "23:59",
     days: $$("input[name='day']", f).filter((i) => i.checked).map((i) => +i.value),
-    source: v("source").value, ookla_server: v("ookla_server").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
+    source: v("source").value, ookla_server: v("ookla_server").value, method: v("method").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
     plan_down: +v("plan_down").value, plan_up: +v("plan_up").value, keep_days: +v("keep_days").value };
 }
 function sptEstimate() {
@@ -7249,9 +7299,12 @@ function renderSpeedSettings() {
   const presets = [30, 100, 150, 300, 500, 1000], isPreset = s.plan_down === s.plan_up && presets.includes(s.plan_down);
   const opt = (val, label, cur) => `<option value="${val}"${String(val) === String(cur) ? " selected" : ""}>${label}</option>`;
   const servers = SPT.servers || [];
-  const srvOpts = opt("auto", "Automatic - lowest ping each time", s.ookla_server)
+  const pin = s.ookla_pin || {};
+  const srvOpts = opt("auto", "Automatic · Your Provider's Server First", s.ookla_server) + opt("lowest", "Automatic · Lowest Ping Each Time", s.ookla_server)
     + servers.map((x) => opt(x.id, `${esc(x.sponsor)} · ${esc(x.name)} (${Math.round(x.km)} km)`, s.ookla_server)).join("")
-    + (s.ookla_server !== "auto" && !servers.some((x) => x.id === s.ookla_server) ? opt(s.ookla_server, `Server ${esc(s.ookla_server)}`, s.ookla_server) : "");
+    + (!["auto", "lowest"].includes(s.ookla_server) && !servers.some((x) => x.id === s.ookla_server)
+      ? opt(s.ookla_server, pin.id === s.ookla_server ? `${esc(pin.sponsor)} · ${esc(pin.name)} (pinned)` : `Server ${esc(s.ookla_server)}`, s.ookla_server) : "");
+  const cfOnlyNow = (s.source || "ookla") === "cloudflare";
   el.innerHTML = card("zap", "Speed Test", `<div class="sset" id="st-form">
     <div class="k">${titleCase("Automatic tests")}<small>Off removes the Speed Test page and puts Public IPv6 back on the Overview.</small></div>
     <div class="f"><button class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" type="button" data-act="st-enable" title="Turn automatic speed tests ${on ? "off" : "on"}"><i></i></button>${on ? "On" : "Off"}</div>
@@ -7266,8 +7319,10 @@ function renderSpeedSettings() {
       <span class="st-days">${["M", "T", "W", "T", "F", "S", "S"].map((d, i) => `<label title="${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][i]}"><input type="checkbox" name="day" value="${i}"${s.days.includes(i) ? " checked" : ""}><span>${d}</span></label>`).join("")}</span></div>
     <div class="k">${titleCase("Test with")}<small>Both are measured the same way. In turn, each test uses the other service, so you can compare them.</small></div>
     <div class="f"><select name="source">${[["ookla", "speedtest.net"], ["cloudflare", "Cloudflare"], ["alternate", "Both, in turn"]].map(([k, l]) => opt(k, l, s.source || "ookla")).join("")}</select></div>
-    <div class="k">${titleCase("speedtest.net server")}<small class="st-srvnote">${(s.source || "ookla") === "cloudflare" ? "Not used: Cloudflare picks its nearest data centre." : "Cloudflare always uses its nearest data centre."}</small></div>
-    <div class="f"><select name="ookla_server"${(s.source || "ookla") === "cloudflare" ? " disabled" : ""}>${srvOpts}</select></div>
+    <div class="k">${titleCase("speedtest.net server")}<small class="st-srvnote">${cfOnlyNow ? "Not used: Cloudflare picks its nearest data centre." : "Your provider's own server keeps results from wobbling between servers. A pinned server is still used on days it isn't in the nearby list."}</small></div>
+    <div class="f"><select name="ookla_server"${cfOnlyNow ? " disabled" : ""}>${srvOpts}</select></div>
+    <div class="k">${titleCase("Connection")}<small class="st-methnote">${cfOnlyNow ? "Not used: Cloudflare is always tested over the web." : "Direct talks to the server in Speedtest's own protocol, like the Speedtest app. Web uses HTTPS requests and reads a little lower. Direct switches to Web by itself if a server doesn't answer."}</small></div>
+    <div class="f"><select name="method"${cfOnlyNow ? " disabled" : ""}>${opt("direct", "Direct · Speedtest Protocol (Recommended)", s.method || "direct")}${opt("https", "Web · HTTPS", s.method || "direct")}</select></div>
     <div class="k">${titleCase("Test length")}<small>Longer tests are steadier but use more data.</small></div>
     <div class="f"><select name="length">${Object.entries(SPT_LEN).map(([k, [l, sec]]) => opt(k, `${l} · about ${sec} s each way`, s.length)).join("")}</select></div>
     <div class="k">${titleCase("Skip when busy")}<small>A test competes with whoever is using the line, and reads low.</small></div>
@@ -7285,7 +7340,9 @@ function renderSpeedSettings() {
     if (e.target.name === "source") {
       const cfOnly = e.target.value === "cloudflare";
       f.querySelector("[name='ookla_server']").disabled = cfOnly;
-      f.querySelector(".st-srvnote").textContent = cfOnly ? "Not used: Cloudflare picks its nearest data centre." : "Cloudflare always uses its nearest data centre.";
+      f.querySelector("[name='method']").disabled = cfOnly;
+      f.querySelector(".st-srvnote").textContent = cfOnly ? "Not used: Cloudflare picks its nearest data centre." : "Your provider's own server keeps results from wobbling between servers. A pinned server is still used on days it isn't in the nearby list.";
+      f.querySelector(".st-methnote").textContent = cfOnly ? "Not used: Cloudflare is always tested over the web." : "Direct talks to the server in Speedtest's own protocol, like the Speedtest app. Web uses HTTPS requests and reads a little lower. Direct switches to Web by itself if a server doesn't answer.";
     }
     if (e.target.name === "plan_preset" && e.target.value !== "custom") { f.querySelector("[name='plan_down']").value = e.target.value; f.querySelector("[name='plan_up']").value = e.target.value; }
     if (e.target.name === "plan_down" || e.target.name === "plan_up") {

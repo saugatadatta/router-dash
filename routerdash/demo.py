@@ -1468,7 +1468,7 @@ _ST_SERVERS = [
 _PLAN = 300.0
 _ST_SETTINGS = {"enabled": True, "every_min": 60, "minute": 0, "from": "00:00", "to": "23:59", "days": [0, 1, 2, 3, 4, 5, 6],
                 "length": "thorough", "ookla_server": "auto", "plan_down": _PLAN, "plan_up": _PLAN, "skip_busy": True,
-                "busy_mbps": 20.0, "keep_days": 30, "source": "alternate"}
+                "busy_mbps": 20.0, "keep_days": 30, "source": "alternate", "method": "direct", "ookla_pin": None}
 
 
 def _home_mbps(t: float) -> float:
@@ -1495,10 +1495,24 @@ def _st_result(t0: float, rid: int, trigger: str) -> dict:
     if cf:
         down *= 0.97                                     # Cloudflare's edge reads a touch lower than a local server
     ping = 3.1 + _u(s, 7) * 5 + (srv["km"] or 4) / 40
+    # now and then the router queues too much while the line is full: ping under load 12-26x idle (bufferbloat)
+    loaded = ping * (12 + _u(s, 10) * 14) if _u(s, 11) < .12 else ping + 9 + _u(s, 9) * 24
     return base | {"t": t0 + secs + 2, "status": "ok", "error": None, "down": _r(down, 2), "up": _r(up, 2), "ping": _r(ping),
-                   "jitter": _r(0.3 + _u(s, 8) * 2.4), "loaded": _r(ping + 9 + _u(s, 9) * 24), "secs": _r(secs),
+                   "jitter": _r(0.3 + _u(s, 8) * 2.4), "loaded": _r(loaded), "secs": _r(secs),
                    "bytes": int((down + up) * 1e6 / 8 * secs * 0.42), "km": srv["km"],
-                   "server": f"{srv['sponsor']} · {srv['name']}", "server_id": srv["id"], "via": "IPv4"}
+                   "server": f"{srv['sponsor']} · {srv['name']}", "server_id": srv["id"], "via": "IPv4",
+                   "method": "https" if cf else "direct", **_st_curves(s, down, up)}
+
+
+def _st_curves(s: int, down: float, up: float) -> dict:
+    """Half-second speeds of the steady part of a thorough test (27 slices each way), around the result."""
+    out = {}
+    for k, v, o in (("down", down, 30), ("up", up, 90)):
+        wobble = 0.03 + 0.09 * _u(s, o)                  # some tests hold steady, some wander
+        dip = int(_u(s, o + 1) * 27) if _u(s, o + 2) < .3 else -1
+        c = [v * (1 + wobble * (2 * _u(s, o + 3 + i) - 1)) * (0.7 if i == dip else 1) for i in range(27)]
+        out[f"{k}_curve"], out[f"{k}_peak"] = [_r(x) for x in c], _r(max(c))
+    return out
 
 
 def _speedtest(a: dict, now: float) -> dict:
