@@ -3594,5 +3594,5 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 .st-spark .d { stroke: var(--series-1); } .st-spark .u { stroke: var(--series-2); opacity: .85; }
 .st-res td.st-cv { padding-top: 4px; padding-bottom: 4px; cursor: default; }
 .st-res td.bloat { color: var(--warn); cursor: default; }
-.st-blx { font-style: normal; font-weight: 700; font-size: 11px; margin-left: 4px; }
+.st-blx { font-style: normal; font-weight: 700; font-size: 11px; margin-left: 1px; }
 @container (width < 1180px) { .sp-dialcol { align-items: center; } }

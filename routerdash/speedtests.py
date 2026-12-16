@@ -2,11 +2,13 @@
 it is there, else the lowest-ping one, or a pinned server) or Cloudflare (speed.cloudflare.com, its nearest data
 centre), or the two in turn (Settings > Speed Test > Test With).
 
-speedtest.net tests talk to the server directly in Speedtest's own protocol on its port (HI / PING / DOWNLOAD / UPLOAD,
-as the Speedtest app does), with the web (HTTPS) download and upload as the fallback or by choice (Settings > Connection).
+speedtest.net tests use web (HTTPS) downloads and uploads by default. Settings > Connection can switch them to Speedtest's
+own protocol on the server's port (HI / PING / DOWNLOAD / UPLOAD, as the Speedtest app does), with the web way as its
+fallback. Checked against the bytes a Pi's network interface really moved, both count accurately; the web way gave the
+higher, steadier upload there (about 108 against 86-107 Mbps), so it is the default.
 
 Tests run on a schedule from the machine RouterDash runs on (Settings > Speed Test) and on request. Each test runs
-in its own Python process: 4 connections each way, the first 1.5 s of ramp-up left out. Each result is a row in the
+in its own Python process: 4 connections each way, the first 3 s of ramp-up left out, the average over the rest. Each result is a row in the
 speedtests table: Mbps down / up, idle ping, jitter, ping under load, the server, how much data it used, and the speed
 of every half second of the steady part (the curve) with its peak. Speeds count the useful data only (no packet
 headers), so they read a few percent below a router's traffic graph.
@@ -35,7 +37,7 @@ DEFAULTS = {
     "enabled": True, "every_min": 60, "minute": 0, "from": "00:00", "to": "23:59", "days": [0, 1, 2, 3, 4, 5, 6],
     "ookla_server": "auto", "length": "standard", "skip_busy": True, "busy_mbps": 20,
     "plan_down": 100, "plan_up": 100, "keep_days": 90, "source": "ookla",
-    "method": "direct", "ookla_pin": None,
+    "method": "https", "ookla_pin": None,
 }
 SOURCES = ("ookla", "cloudflare", "alternate")                # alternate: speedtest.net and Cloudflare in turn
 METHODS = ("direct", "https")                                 # speedtest.net: its own protocol, or web requests
@@ -356,7 +358,7 @@ def _child(provider: str, cfg: dict) -> dict:
     import sys
     args = [sys.executable, "-m", "routerdash.speedtests", "measure",
             json.dumps({"provider": provider, "length": LENGTHS[cfg["length"]], "server": cfg["ookla_server"],
-                        "pin": cfg.get("ookla_pin"), "method": cfg.get("method") or "direct"})]
+                        "pin": cfg.get("ookla_pin"), "method": cfg.get("method") or "https"})]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     from pathlib import Path
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -386,7 +388,7 @@ def _child(provider: str, cfg: dict) -> dict:
 
 # ---- the measurement (runs in the child process) ----------------------------------------------------------------
 STREAMS = 4                    # parallel connections each way, like the speedtest.net "Multi" test
-WARMUP = 1.5                   # seconds of ramp-up left out of the result
+WARMUP = 3.0                   # seconds of ramp-up left out of the result (web connections take 2-3 s to reach speed)
 SLICE = 5                      # marks are 0.1 s apart: half-second slices
 
 
@@ -444,21 +446,19 @@ def _flow(worker, seconds: float, emit, phase: str) -> tuple:
         raise limited
     if not total[0]:
         raise errs[0] if errs else RuntimeError(f"No data moved during the {phase}")
-    # The result, the way speedtest.net works it out: the ramp-up is left out, the rest is cut into half-second
-    # slices, the slowest 30% and the fastest 10% of slices are dropped (start-up stragglers, Wi-Fi hiccups, bursts)
-    # and the remaining slices are averaged. The slices themselves are kept, in order, as the test's curve.
+    # The result: the ramp-up is left out and the speed is the data moved over the rest, divided by its time - what
+    # really crossed the line (checked on a Pi against its network byte counters: within 1-5%, the rest being packet
+    # headers). Dropping the slowest 30% of half seconds before averaging, as before, read jumpy uploads up to 6% high,
+    # and a median picks one of two levels when the line steps between them. The half-second slices are kept, in
+    # order, as the test's curve.
     warm = min(WARMUP, seconds / 3)
     steady = [m for m in marks if m[0] >= warm]
     if len(steady) < 2:
         return total[0] * 8 / seconds / 1e6, total[0], [], None
     slices = [(b[1] - a[1]) * 8 / (b[0] - a[0]) / 1e6 for a, b in zip(steady[::SLICE], steady[SLICE::SLICE])]
     curve, peak = [round(r, 1) for r in slices], (round(max(slices), 1) if slices else None)
-    rates = sorted(slices)
-    if len(rates) < 4:
-        (ta, ba), (tb, bb) = steady[0], steady[-1]
-        return (bb - ba) * 8 / (tb - ta) / 1e6, total[0], curve, peak
-    kept = rates[int(len(rates) * 0.3): len(rates) - int(len(rates) * 0.1)]
-    return sum(kept) / len(kept), total[0], curve, peak
+    (ta, ba), (tb, bb) = steady[0], steady[-1]
+    return (bb - ba) * 8 / (tb - ta) / 1e6, total[0], curve, peak
 
 
 class CloudflareLimited(Exception):
@@ -579,7 +579,7 @@ def _measure(opts: dict, emit) -> dict:
     host, port = best["host"].rsplit(":", 1)
     port = int(port)
     ctl = None
-    if (opts.get("method") or "direct") == "direct":
+    if (opts.get("method") or "https") == "direct":
         try:                                     # Speedtest's own protocol, on the server's own port
             ctl = _Line(ip, port, timeout=5)
             ctl.hello()

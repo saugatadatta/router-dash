@@ -7202,7 +7202,7 @@ function renderSpeedtest() {
       : `<tr><td>${sptTime(x.t, true)}${x.trigger === "manual" ? ` <span class="muted small">· manual</span>` : ""}</td><td><span class="st-src">${esc(x.server || "")}${x.via ? ` · ${esc(x.via)}` : ""}</span></td>
         <td class="num ${x.down < plan.down * 0.8 ? "below" : ""}">${sptF1(x.down)}</td><td class="num ${x.up < plan.up * 0.8 ? "below" : ""}">${sptF1(x.up)}</td>
         <td class="st-cv"${sptSpark(x) ? ` data-sttip="${esc(sptCurveTip(x))}"` : ""}>${sptSpark(x) || `<span class="muted">—</span>`}</td>
-        <td class="num">${sptF1(x.ping)}</td><td class="num">${sptF1(x.jitter)}</td>${sptBloat(x) ? `<td class="num bloat" data-sttip="${esc(`Ping rose to ${sptBloat(x)}× idle while the line was full: bufferbloat. The router queues too much, so calls and games lag during big downloads.`)}">${sptF1(x.loaded)}<i class="st-blx">${sptBloat(x)}×</i></td>` : `<td class="num">${sptF1(x.loaded)}</td>`}<td class="num">${x.mb != null ? `${Math.round(x.mb)} MB` : "—"}</td></tr>`).join("")}</tbody></table></div>
+        <td class="num">${sptF1(x.ping)}</td><td class="num">${sptF1(x.jitter)}</td>${sptBloat(x) ? `<td class="num bloat" data-sttip="${esc(`Ping rose to ${sptBloat(x)}× idle while the line was full: bufferbloat. The router queues too much, so calls and games lag during big downloads.`)}">${sptF1(x.loaded)}<i class="st-blx"> (${sptBloat(x)}×)</i></td>` : `<td class="num">${sptF1(x.loaded)}</td>`}<td class="num">${x.mb != null ? `${Math.round(x.mb)} MB` : "—"}</td></tr>`).join("")}</tbody></table></div>
     ${pager(table.length, tPage, tPages, "st-page", ST_PAGE, "Result pages")}<p class="muted small st-note">Speeds below 80% of your plan are marked, and so is ping under load more than 10× idle (bufferbloat). Speeds count useful data only, so they read about 3–5% below the router's traffic graph, which also counts packet headers.</p>`
     : `<p class="muted small">No tests in this period yet. ${sptNextText()}.</p>`,
     table.length ? `<div class="row"><button class="btn small" type="button" data-act="st-csv">${ico("download")}Export CSV</button></div>` : "")}</div></div>`;
@@ -7321,8 +7321,8 @@ function renderSpeedSettings() {
     <div class="f"><select name="source">${[["ookla", "speedtest.net"], ["cloudflare", "Cloudflare"], ["alternate", "Both, in turn"]].map(([k, l]) => opt(k, l, s.source || "ookla")).join("")}</select></div>
     <div class="k">${titleCase("speedtest.net server")}<small class="st-srvnote">${cfOnlyNow ? "Not used: Cloudflare picks its nearest data centre." : "Your provider's own server keeps results from wobbling between servers. A pinned server is still used on days it isn't in the nearby list."}</small></div>
     <div class="f"><select name="ookla_server"${cfOnlyNow ? " disabled" : ""}>${srvOpts}</select></div>
-    <div class="k">${titleCase("Connection")}<small class="st-methnote">${cfOnlyNow ? "Not used: Cloudflare is always tested over the web." : "Direct talks to the server in Speedtest's own protocol, like the Speedtest app. Web uses HTTPS requests and reads a little lower. Direct switches to Web by itself if a server doesn't answer."}</small></div>
-    <div class="f"><select name="method"${cfOnlyNow ? " disabled" : ""}>${opt("direct", "Direct · Speedtest Protocol (Recommended)", s.method || "direct")}${opt("https", "Web · HTTPS", s.method || "direct")}</select></div>
+    <div class="k">${titleCase("Connection")}<small class="st-methnote">${cfOnlyNow ? "Not used: Cloudflare is always tested over the web." : "Web gave the higher, steadier upload in tests on a Raspberry Pi. Direct talks to the server in Speedtest's own protocol, like the Speedtest app, and switches to Web by itself if a server doesn't answer."}</small></div>
+    <div class="f"><select name="method"${cfOnlyNow ? " disabled" : ""}>${opt("https", "Web · HTTPS (Recommended)", s.method || "https")}${opt("direct", "Direct · Speedtest Protocol", s.method || "https")}</select></div>
     <div class="k">${titleCase("Test length")}<small>Longer tests are steadier but use more data.</small></div>
     <div class="f"><select name="length">${Object.entries(SPT_LEN).map(([k, [l, sec]]) => opt(k, `${l} · about ${sec} s each way`, s.length)).join("")}</select></div>
     <div class="k">${titleCase("Skip when busy")}<small>A test competes with whoever is using the line, and reads low.</small></div>
@@ -7342,7 +7342,7 @@ function renderSpeedSettings() {
       f.querySelector("[name='ookla_server']").disabled = cfOnly;
       f.querySelector("[name='method']").disabled = cfOnly;
       f.querySelector(".st-srvnote").textContent = cfOnly ? "Not used: Cloudflare picks its nearest data centre." : "Your provider's own server keeps results from wobbling between servers. A pinned server is still used on days it isn't in the nearby list.";
-      f.querySelector(".st-methnote").textContent = cfOnly ? "Not used: Cloudflare is always tested over the web." : "Direct talks to the server in Speedtest's own protocol, like the Speedtest app. Web uses HTTPS requests and reads a little lower. Direct switches to Web by itself if a server doesn't answer.";
+      f.querySelector(".st-methnote").textContent = cfOnly ? "Not used: Cloudflare is always tested over the web." : "Web gave the higher, steadier upload in tests on a Raspberry Pi. Direct talks to the server in Speedtest's own protocol, like the Speedtest app, and switches to Web by itself if a server doesn't answer.";
     }
     if (e.target.name === "plan_preset" && e.target.value !== "custom") { f.querySelector("[name='plan_down']").value = e.target.value; f.querySelector("[name='plan_up']").value = e.target.value; }
     if (e.target.name === "plan_down" || e.target.name === "plan_up") {
