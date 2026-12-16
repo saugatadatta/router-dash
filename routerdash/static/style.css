@@ -3260,7 +3260,11 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 @media (max-width: 900px) {
   .pcg { grid-template-columns: 1fr; gap: 18px; }
   .pcg-log li { grid-template-columns: 16px minmax(0, 1fr); gap: 2px 10px; }
-  .pcg-log time { font-size: 12px; } .pcg-log span { grid-column: 2; }
+  .pcg-log time { font-size: 12px; }
+  /* icon, then the date beside it, the text under the date (the icon is a span too, so place each one) */
+  .pcg-log li > .ico { grid-column: 1; grid-row: 1; }
+  .pcg-log li > time { grid-column: 2; grid-row: 1; }
+  .pcg-log li > span:not(.ico) { grid-column: 2; grid-row: 2; }
 }
 
 
