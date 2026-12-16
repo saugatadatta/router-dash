@@ -51,7 +51,7 @@ Things the routers' own web pages and apps can't do, built on top of them:
 | **Routers** | A Jio Centrum fibre gateway (tested: JCO4032) with a TP-Link Archer router behind it (tested: Archer BE400). Most pages work with just one of them. |
 | **Network** | The machine running RouterDash must be on the TP-Link network. The Jio Gateway is reached through the TP-Link Router. |
 | **Docker (recommended)** | Any Docker host, `linux/amd64` or `linux/arm64` (a Raspberry Pi 4 works well). Portainer is optional. |
-| **Or Windows** | Windows 10 / 11 with Python 3.10 or newer. Router passwords go into Windows Credential Manager. |
+| **Or Windows** | Windows 10 / 11 (64-bit) with Python 3.10 or newer, runs directly on the PC. Router passwords go into Windows Credential Manager. See [Windows](#windows-runs-directly-on-your-pc-while-the-app-is-open). |
 | **Router access** | The admin password of each router (and the Jio Gateway's user name, usually `admin`). |
 | **Optional** | One or more AdGuard Home servers for the SecureDNS page. A Cloudflare Tunnel (or similar) for access from outside. |
 
@@ -80,7 +80,19 @@ The image `ghcr.io/saugatadatta/router-dash:latest` is public and is rebuilt on 
 Back up **both** volumes, `routerdash-data` and `routerdash-vault`: the database can't be decrypted without the vault
 key. More in [`docker/README.md`](docker/README.md).
 
-### Windows (runs while the app is open)
+### Windows (runs directly on your PC, while the app is open)
+
+**What you need**
+
+| | |
+|---|---|
+| **Windows** | Windows 10 or 11, 64-bit. PowerShell is built in. |
+| **Python** | 3.10 or newer, from [python.org](https://www.python.org/downloads/windows/) (tick *Add python.exe to PATH* in the installer) or `winget install Python.Python.3.12`. Check with `python --version`. |
+| **The code** | [Git](https://git-scm.com/download/win) to clone it, or *Code > Download ZIP* on GitHub and extract it. |
+| **Network** | The PC on the TP-Link network (Wi-Fi or Ethernet), and internet access the first time to download the packages. |
+| **Disk** | About 200 MB for the app and its Python packages (`.venv`), plus a few MB of history. |
+
+**Install and start**
 
 ```powershell
 git clone https://github.com/saugatadatta/router-dash.git
@@ -88,8 +100,36 @@ cd router-dash
 .\run.ps1
 ```
 
-The first run creates `.venv`, installs the packages and opens <http://127.0.0.1:8765/> (this PC only).
-Options: `.\run.ps1 --port 9000`, `--no-browser`. Without the script: `.\.venv\Scripts\python.exe -m routerdash`.
+The first run creates a private Python environment (`.venv` in the folder), installs the packages from
+`requirements.txt`, then opens <http://127.0.0.1:8765/> in your browser. Later runs start in a few seconds. Then
+[configure](#configure) it in the page.
+
+- **"Running scripts is disabled on this system"**: run it once with
+  `powershell -ExecutionPolicy Bypass -File .\run.ps1`, or allow your own scripts with
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. A downloaded ZIP may also need `Get-ChildItem -Recurse | Unblock-File`.
+- **Options**: `.\run.ps1 --port 9000` (another port), `--no-browser` (don't open the browser). Without the script:
+  `.\.venv\Scripts\python.exe -m routerdash`.
+- **Only this PC can open it**: on Windows RouterDash listens on `127.0.0.1` and answers only to that address, so no
+  firewall change is needed. To open it from phones or other PCs, use the Docker version.
+- **Stop it** with `Ctrl+C` in its window, or close the window. Collection, watchdogs and speed tests run only while
+  it is open (and pause while the PC sleeps); for around-the-clock collection use Docker.
+- **Start it at sign-in** (optional): press `Win+R`, open `shell:startup`, and add a shortcut with the target
+  `powershell -WindowStyle Minimized -ExecutionPolicy Bypass -File "C:\path\to\router-dash\run.ps1" --no-browser`.
+
+**Update**
+
+```powershell
+cd router-dash
+git pull
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\run.ps1
+```
+
+With a ZIP, extract the new version over the old folder instead of `git pull`. Settings and passwords are kept: they
+are not stored in the app folder.
+
+**Remove**: delete the app folder and `%APPDATA%\RouterDash`, and the `RouterDash` entries in
+*Control Panel > Credential Manager > Windows Credentials*.
 
 | | Docker | Windows |
 |---|---|---|
