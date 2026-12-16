@@ -7061,7 +7061,9 @@ function renderSpeedtest() {
   const meet = (a, k) => (a.length ? sptPct(a.filter((x) => x[k] >= plan[k] * 0.8).length, a.length) : null);
   const fails = cur.filter((x) => x.fail);
   const idle = sptMed(c.map((x) => x.ping)), loaded = sptMed(c.map((x) => x.loaded));
-  const rise = idle != null && loaded != null ? Math.max(0, loaded - idle) : null, [gr, gc] = sptGrade(rise);
+  const rise = idle != null && loaded != null ? Math.max(0, loaded - idle) : null;
+  // the hero tile shows the latest test, so its note and grade use that test too
+  const lastRise = last && last.ping != null && last.loaded != null ? Math.max(0, last.loaded - last.ping) : null, [gr, gc] = sptGrade(lastRise);
   const month = sptOk(T.filter((x) => x.t > now - 30 * 86400e3));
   const byH = Array.from({ length: 24 }, (_, h) => sptMean(month.filter((x) => new Date(x.t).getHours() === h).map((x) => x.down)));
   const known = byH.map((v, h) => [v, h]).filter(([v]) => v != null);
@@ -7113,7 +7115,7 @@ function renderSpeedtest() {
       <p class="sp-lede">${verdict[1]}</p>
       <dl class="sp-facts">
         <div><dt>Ping</dt><dd>${sptF1(last?.ping)}<small>ms</small></dd><span>jitter ${sptF1(last?.jitter)} ms</span></div>
-        <div><dt>Under Load</dt><dd>${sptF1(last?.loaded)}<small>ms</small><b class="st-grade ${gc}" title="Responsiveness: how much ping rises while the line is full">${gr}</b></dd><span>${rise == null ? "not measured" : rise < 5 ? "no rise while busy" : `+${Math.round(rise)} ms while busy`}</span></div>
+        <div><dt>Under Load</dt><dd>${sptF1(last?.loaded)}<small>ms</small><b class="st-grade ${gc}" title="Responsiveness: how much ping rises while the line is full">${gr}</b></dd><span>${lastRise == null ? "not measured" : lastRise < 5 ? "no rise while busy" : `+${Math.round(lastRise)} ms while busy`}</span></div>
         <div><dt>Reliability</dt><dd>${relPct == null ? "—" : relPct}<small>${relPct == null ? "" : "%"}</small></dd><span>${c.length} of ${cur.length} completed</span></div>
         <div><dt>Plan Delivered</dt><dd>${pd == null ? "—" : pd}<small>${pd == null ? "" : "%"}</small></dd><span>typical, of ${sptF1(plan.down)}/${sptF1(plan.up)} Mbps</span></div>
       </dl>
