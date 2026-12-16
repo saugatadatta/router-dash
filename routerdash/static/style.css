@@ -3549,3 +3549,27 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 .vpf-tag.ok { color: var(--ok); }
 .vpf-tag .ico, .vpf-tag svg { width: 13px; height: 13px; }
 @media (max-width: 640px) { .vf-ctl { margin-right: auto; } .vf-pop { right: auto; left: 0; } }
+
+/* Network Map on a phone: the map gets the room - the figures are one thin strip along the top, the zoom buttons a
+   slim column in the bottom-right corner, the overview mini-map is left out (a finger pans the map), the key stays
+   bottom-left beside the zoom column */
+@container nmstage (width < 520px) {
+  .nm-mini, .nm-mini.show { display: none; }
+  .nm-hud { left: 8px; right: 8px; top: 8px; width: auto; max-width: none; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 12px; }
+  .nm-hs { padding: 5px 6px 5px 14px; min-width: 0; }
+  .nm-hs::before { left: 6px; top: 7px; bottom: 7px; width: 2.5px; }
+  .nm-hs:nth-child(n + 3) { border-top: 0; }
+  .nm-hs + .nm-hs, .nm-hs:nth-child(even) { border-left: 1px solid color-mix(in srgb, var(--text) 7%, transparent); }
+  .nm-hs .k { font-size: 8.5px; letter-spacing: .05em; overflow: hidden; text-overflow: ellipsis; }
+  .nm-hs .v { font-size: 15px; }
+  .nm-hs .v small { font-size: 9.5px; margin-left: 2px; }
+  .nm-hs.on .v small, .nm-hs.mv .v small { display: none; }          /* "devices": the label above says it */
+  .nm-zoom { flex-direction: column; top: auto; bottom: 10px; right: 8px; padding: 3px; gap: 0; border-radius: 12px; }
+  .nm-zoom button { width: 34px; height: 34px; }
+  .nm-zoom .sep { width: 20px; height: 1px; margin: 3px 0; }
+  .nm-zoom .pct { min-width: 0; padding: 2px 0; font-size: 10.5px; }
+  .nm-keys { max-width: calc(100% - 68px); display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 7px 10px; }
+  .nm-keys > b, .nm-klong { display: none; }                       /* one short line: the dots and what they carry */
+}
+.nm-kshort { display: none; }
+@container nmstage (width < 520px) { .nm-kshort { display: inline; } }

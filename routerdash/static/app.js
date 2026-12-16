@@ -6301,8 +6301,8 @@ function nmBuild() {
       <svg id="nm-map" role="img" aria-label="Network map: both routers and every device" preserveAspectRatio="xMidYMid meet" viewBox="${NM.X} ${NM.Y} ${NM.W} ${NM.H}"></svg>
       <div class="nm-hud" id="nm-hud"></div>
       <div class="nm-keys"><b>${nmDmCfg().on ? "Distance ≈ estimated from Wi-Fi signal" : "Distance = Wi-Fi signal"}</b><span>${nmDmCfg().on ? "2.4 GHz and 5 GHz / MLO each use their own model · bigger = more data today" : "closer to the router = stronger · bigger = more data today"}</span>
-        <span class="nm-kline"><span class="nm-kdots"><i class="nm-n-mlo"></i><i class="nm-n-g5"></i><i class="nm-n-g24"></i></span>download: dots travel out to the device, in its network's colour</span>
-        <span class="nm-kline"><span class="nm-kdots"><i class="up"></i></span>upload: orange dots travel back to the router</span>
+        <span class="nm-kline"><span class="nm-kdots"><i class="nm-n-mlo"></i><i class="nm-n-g5"></i><i class="nm-n-g24"></i></span><span class="nm-klong">download: dots travel out to the device, in its network's colour</span><span class="nm-kshort">Download</span></span>
+        <span class="nm-kline"><span class="nm-kdots"><i class="up"></i></span><span class="nm-klong">upload: orange dots travel back to the router</span><span class="nm-kshort">Upload</span></span>
         <span class="hint">Scroll to zoom · drag to move · <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> · <kbd>F</kbd> full screen · zoom in for IPs and types</span></div>
       <div class="nm-mini" id="nm-mini" title="Overview - click to jump there"><svg viewBox="${NM.X} ${NM.Y} ${NM.W} ${NM.H}" preserveAspectRatio="xMidYMid meet"><use href="#nm-scene"/><rect class="vp" id="nm-vp"/></svg></div>
       <div class="nm-zoom" role="group" aria-label="Zoom">
