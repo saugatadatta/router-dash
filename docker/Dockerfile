@@ -1,6 +1,7 @@
 # RouterDash - server mode (built by .github/workflows/docker-image.yml for linux/amd64 and linux/arm64).
 # Build context: the repository root  ->  docker build -f docker/Dockerfile .
-FROM python:3.12-slim
+# the official python image, through Google's copy of Docker Hub (no Docker Hub pull limits on shared builders)
+FROM mirror.gcr.io/library/python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
