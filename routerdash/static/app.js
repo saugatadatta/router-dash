@@ -6304,7 +6304,6 @@ function nmBuild() {
         <span class="nm-kline"><span class="nm-kdots"><i class="nm-n-mlo"></i><i class="nm-n-g5"></i><i class="nm-n-g24"></i></span><span class="nm-klong">download: dots travel out to the device, in its network's colour</span><span class="nm-kshort">Download</span></span>
         <span class="nm-kline"><span class="nm-kdots"><i class="up"></i></span><span class="nm-klong">upload: orange dots travel back to the router</span><span class="nm-kshort">Upload</span></span>
         <span class="hint">Scroll to zoom · drag to move · <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> · <kbd>F</kbd> full screen · zoom in for IPs and types</span></div>
-      <div class="nm-mini" id="nm-mini" title="Overview - click to jump there"><svg viewBox="${NM.X} ${NM.Y} ${NM.W} ${NM.H}" preserveAspectRatio="xMidYMid meet"><use href="#nm-scene"/><rect class="vp" id="nm-vp"/></svg></div>
       <div class="nm-zoom" role="group" aria-label="Zoom">
         <button type="button" id="nm-zout" title="Zoom out (−)" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
         <span class="pct" id="nm-pct">100%</span>
@@ -6334,7 +6333,7 @@ function nmBuild() {
   // drag to pan, two fingers to pinch. The pointer is captured only once a drag has really started: captured on
   // press, Chrome would send the click to the stage instead of the device.
   stage.addEventListener("pointerdown", (e) => {
-    if (e.button > 0 || e.target.closest(".nm-zoom, .nm-mini, .nm-pop, .nm-keys, .nm-fs, .nm-side, .nm-hud")) return;
+    if (e.button > 0 || e.target.closest(".nm-zoom, .nm-pop, .nm-keys, .nm-fs, .nm-side, .nm-hud")) return;
     nm.ptrs.set(e.pointerId, [e.clientX, e.clientY]);
     if (nm.ptrs.size === 1) { nm.drag = { x: e.clientX, y: e.clientY, vb: { ...nm.vb } }; nm.moved = false; }
     if (nm.ptrs.size === 2) { for (const id of nm.ptrs.keys()) { try { stage.setPointerCapture(id); } catch (_) { /* gone */ } }
@@ -6369,11 +6368,6 @@ function nmBuild() {
     const d = nmFind(g.dataset.dev); if (!d) { tip.hidden = true; return; }
     nm.tipId = d.id || g.dataset.dev; tip.innerHTML = nmTipText(d); tip.hidden = false;
     const st = stage.getBoundingClientRect(); tip.style.left = `${Math.min(e.clientX - st.left + 16, st.width - 290)}px`; tip.style.top = `${e.clientY - st.top + 16}px`; });
-  $("#nm-mini").addEventListener("click", (e) => {
-    const r = e.currentTarget.getBoundingClientRect(), s = Math.min(r.width / NM.W, r.height / NM.H);
-    const x = NM.X + (e.clientX - r.left - (r.width - NM.W * s) / 2) / s, y = NM.Y + (e.clientY - r.top - (r.height - NM.H * s) / 2) / s;
-    nmTween(nmClamp({ ...nm.vb, x: x - nm.vb.w / 2, y: y - nm.vb.h / 2 }));
-  });
   $("#nm-pop").addEventListener("click", (e) => { const b = e.target.closest("[data-nm]"); if (!b) return;
     const d = nmFind(nm.sel), a = b.dataset.nm;
     if (a === "close") { nmClose(); return; }
@@ -6409,7 +6403,6 @@ function nmFit() {
   const v = nm.vb, fitted = Math.abs(v.x - NM.X) + Math.abs(v.y - NM.Y) + Math.abs(v.w - NM.W) + Math.abs(v.h - NM.H) < 1;
   Object.assign(NM, b);
   if (fitted) { cancelAnimationFrame(nm.tw); nm.vb = { x: NM.X, y: NM.Y, w: NM.W, h: NM.H }; }
-  const mini = $("#nm-mini"); if (mini) { $("svg", mini).setAttribute("viewBox", `${NM.X} ${NM.Y} ${NM.W} ${NM.H}`); mini.style.aspectRatio = `${NM.W} / ${NM.H}`; }
 }
 function nmBestFit(stage, W, H) {
   const sr = stage.getBoundingClientRect();
@@ -6445,10 +6438,6 @@ function nmApply() {
   svg.setAttribute("viewBox", `${v.x.toFixed(2)} ${v.y.toFixed(2)} ${v.w.toFixed(2)} ${v.h.toFixed(2)}`);
   $("#nm-pct").textContent = `${Math.round(z * 100)}%`;
   svg.classList.toggle("far", z < 0.85); svg.classList.toggle("near", z >= 1.6);
-  // the overview's frame = what is on screen (letterboxing included)
-  const r = stage.getBoundingClientRect(), s = Math.min(r.width / v.w, r.height / v.h) || 1, vw = r.width / s, vh = r.height / s, vp = $("#nm-vp");
-  vp.setAttribute("x", v.x + v.w / 2 - vw / 2); vp.setAttribute("y", v.y + v.h / 2 - vh / 2); vp.setAttribute("width", vw); vp.setAttribute("height", vh);
-  $("#nm-mini").classList.toggle("show", z > 1.15);
   nmPlace();
 }
 function nmClamp(v) {

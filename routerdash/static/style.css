@@ -1369,12 +1369,6 @@ tr.sel td { background: var(--panel-2); }
 .nm-zoom button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .nm-zoom .pct { min-width: 52px; text-align: center; font: 600 12px var(--font); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .nm-zoom .sep { width: 1px; height: 20px; background: var(--line-2); margin: 0 4px; }
-.nm-mini { position: absolute; right: 16px; bottom: 64px; width: 210px; aspect-ratio: 1640 / 1040; border-radius: 12px; overflow: hidden; z-index: 2; cursor: pointer;
-  background: color-mix(in srgb, var(--panel) 90%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--line-2); box-shadow: var(--shadow);
-  opacity: 0; transform: translateY(6px); pointer-events: none; transition: .2s ease; }
-.nm-mini.show { opacity: 1; transform: none; pointer-events: auto; }
-.nm-mini svg { width: 100%; height: 100%; display: block; }
-.nm-mini .vp { fill: color-mix(in srgb, var(--accent) 14%, transparent); stroke: var(--accent); stroke-width: 8; }
 .nm-keys { position: absolute; left: 16px; bottom: 16px; display: grid; gap: 4px; font-size: 12px; color: var(--text-2); max-width: 280px; z-index: 2;
   background: color-mix(in srgb, var(--panel) 84%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .nm-keys .hint { color: var(--muted); font-size: 11.5px; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; }
@@ -3554,7 +3548,6 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
    slim column in the bottom-right corner, the overview mini-map is left out (a finger pans the map), the key stays
    bottom-left beside the zoom column */
 @container nmstage (width < 520px) {
-  .nm-mini, .nm-mini.show { display: none; }
   .nm-hud { left: 8px; right: 8px; top: 8px; width: auto; max-width: none; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 12px; }
   .nm-hs { padding: 5px 6px 5px 14px; min-width: 0; }
   .nm-hs::before { left: 6px; top: 7px; bottom: 7px; width: 2.5px; }
