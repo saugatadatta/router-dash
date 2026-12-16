@@ -2186,15 +2186,20 @@ function vfCtl() {
       Phones, tablets and many newer devices join with a private (random) address, sometimes a new one for each Wi-Fi network.
       VPN Merge lists devices by address, so a new one drops the device out of its tunnel.
       <span class="vf-p">When a device listed here comes back with a new private address and the same name, RouterDash adds it
-      to the same tunnel with the same VPN Access within about 30 s. The old address is removed once it has been offline for 10 min.</span>
+      to the same tunnel with the same VPN Access within about 30 s.</span>
+      <span class="vf-p">One address is kept for each Wi-Fi network the device uses (5G, 2.4G, guest), so moving between them never
+      drops it out of the tunnel. An address is removed 10 min after the device starts using a newer one on the same network,
+      or when a name has more than 3 addresses (the one unused longest goes).</span>
       <span class="vf-p">Devices with a real hardware address, blank or "Unknown" names, and any device you remove yourself are left alone.
       Every change is in the Watchdog Log.</span></div>` : ""}`;
 }
 function vfTag(mac) {
   const f = state.vw?.follow; if (!f || !f.on) return "";
-  if (f.added?.includes(mac)) return `<span class="vpf-tag ok">${ico("wand")}Added by name</span>`;
+  const ap = f.aps?.[mac], net = ap ? `<span class="vpf-net">${ico("wifi")}${esc(ap)}</span>` : "";
   const w = f.waiting?.[mac];
-  return w != null ? `<span class="vpf-tag">${ico("clock")}Old address · removed in ${Math.max(1, Math.ceil(w / 60))} min</span>` : "";
+  if (w != null) return `<span class="vpf-tag">${ico("clock")}Old${ap ? ` ${esc(ap)}` : ""} address · removed in ${Math.max(1, Math.ceil(w / 60))} min</span>`;
+  if (f.added?.includes(mac)) return `<span class="vpf-tag ok">${ico("wand")}Added by name</span>${net}`;
+  return net ? `<span class="vpf-tag mute">${net}</span>` : "";
 }
 function drawVf() {
   const c = $("#vf-ctl"); if (c) { c.innerHTML = vfCtl(); fillIcons(c); }

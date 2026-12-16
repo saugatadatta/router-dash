@@ -1660,18 +1660,20 @@ def _vpn(now: float) -> dict:
                              "enabled": p["on"], "server_key": p["key"], "server_name": p["name"], "stale": False})
     cands = [{"mac": d["mac"], "raw_mac": _dash(d["mac"]), "name": d["name"], "type": d["type"], "online": _online(d, now), "ip": d["ip"]}
              for d in _TP]
-    # Follow Devices by Name: Work Phone came back with a new private address; its old one waits to be removed
+    # Follow Devices by Name: Work Phone uses one private address on 5G (now) and one on 2.4G (kept); an older 5G
+    # address it no longer uses waits to be removed
     wp = next(a for a in assigned if a["name"] == "Work Phone")
-    old = _VF_OLD
-    assigned.insert(assigned.index(wp), wp | {"mac": old, "raw_mac": old, "index": 0})
+    for old in (_VF_OLD, _VF_RETIRED):
+        assigned.insert(assigned.index(wp) + 1, wp | {"mac": old, "raw_mac": old, "index": 0})
+        cands.append({"mac": old, "raw_mac": _dash(old), "name": "Work Phone", "type": "Mobile", "online": False, "ip": ""})
     for i, a in enumerate(assigned):
         a["index"] = i
-    cands.append({"mac": old, "raw_mac": _dash(old), "name": "Work Phone", "type": "Mobile", "online": False, "ip": ""})
     return {"enabled": True, "mode": "custom", "mode_server_key": "", "mode_server_des": "", "profiles": profiles,
             "assigned": assigned, "candidates": cands}
 
 
-_VF_OLD = _mac_for("Work Phone|before")      # Work Phone's previous private address, still listed
+_VF_OLD = _mac_for("Work Phone|before")      # Work Phone's 2.4G private address, kept while it uses 5G
+_VF_RETIRED = _mac_for("Work Phone|old-5g")   # an older 5G address it no longer uses, waiting to be removed
 _VF_OLDER = _mac_for("Work Phone|long-ago")   # the one before that, already removed
 
 
@@ -2176,7 +2178,7 @@ def _vpn_watchdog(now: float) -> dict:
     k = lambda n: by[n]["key"] if n in by else ""   # noqa: E731
     wp = next(d["mac"] for d in _TP if d["name"] == "Work Phone")
     H = [  # (seconds ago, level, tunnel, text) - newest first
-        (170, "ok", "Singapore", f"Work Phone came back with a new private address {wp} - added it here, like {_VF_OLD}"),
+        (170, "ok", "Singapore", f"Work Phone came back with a new private address {wp} on 5G Wi-Fi - added it here, like {_VF_OLD}"),
         (180, "ok", "Tokyo", "Verified for Game Console: traffic flows (8.4 Mbps down, 0.6 Mbps up)"),
         (200, "info", "Tokyo", "Game Console started using it - checking that traffic flows"),
         (2 * 3600 + 210, "ok", "Frankfurt", "Reconnect worked - traffic is back (4.2 Mbps down)"),
@@ -2188,15 +2190,16 @@ def _vpn_watchdog(now: float) -> dict:
         (2 * 3600 + 306, "warn", "Frankfurt", "Devices are sending (12.8 kbps into the tunnel) but nothing is coming back - watching"),
         (6 * 3600 + 30, "info", "Singapore", "No traffic from Work Phone yet - will check when it is used"),
         (6 * 3600 + 120, "info", "Singapore", "Work Phone started using it - checking that traffic flows"),
-        (7 * 3600, "ok", "Singapore", f"Removed Work Phone's old address {_VF_OLDER} - offline 10 min while the device uses a newer one"),
-        (7 * 3600 + 600, "ok", "Singapore", f"Work Phone came back with a new private address {_VF_OLD} - added it here, like {_VF_OLDER}"),
+        (7 * 3600, "ok", "Singapore", f"Removed Work Phone's old 2.4G address {_VF_OLDER} - on 2.4G Wi-Fi it now uses {_VF_OLD} (offline 10 min)"),
+        (7 * 3600 + 600, "ok", "Singapore", f"Work Phone came back with a new private address {_VF_OLD} on 2.4G Wi-Fi - added it here, like {_VF_OLDER}"),
         (9 * 3600, "warn", "Tokyo", "Tunnel disconnected"),
         (9 * 3600 - 45, "ok", "Tokyo", "Tunnel connected"),
     ]
     hist = [{"t": now - a, "level": lv, "key": k(n), "tunnel": n, "text": tx} for a, lv, n, tx in H]
     hist.sort(key=lambda e: -e["t"])
     return {"merge_on": True, "tunnels": tunnels, "history": hist, "busy": "", "step": "",
-            "follow": {"on": True, "added": [wp], "waiting": {_VF_OLD: int(600 - (now - 170) % 600) or 600}},
+            "follow": {"on": True, "added": [wp], "waiting": {_VF_RETIRED: int(600 - (now - 170) % 600) or 600},
+                       "aps": {wp: "5G", _VF_OLD: "2.4G", _VF_RETIRED: "5G"}},
             "max_tries": 3, "cooldown": 600, "dead_after": 45}
 
 

@@ -762,7 +762,16 @@ def vf_settings() -> dict:
     s.setdefault("on", True)
     s.setdefault("dismissed", {})   # MAC -> when you removed it in RouterDash (not added back by name for 30 days)
     s.setdefault("added", {})       # MAC -> when RouterDash added it by name
+    s.setdefault("aps", {})         # MAC -> the Wi-Fi network it was last used on (one address is kept per network)
     return s
+
+
+def _vf_ap(c: dict) -> str:
+    """The Wi-Fi network a live client is on, as Follow by Name tells them apart: its band, and Guest for guest Wi-Fi."""
+    band = str(c.get("band") or "").strip()
+    if not band or band.lower() == "wired":
+        return ""
+    return f"Guest {band}" if c.get("guest") else band
 
 
 def _vf_online(info: dict, now: float) -> list:
@@ -778,8 +787,10 @@ def _vf_online(info: dict, now: float) -> list:
                 continue
             if m in by:
                 by[m]["online"] = True
+                by[m]["ap"] = _vf_ap(c)
             else:
-                cands.append({"mac": m, "raw_mac": m.replace(":", "-"), "name": c.get("name", ""), "type": c.get("type", ""), "online": True})
+                cands.append({"mac": m, "raw_mac": m.replace(":", "-"), "name": c.get("name", ""), "type": c.get("type", ""), "online": True,
+                              "ap": _vf_ap(c)})
     return cands
 
 
@@ -794,16 +805,24 @@ def _vf_round(t) -> None:
     names = {p["key"]: p["name"] for p in info.get("profiles") or []}
     s["dismissed"] = vpnfollow.prune_dismissed(s["dismissed"], now)
     s["added"] = {m: v for m, v in s["added"].items() if now - v < vpnfollow.DISMISS_KEEP}
-    p = vpnfollow.plan(info.get("assigned"), _vf_online(info, now), _vf["seen"], now, s["dismissed"], set(names))
+    aps_before = dict(s["aps"])
+    p = vpnfollow.plan(info.get("assigned"), _vf_online(info, now), _vf["seen"], now, s["dismissed"], set(names), aps=s["aps"])
     _vf["waiting"] = p["waiting"]
+    listed = {vpnfollow.norm_mac(a.get("mac") or a.get("raw_mac")) for a in info.get("assigned") or []}
+    s["aps"] = {m: v for m, v in s["aps"].items() if m in listed or any(a["mac"] == m for a in p["add"])}
     if not p["add"] and not p["remove"]:
+        if s["aps"] != aps_before:              # a listed address seen on a (new) network: remember it
+            s2 = vf_settings()
+            s2["aps"] = s["aps"]
+            store.set_value("vpn_follow", s2)
         return
     for a in p["add"]:
         tun = names.get(a["server_key"], "VPN Merge")
         try:
             t.vpn_assign([a], a["server_key"], enabled=a["enabled"])
             s["added"][a["mac"]] = now
-            _vw_event("ok", a["server_key"], tun, f"{a['name']} came back with a new private address {a['mac']} - added it here, like "
+            on = f" on {a['ap']} Wi-Fi" if a.get("ap") else ""
+            _vw_event("ok", a["server_key"], tun, f"{a['name']} came back with a new private address {a['mac']}{on} - added it here, like "
                       f"{a['from_mac']}" + ("" if a["enabled"] else " (VPN Access off, as before)"))
         except Exception as e:  # noqa: BLE001
             _vw_event("error", a["server_key"], tun, f"Couldn't add {a['name']}'s new address {a['mac']}: {str(e)[:160]}")
@@ -812,12 +831,17 @@ def _vf_round(t) -> None:
         try:
             t.vpn_unassign(r["raw_mac"])
             s["added"].pop(r["mac"], None)
-            _vw_event("ok", r["server_key"], tun, f"Removed {r['name']}'s old address {r['mac']} - offline {round(r['offline_for'] / 60)} min "
-                      "while the device uses a newer one")
+            mins = round(r["offline_for"] / 60)
+            if r["why"] == "replaced":
+                txt = f"Removed {r['name']}'s old {r['ap']} address {r['mac']} - on {r['ap']} Wi-Fi it now uses {r['newer']} (offline {mins} min)"
+            else:
+                txt = (f"Removed {r['name']}'s address {r['mac']} - unused for {mins} min, and only the {vpnfollow.KEEP} most recent "
+                       "addresses per name are kept")
+            _vw_event("ok", r["server_key"], tun, txt)
         except Exception as e:  # noqa: BLE001
             _vw_event("error", r["server_key"], tun, f"Couldn't remove {r['name']}'s old address {r['mac']}: {str(e)[:160]}")
     s2 = vf_settings()                    # keep a switch flipped meanwhile
-    s2["added"], s2["dismissed"] = s["added"], s["dismissed"]
+    s2["added"], s2["dismissed"], s2["aps"] = s["added"], s["dismissed"], s["aps"]
     store.set_value("vpn_follow", s2)
     vw_take(t.vpn_merge())
     _invalidate()
@@ -994,6 +1018,23 @@ def _vpn_watchdog_loop() -> None:
             time.sleep(30)
 
 
+def _vf_shown_aps(info: dict, fs: dict) -> dict:
+    """The Wi-Fi network to show under each address of a name that has more than one entry here."""
+    if not fs["on"]:
+        return {}
+    count = {}
+    for a in info.get("assigned") or []:
+        k = vpnfollow.name_key(a.get("name", ""))
+        if k:
+            count[k] = count.get(k, 0) + 1
+    out = {}
+    for a in info.get("assigned") or []:
+        m = vpnfollow.norm_mac(a.get("mac") or a.get("raw_mac"))
+        if count.get(vpnfollow.name_key(a.get("name", "")), 0) > 1 and fs["aps"].get(m):
+            out[a.get("mac") or m] = fs["aps"][m]
+    return out
+
+
 def vw_status() -> dict:
     s = vw_settings()
     info = _vwi["info"] or {}
@@ -1011,7 +1052,7 @@ def vw_status() -> dict:
                         "keepalive": (str(f.get("persistent_keepalive") or "") if p.get("type") == "wireguard" else None)})
     fs = vf_settings()
     return {"merge_on": info.get("enabled"), "tunnels": tunnels, "history": s["history"],
-            "follow": {"on": fs["on"], "added": sorted(fs["added"]), "waiting": _vf["waiting"] if fs["on"] else {}},
+            "follow": {"on": fs["on"], "added": sorted(fs["added"]), "waiting": _vf["waiting"] if fs["on"] else {}, "aps": _vf_shown_aps(info, fs)},
             "busy": _vwi["busy"], "step": _vwi["step"], "max_tries": vpnwatch.MAX_TRIES, "cooldown": vpnwatch.COOLDOWN,
             "dead_after": vpnwatch.DEAD_AFTER}
 
