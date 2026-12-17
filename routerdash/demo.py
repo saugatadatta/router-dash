@@ -1468,7 +1468,7 @@ _ST_SERVERS = [
 _PLAN = 300.0
 _ST_SETTINGS = {"enabled": True, "every_min": 60, "minute": 0, "from": "00:00", "to": "23:59", "days": [0, 1, 2, 3, 4, 5, 6],
                 "length": "thorough", "ookla_server": "auto", "plan_down": _PLAN, "plan_up": _PLAN, "skip_busy": True,
-                "busy_mbps": 20.0, "keep_days": 30, "source": "alternate", "method": "https", "ookla_pin": None}
+                "busy_mbps": 20.0, "keep_days": 30, "source": "alternate", "ookla_pin": None}
 
 
 def _home_mbps(t: float) -> float:

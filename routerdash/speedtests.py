@@ -2,10 +2,8 @@
 it is there, else the lowest-ping one, or a pinned server) or Cloudflare (speed.cloudflare.com, its nearest data
 centre), or the two in turn (Settings > Speed Test > Test With).
 
-speedtest.net tests use web (HTTPS) downloads and uploads by default. Settings > Connection can switch them to Speedtest's
-own protocol on the server's port (HI / PING / DOWNLOAD / UPLOAD, as the Speedtest app does), with the web way as its
-fallback. Checked against the bytes a Pi's network interface really moved, both count accurately; the web way gave the
-higher, steadier upload there (about 108 against 86-107 Mbps), so it is the default.
+speedtest.net tests use web (HTTPS) downloads and uploads to the server's /speedtest pages. Speedtest's own protocol on
+port 8080 was tried too (as the Speedtest app does): on a Raspberry Pi it gave a lower, jumpier upload, so it was removed.
 
 Tests run on a schedule from the machine RouterDash runs on (Settings > Speed Test) and on request. Each test runs
 in its own Python process: 4 connections each way, the first 3 s of ramp-up left out, the average over the rest. Each result is a row in the
@@ -37,10 +35,9 @@ DEFAULTS = {
     "enabled": True, "every_min": 60, "minute": 0, "from": "00:00", "to": "23:59", "days": [0, 1, 2, 3, 4, 5, 6],
     "ookla_server": "auto", "length": "standard", "skip_busy": True, "busy_mbps": 20,
     "plan_down": 100, "plan_up": 100, "keep_days": 90, "source": "ookla",
-    "method": "https", "ookla_pin": None,
+    "ookla_pin": None,
 }
 SOURCES = ("ookla", "cloudflare", "alternate")                # alternate: speedtest.net and Cloudflare in turn
-METHODS = ("direct", "https")                                 # speedtest.net: its own protocol, or web requests
 NAMES = {"ookla": "speedtest.net", "cloudflare": "Cloudflare"}
 # ookla_server: "auto" = your internet provider's server when it is nearby, else the lowest ping; "lowest" = the
 # lowest ping every time; or a server id (pinned; its details are kept in ookla_pin, since the list can't be searched by id)
@@ -122,10 +119,6 @@ def save_settings(data: dict) -> dict:
                 raise ValueError("That server isn't in today's nearby list. Pick one from the list.")
             cfg["ookla_pin"] = {k: hit[k] for k in ("id", "host", "sponsor", "name", "km")}
         cfg["ookla_server"] = v
-    if "method" in data:
-        if data["method"] not in METHODS:
-            raise ValueError("Connect directly or over the web.")
-        cfg["method"] = data["method"]
     if "source" in data:
         if data["source"] not in SOURCES:
             raise ValueError("Test with speedtest.net, Cloudflare or both in turn.")
@@ -358,7 +351,7 @@ def _child(provider: str, cfg: dict) -> dict:
     import sys
     args = [sys.executable, "-m", "routerdash.speedtests", "measure",
             json.dumps({"provider": provider, "length": LENGTHS[cfg["length"]], "server": cfg["ookla_server"],
-                        "pin": cfg.get("ookla_pin"), "method": cfg.get("method") or "https"})]
+                        "pin": cfg.get("ookla_pin")})]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     from pathlib import Path
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -446,12 +439,13 @@ def _flow(worker, seconds: float, emit, phase: str) -> tuple:
         raise limited
     if not total[0]:
         raise errs[0] if errs else RuntimeError(f"No data moved during the {phase}")
-    # The result: the ramp-up is left out and the speed is the data moved over the rest, divided by its time - what
+    # The result: the time to the first data and the ramp-up after it are left out, and the speed is the data moved over the rest, divided by its time - what
     # really crossed the line (checked on a Pi against its network byte counters: within 1-5%, the rest being packet
     # headers). Dropping the slowest 30% of half seconds before averaging, as before, read jumpy uploads up to 6% high,
     # and a median picks one of two levels when the line steps between them. The half-second slices are kept, in
     # order, as the test's curve.
-    warm = min(WARMUP, seconds / 3)
+    first = next((t for t, b in marks if b), 0.0)           # a slow connection start isn't counted as slow speed
+    warm = min(first + min(WARMUP, seconds / 3), seconds - 1.0)
     steady = [m for m in marks if m[0] >= warm]
     if len(steady) < 2:
         return total[0] * 8 / seconds / 1e6, total[0], [], None
@@ -466,7 +460,6 @@ class CloudflareLimited(Exception):
 
 
 LIMITED = "CloudflareLimited:"         # how the child process reports it ("<class name>: <message>")
-DIRECT_CHUNK = 25_000_000              # bytes per DOWNLOAD / UPLOAD request in Speedtest's own protocol
 
 # words left out when matching a server's sponsor with the internet provider's name
 _ISP_SKIP = {"limited", "ltd", "pvt", "private", "inc", "llc", "corp", "corporation", "company", "communications",
@@ -492,48 +485,6 @@ def _isp() -> str | None:
         return None
     m = re.search(r'<client\b[^>]*\bisp="([^"]*)"', txt)
     return (m.group(1).strip() or None) if m else None
-
-
-class _Line:
-    """One connection to a speedtest.net server in its own protocol (HI, PING, DOWNLOAD, UPLOAD, QUIT)."""
-
-    def __init__(self, ip: str, port: int, timeout: float = 10) -> None:
-        self.c, self.buf = socket.create_connection((ip, port), timeout=timeout), b""
-
-    def send(self, data: bytes) -> None:
-        self.c.sendall(data)
-
-    def line(self) -> str:
-        while b"\n" not in self.buf:
-            chunk = self.c.recv(4096)
-            if not chunk:
-                raise ConnectionError("The server closed the connection")
-            self.buf += chunk
-        out, self.buf = self.buf.split(b"\n", 1)
-        return out.decode("ascii", "replace").strip()
-
-    def hello(self) -> str:
-        self.send(b"HI\n")
-        h = self.line()
-        if not h.startswith("HELLO"):
-            raise ConnectionError("The server doesn't speak Speedtest's protocol")
-        return h
-
-    def ping(self) -> float:
-        a = time.perf_counter()
-        self.send(b"PING %d\n" % int(time.time() * 1000))
-        if not self.line().startswith("PONG"):
-            raise ConnectionError("Unexpected answer to PING")
-        return (time.perf_counter() - a) * 1000
-
-    def close(self, quit_: bool = True) -> None:
-        try:
-            if quit_:
-                self.send(b"QUIT\n")
-        except OSError:
-            pass
-        finally:
-            self.c.close()
 
 
 def _pick_server(opts: dict, emit) -> tuple:
@@ -578,42 +529,17 @@ def _measure(opts: dict, emit) -> dict:
     best, ip, _, isp = _pick_server(opts, emit)
     host, port = best["host"].rsplit(":", 1)
     port = int(port)
-    ctl = None
-    if (opts.get("method") or "https") == "direct":
-        try:                                     # Speedtest's own protocol, on the server's own port
-            ctl = _Line(ip, port, timeout=5)
-            ctl.hello()
-        except (OSError, ConnectionError):
-            if ctl is not None:
-                ctl.close(False)
-            ctl = None                           # no answer in its protocol: the web (HTTPS) way instead
     emit({"phase": "ping"})
-    pings = []
-    if ctl is not None:
-        try:
-            ctl.ping()                           # the first one warms the path; it isn't counted
-            for _ in range(12):
-                pings.append(ctl.ping())
-                time.sleep(0.05)
-        except (OSError, ConnectionError):
-            pings = []
-    if not pings:
-        pings = _ping_tcp(ip, port, 12)
+    pings = _ping_tcp(ip, port, 12)
     if not pings:
         raise RuntimeError("The server stopped answering")
-    dl, ul = _direct_workers(ip, port) if ctl is not None else _web_workers(best["host"])
+    dl, ul = _web_workers(best["host"])
     loaded, lstop = [], threading.Event()
 
     def pinger():
         lstop.wait(WARMUP)
         while not lstop.is_set():
-            try:
-                if ctl is not None:
-                    loaded.append(ctl.ping())    # on the open connection, like the Speedtest app
-                else:
-                    loaded.extend(_ping_tcp(ip, port, 1))
-            except (OSError, ConnectionError):
-                loaded.extend(_ping_tcp(ip, port, 1))
+            loaded.extend(_ping_tcp(ip, port, 1))
             lstop.wait(0.3)
     t0 = time.time()
     lp = threading.Thread(target=pinger, daemon=True)
@@ -623,8 +549,6 @@ def _measure(opts: dict, emit) -> dict:
     finally:
         lstop.set()
         lp.join(3)
-        if ctl is not None:
-            ctl.close()
     up, bu, ucurve, upeak = _flow(ul, seconds, emit, "upload")
     via = None
     try:                                         # the address family the test connections used
@@ -636,58 +560,7 @@ def _measure(opts: dict, emit) -> dict:
             "jitter": _jitter(pings), "loaded": round(statistics.median(loaded), 1) if loaded else None,
             "server": f"{best['sponsor']} · {best['name']}", "server_id": best["id"], "km": best.get("km"), "isp": isp,
             "via": via, "bytes": int(bd + bu), "secs": round(time.time() - t0, 1),
-            "down_curve": dcurve, "up_curve": ucurve, "down_peak": dpeak, "up_peak": upeak,
-            "method": "direct" if ctl is not None else "https"}
-
-
-def _direct_workers(ip: str, port: int) -> tuple:
-    """Download and upload in Speedtest's own protocol: 25 MB requests back to back on each connection."""
-    import os
-    # random, so nothing on the way can compress it; no line breaks inside, so the server reads it as one upload
-    filler = os.urandom(DIRECT_CHUNK).translate(bytes.maketrans(b"\n", b"#"))
-
-    def dl(stop, add):
-        ln = _Line(ip, port)
-        try:
-            ln.hello()
-            while not stop.is_set():
-                ln.send(b"DOWNLOAD %d\n" % DIRECT_CHUNK)
-                left = DIRECT_CHUNK - len(ln.buf)
-                add(len(ln.buf))
-                ln.buf = b""
-                while left > 0:
-                    if stop.is_set():
-                        return
-                    chunk = ln.c.recv(min(262144, left))
-                    if not chunk:
-                        raise ConnectionError("The server closed the connection")
-                    left -= len(chunk)
-                    add(len(chunk))
-        finally:
-            ln.close(False)
-
-    def ul(stop, add):
-        ln = _Line(ip, port)
-        try:
-            ln.hello()
-            while not stop.is_set():
-                head = b"UPLOAD %d 0\n" % DIRECT_CHUNK
-                ln.send(head)
-                add(len(head))
-                body = memoryview(filler)[:DIRECT_CHUNK - len(head) - 1]
-                for i in range(0, len(body), 65536):
-                    if stop.is_set():
-                        return
-                    part = body[i:i + 65536]
-                    ln.c.sendall(part)
-                    add(len(part))
-                ln.send(b"\n")
-                add(1)
-                if not ln.line().startswith("OK"):
-                    raise ConnectionError("The server didn't accept the upload")
-        finally:
-            ln.close(False)
-    return dl, ul
+            "down_curve": dcurve, "up_curve": ucurve, "down_peak": dpeak, "up_peak": upeak, "method": "https"}
 
 
 def _web_workers(host_port: str) -> tuple:

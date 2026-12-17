@@ -7216,7 +7216,7 @@ function sptForm() {
   const v = (n) => f.querySelector(`[name="${n}"]`);
   return { every_min: +v("every_min").value, minute: +v("minute").value, from: v("from").value || "00:00", to: v("to").value || "23:59",
     days: $$("input[name='day']", f).filter((i) => i.checked).map((i) => +i.value),
-    source: v("source").value, ookla_server: v("ookla_server").value, method: v("method").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
+    source: v("source").value, ookla_server: v("ookla_server").value, length: v("length").value, skip_busy: v("skip_busy").checked, busy_mbps: +v("busy_mbps").value,
     plan_down: +v("plan_down").value, plan_up: +v("plan_up").value, keep_days: +v("keep_days").value };
 }
 function sptEstimate() {
@@ -7295,8 +7295,6 @@ function renderSpeedSettings() {
     <div class="f"><select name="source">${[["ookla", "speedtest.net"], ["cloudflare", "Cloudflare"], ["alternate", "Both, in turn"]].map(([k, l]) => opt(k, l, s.source || "ookla")).join("")}</select></div>
     <div class="k">${titleCase("speedtest.net server")}<small class="st-srvnote">${cfOnlyNow ? "Not used: Cloudflare picks its nearest data centre." : "Your provider's own server keeps results from wobbling between servers. A pinned server is still used on days it isn't in the nearby list."}</small></div>
     <div class="f"><select name="ookla_server"${cfOnlyNow ? " disabled" : ""}>${srvOpts}</select></div>
-    <div class="k">${titleCase("Connection")}<small class="st-methnote">${cfOnlyNow ? "Not used: Cloudflare is always tested over the web." : "Web gave the higher, steadier upload in tests on a Raspberry Pi. Direct talks to the server in Speedtest's own protocol, like the Speedtest app, and switches to Web by itself if a server doesn't answer."}</small></div>
-    <div class="f"><select name="method"${cfOnlyNow ? " disabled" : ""}>${opt("https", "Web · HTTPS (Recommended)", s.method || "https")}${opt("direct", "Direct · Speedtest Protocol", s.method || "https")}</select></div>
     <div class="k">${titleCase("Test length")}<small>Longer tests are steadier but use more data.</small></div>
     <div class="f"><select name="length">${Object.entries(SPT_LEN).map(([k, [l, sec]]) => opt(k, `${l} · about ${sec} s each way`, s.length)).join("")}</select></div>
     <div class="k">${titleCase("Skip when busy")}<small>A test competes with whoever is using the line, and reads low.</small></div>
@@ -7314,9 +7312,7 @@ function renderSpeedSettings() {
     if (e.target.name === "source") {
       const cfOnly = e.target.value === "cloudflare";
       f.querySelector("[name='ookla_server']").disabled = cfOnly;
-      f.querySelector("[name='method']").disabled = cfOnly;
       f.querySelector(".st-srvnote").textContent = cfOnly ? "Not used: Cloudflare picks its nearest data centre." : "Your provider's own server keeps results from wobbling between servers. A pinned server is still used on days it isn't in the nearby list.";
-      f.querySelector(".st-methnote").textContent = cfOnly ? "Not used: Cloudflare is always tested over the web." : "Web gave the higher, steadier upload in tests on a Raspberry Pi. Direct talks to the server in Speedtest's own protocol, like the Speedtest app, and switches to Web by itself if a server doesn't answer.";
     }
     if (e.target.name === "plan_preset" && e.target.value !== "custom") { f.querySelector("[name='plan_down']").value = e.target.value; f.querySelector("[name='plan_up']").value = e.target.value; }
     if (e.target.name === "plan_down" || e.target.name === "plan_up") {
