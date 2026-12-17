@@ -5125,9 +5125,9 @@ const unknownRow = (unk, total) => unk.bytes ? `<div class="unkrow"><span><i cla
 const downUpKey = `<span class="muted small"><i class="sw s1"></i> down <i class="sw s1 up"></i> up</span>`;
 function topAppsCard(ap) {
   if (!ap) return card("apps", "Top apps", `<p class="muted">Reading app statistics…</p>`, "", "stale");
-  const list = ap.top_apps || [], unk = ap.unknown || { bytes: 0 };
+  const all = ap.top_apps || [], list = all.slice(0, 5), unk = ap.unknown || { bytes: 0 };
   return card("apps", "Top apps", list.length || unk.bytes
-    ? `<div class="hbars">${appRows(list, ap.total)}</div>${unknownRow(unk, ap.total)}<p class="hint">The router lists its top ${list.length + (unk.bytes ? 1 : 0)} only. Click an app to see which devices used it.</p>`
+    ? `<div class="hbars">${appRows(list, ap.total)}</div><p class="hint">${all.length > 5 || unk.bytes ? "The top 5. All Apps lists the rest. " : ""}Click an app to see which devices used it.</p>`
     : `<div class="empty">No app data for this period yet</div>`, list.length ? `${downUpKey}${allBtn("apps")}` : "");
 }
 function topDevicesCard(tr) {
