@@ -3575,19 +3575,6 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 @container nmstage (width < 520px) { .nm-kshort { display: inline; } }
 
 /* Speed Test: the latest test's half-second curve, a curve per result, bufferbloat marks */
-.sp-dialcol { position: relative; z-index: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.sp-curve { width: 100%; max-width: 470px; padding: 0 6px; box-sizing: border-box; }
-.sp-curve-h { font: 600 12px var(--font); color: var(--muted); margin: 0 0 6px; }
-.sp-curve svg { display: block; width: 100%; height: 64px; overflow: visible; cursor: crosshair; }
-.sp-curve path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
-.sp-curve path.d { stroke: var(--series-1); } .sp-curve path.u { stroke: var(--series-2); }
-.sp-curve path.ar { fill: color-mix(in srgb, var(--series-1) 13%, transparent); stroke: none; }
-.sp-curve .cur { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 3 3; opacity: 0; }
-.sp-curve svg:hover .cur { opacity: .8; }
-.sp-curve-k { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; font-size: 12px; color: var(--muted); }
-.sp-curve-k i { display: inline-block; width: 12px; height: 2px; border-radius: 2px; vertical-align: middle; margin: -2px 7px 0 0; }
-.sp-curve-k .d i { background: var(--series-1); } .sp-curve-k .u i { background: var(--series-2); }
-.sp-curve-n { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 .sp-facts .st-bloat { display: block; color: var(--warn); font-weight: 600; }
 .st-spark { display: block; overflow: visible; }
 .st-spark path { fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
@@ -3595,4 +3582,3 @@ form.pw-flash { animation: pwFlash 2.4s ease-out; border-radius: 12px; }
 .st-res td.st-cv { padding-top: 4px; padding-bottom: 4px; cursor: default; }
 .st-res td.bloat { color: var(--warn); cursor: default; }
 .st-blx { font-style: normal; font-weight: 700; font-size: 11px; margin-left: 1px; }
-@container (width < 1180px) { .sp-dialcol { align-items: center; } }

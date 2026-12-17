@@ -6820,31 +6820,6 @@ function sptCurveTip(x) {
   const line = (k, a, p) => (a && a.length ? `${k} ${sptHeldText(a) || "too short to judge"}${p != null ? `; peak ${sptF1(p)}` : ""}` : "");
   return [line("↓ Download", x.down_curve, x.down_peak), line("↑ Upload", x.up_curve, x.up_peak)].filter(Boolean).join("<br>");
 }
-// the latest test, half second by half second, under the dials
-function sptHeroCurve(x) {
-  const d = x?.down_curve || [], u = x?.up_curve || []; SPT.curveRow = x || null;
-  if (d.length < 2 && u.length < 2) return "";
-  const W = 470, H = 64, top = Math.max(1, ...d, ...u) * 1.08;
-  const pts = (a) => a.map((v, i) => [(i / Math.max(1, a.length - 1)) * W, H - (v / top) * H]);
-  const line = (a) => (a.length < 2 ? "" : sptCurve(pts(a)));
-  const key = (k, a, peak) => (a.length ? `<span class="${k}"><i></i>${k === "d" ? "Download" : "Upload"} ${sptHeldText(a) || ""}${peak != null ? ` · peak ${sptF1(peak)}` : ""}</span>` : "");
-  return `<div class="sp-curve"><div class="sp-curve-h">${esc(titleCase("Latest test, every half second"))}</div>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Download and upload speed of the latest test, every half second">
-      <path class="ar" d="${d.length < 2 ? "" : `${line(d)}L${W},${H}L0,${H}Z`}"/><path class="u" d="${line(u)}"/><path class="d" d="${line(d)}"/>
-      <line class="cur" x1="0" x2="0" y1="0" y2="${H}"/></svg>
-    <div class="sp-curve-k">${key("d", d, x.down_peak)}${key("u", u, x.up_peak)}</div>
-    <p class="sp-curve-n">Counts useful data only, so it reads about 3–5% below the router's traffic graph, which also counts packet headers.</p></div>`;
-}
-function sptCurveHover(root) {
-  const svg = $(".sp-curve svg", root), x = SPT.curveRow; if (!svg || !x) return;
-  const d = x.down_curve || [], u = x.up_curve || [], n = Math.max(d.length, u.length), cur = $(".cur", svg);
-  svg.addEventListener("mousemove", (e) => {
-    const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))));
-    const vx = (i / Math.max(1, n - 1)) * 470; cur.setAttribute("x1", vx); cur.setAttribute("x2", vx);
-    sptTip(e, `<b>${(1.5 + (i + 1) * 0.5).toFixed(1)} s into the test</b>${d[i] != null ? `↓ ${sptF1(d[i])} Mbps` : ""}${d[i] != null && u[i] != null ? " · " : ""}${u[i] != null ? `↑ ${sptF1(u[i])} Mbps` : ""}`);
-  });
-  svg.addEventListener("mouseleave", sptTipHide);
-}
 function sptPlan() { const s = state.speed?.settings || {}; return { down: s.plan_down || 100, up: s.plan_up || 100 }; }
 
 async function loadSpeed(render = true) {
@@ -7152,10 +7127,10 @@ function renderSpeedtest() {
 
   root.innerHTML = `<div class="spt">
   <section class="sp-hero ${tone}">
-    <div class="sp-dialcol"><div class="sp-dials">
+    <div class="sp-dials">
       ${spDial("d", "Download", last?.down, plan.down, last ? `${lp("down")}% of plan` : "no test yet")}
       ${spDial("u", "Upload", last?.up, plan.up, last ? `${lp("up")}% of plan` : "no test yet")}
-    </div>${sptHeroCurve(last)}</div>
+    </div>
     <div class="sp-verdict">
       <div class="sp-when">${last ? `Latest Test · ${sptTime(last.t, true)} · ${esc(last.server || "")}${last.via ? ` · ${esc(last.via)}` : ""}` : esc(sptSrc())}<span class="sp-livetag"><i></i>Testing Now</span></div>
       <h2 class="sp-head">${esc(titleCase(verdict[0]))}</h2>
@@ -7212,7 +7187,6 @@ function renderSpeedtest() {
   $$(".sp-dial", root).forEach((f) => spDialSet(f, 0));
   requestAnimationFrame(() => requestAnimationFrame(() => { spDialSet($(".sp-dial.d", root), last?.down); spDialSet($(".sp-dial.u", root), last?.up); spLive(); }));
   sptRunLine();
-  sptCurveHover(root);
   $$("[data-sttip]", root).forEach((el) => { el.addEventListener("mousemove", (e) => sptTip(e, el.dataset.sttip)); el.addEventListener("mouseleave", sptTipHide); });
   sptLine($("#st-ch-speed"), cur, [{ k: "down", c: "d", name: "Download", area: true }, { k: "up", c: "u", name: "Upload" }], { unit: "Mbps", plan: plan.down, h: 260 });
   sptLine($("#st-ch-lat"), cur, [{ k: "loaded", c: "l", name: "Under Load" }, { k: "ping", c: "i", name: "Idle" }], { unit: "ms", h: 230, floor: 20 });
