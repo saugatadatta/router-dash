@@ -30,6 +30,16 @@ The same dashboard as the Windows app, running around the clock in a container:
 The container needs to reach both routers from the Docker host's network (a Raspberry Pi on the TP-Link LAN reaches
 the Jio Gateway through the TP-Link Router). The image runs on `linux/amd64` and `linux/arm64`.
 
+**Host networking.** The stack runs RouterDash on the host's own network (`network_mode: host`) instead of a Docker
+network. On a Raspberry Pi 4 the Docker network's extra hop cost speed tests 5-10%; on the host network they match a
+test run on the Pi itself. RouterDash still answers on port 8765. A Cloudflare Tunnel on the same host can point at
+`http://127.0.0.1:8765`; visitors through it keep their real address and still count as outside. On Docker Desktop
+(Windows, Mac), switch host networking on in its settings, or use `ports: ["8765:8765"]` instead (speed tests then
+read a little low).
+
+To move an existing stack over: in Portainer open the stack, *Editor*, replace the two `ports:` lines with
+`network_mode: host`, then *Update the stack*. Data and passwords stay in the volumes.
+
 ## Updating
 
 Every push to `main` that touches the app builds a new `ghcr.io/saugatadatta/router-dash:latest` (GitHub Actions,
@@ -47,7 +57,7 @@ decrypted (you would enter the passwords again); the vault key without the datab
 |---|---|---|
 | `TZ` | `Asia/Kolkata` | time zone for the timeline and charts |
 | `ROUTERDASH_HOSTS` | (any) | only answer for these Host names, comma-separated (e.g. the Cloudflare Access name) |
-| `ROUTERDASH_PORT` | `8765` | port inside the container |
+| `ROUTERDASH_PORT` | `8765` | port RouterDash answers on (on the host, with host networking) |
 
 ## Running server mode without Docker (for testing)
 

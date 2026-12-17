@@ -7,8 +7,12 @@ services:
     image: ghcr.io/saugatadatta/router-dash:latest
     container_name: routerdash
     restart: unless-stopped
-    ports:
-      - "8765:8765"
+    # On the host's own network: no Docker network in between, so speed tests reach full speed (on a Raspberry Pi 4
+    # the Docker network cost 5-10%). RouterDash answers on port 8765 of the host, as before.
+    # Docker Desktop (Windows, Mac) without host networking switched on: remove this line and use
+    #   ports:
+    #     - "8765:8765"
+    network_mode: host
     environment:
       TZ: Asia/Kolkata
       # Optional: only answer for these Host names (comma-separated), e.g. when published through Cloudflare Access.

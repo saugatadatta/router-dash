@@ -69,13 +69,17 @@ The image `ghcr.io/saugatadatta/router-dash:latest` is public and is rebuilt on 
 1. In Portainer: *Stacks > Add stack > Web editor*, paste [`docker/docker-compose.yml`](docker/docker-compose.yml)
    and deploy. Without Portainer: `docker compose -f docker/docker-compose.yml up -d`.
 2. Open `http://<docker-host>:8765` and [configure](#configure) it.
+
+The stack uses host networking (`network_mode: host`), so speed tests run at full speed instead of losing 5-10% to a
+Docker network. Already running with `ports: - "8765:8765"`? Swap those two lines for `network_mode: host` and update
+the stack. On Docker Desktop (Windows, Mac), see [`docker/README.md`](docker/README.md#set-up-portainer).
 3. To update later: *Update the stack* with *Re-pull image* (or use Watchtower). Settings and passwords stay in the volumes.
 
 | Variable | Default | |
 |---|---|---|
 | `TZ` | `Asia/Kolkata` | time zone for the timeline and charts |
 | `ROUTERDASH_HOSTS` | (any) | only answer for these host names, comma-separated (e.g. your Cloudflare Tunnel name) |
-| `ROUTERDASH_PORT` | `8765` | port inside the container |
+| `ROUTERDASH_PORT` | `8765` | port RouterDash answers on (on the host, with host networking) |
 
 Back up **both** volumes, `routerdash-data` and `routerdash-vault`: the database can't be decrypted without the vault
 key. More in [`docker/README.md`](docker/README.md).
