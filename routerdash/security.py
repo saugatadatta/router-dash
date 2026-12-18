@@ -175,8 +175,11 @@ def findings(tp: dict | None, tp_error: str, jio_details: dict | None, jio_forwa
             f"Every inbound IPv4 connection goes to {sec.get('dmz4_host') or 'one device'}." if sec.get("dmz4") else "", "jio")
         add("jio", "exposure", "bad" if sec.get("dmz6") else "ok", "DMZ (IPv6) " + ("on" if sec.get("dmz6") else "off"),
             f"{sec.get('dmz6_host') or 'One device'} is open to all inbound IPv6." if sec.get("dmz6") else "", "jio")
-        add("jio", "exposure", "warn" if sec.get("upnp") else "ok", "UPnP " + ("on" if sec.get("upnp") else "off"),
-            "Devices can open ports on the gateway by themselves." if sec.get("upnp") else "", "jio")
+        if sec.get("upnp") is None:   # newer firmware hides the UPnP page
+            add("jio", "exposure", "info", "UPnP unknown", "The Jio Gateway's firmware doesn't show its UPnP setting.", "jio")
+        else:
+            add("jio", "exposure", "warn" if sec.get("upnp") else "ok", "UPnP " + ("on" if sec.get("upnp") else "off"),
+                "Devices can open ports on the gateway by themselves." if sec.get("upnp") else "", "jio")
         add("jio", "exposure", "warn" if sec.get("wan_ping") else "ok", "Ping from the internet " + ("answered" if sec.get("wan_ping") else "ignored"), "", "jio")
         off = [k for k, v in (sec.get("protections") or {}).items() if not v]
         add("jio", "exposure", "warn" if off else "ok", "Attack filters " + ("partly off" if off else "all on"),

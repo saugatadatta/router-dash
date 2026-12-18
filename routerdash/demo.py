@@ -1838,6 +1838,13 @@ def _activity_log(limit: int, now: float) -> list:
         if r["trigger"] == "manual":
             out.append({"time": r["t"], "level": "ok" if r["status"] == "ok" else "info", "router": "app", "action": "Speed Test",
                         "detail": f"{r['down']} Mbps down, {r['up']} Mbps up, {r['ping']} ms"})
+    for r in _firmware_log(now):           # the firmware events also go to the Activity Log
+        names = {"jio": "Jio Gateway", "tplink": "TP-Link Router"}
+        if r["kind"] == "changed":
+            out.append({"time": r["time"], "level": "warn", "router": r["router"], "action": "Firmware changed",
+                        "detail": f"{names[r['router']]}: {r['detail'][13:]} → {r['version']}. What changes over the next 7 days is kept in Logs › Firmware."})
+        elif r["kind"] != "first":
+            out.append({"time": r["time"], "level": "warn", "router": r["router"], "action": "Firmware", "detail": f"{r['version']}: {r['detail']}"})
     out = [e for e in out if e["time"] <= now]
     out.sort(key=lambda e: -e["time"])
     return out[:max(1, limit)]
@@ -2162,7 +2169,29 @@ def _ep_logs(a, now):
         return {"entries": _activity_log(limit, now)}
     if src == "tplink":
         return {"entries": _system_log(now)}
-    return 400, {"error": "source must be activity or tplink"}
+    if src == "firmware":
+        return {"entries": _firmware_log(now)}
+    return 400, {"error": "source must be activity, tplink or firmware"}
+
+
+def _firmware_log(now: float) -> list:
+    """Logs > Firmware: the Jio Gateway updated itself two days ago and stopped showing two pages."""
+    day = 86400
+    t_first, t_new = _day_start(_day(now) - 27) + 15.2 * 3600, _day_start(_day(now) - 2) + 1.04 * 3600
+    rows = [
+        {"time": t_first, "router": "jio", "version": "JCO4032_R2.59.1", "kind": "first", "level": "info",
+         "detail": "First version RouterDash saw (when it arrived isn't known)"},
+        {"time": t_first + 9, "router": "tplink", "version": TP_FIRMWARE, "kind": "first", "level": "info",
+         "detail": "First version RouterDash saw (when it arrived isn't known)"},
+        {"time": t_new, "router": "jio", "version": JIO_FIRMWARE, "kind": "changed", "level": "warn", "detail": "Changed from JCO4032_R2.59.1"},
+        {"time": t_new + 4, "router": "jio", "version": JIO_FIRMWARE, "kind": "refused", "level": "warn",
+         "detail": "Doesn't show maptConfiguration.html (MAP-T) - RouterDash shows it as unknown"},
+        {"time": t_new + 191, "router": "jio", "version": JIO_FIRMWARE, "kind": "refused", "level": "warn",
+         "detail": "Doesn't show upnpConfig.html (UPnP) - RouterDash shows it as unknown"},
+        {"time": t_new + 0.6 * day, "router": "jio", "version": JIO_FIRMWARE, "kind": "error", "level": "error",
+         "detail": "Jio router not reachable at http://192.168.29.1: connection timed out"},
+    ]
+    return sorted((r for r in rows if r["time"] <= now), key=lambda r: -r["time"])
 
 
 def _ep_storage_scan(ts: str, now: float):

@@ -37,6 +37,7 @@ from .store import ROUTERS, Store
 from . import security as security_mod
 from . import speedtests
 from . import qlstream
+from . import firmware as firmware_mod
 from . import tplink as tplink_mod
 from . import vpnwatch
 from .tplink import TpLink, TplinkError, rewrite_endpoint
@@ -51,6 +52,11 @@ else:
     activity = ActivityLog(store.path.parent / "activity.jsonl")
     tracker = Tracker(store.path.parent)     # devices seen + the event timeline (see events.py)
 AUTH = auth_mod.Auth(store)                  # optional app sign-in (Settings -> App Sign-In)
+firmware_mod.init(store, activity)           # firmware versions and what changed after each (Logs -> Firmware)
+_JIO_PAGE_NAMES = {"maptConfiguration.html": "MAP-T", "upnpConfig.html": "UPnP"}
+jio_mod.ON_REFUSED = lambda page: firmware_mod.note(
+    "jio", f"Doesn't show {page}" + (f" ({_JIO_PAGE_NAMES[page]})" if page in _JIO_PAGE_NAMES else "")
+    + " - RouterDash shows it as unknown", kind="refused")
 
 
 def _demo_started(ip: str) -> None:
@@ -448,6 +454,24 @@ def _jio_wg_rule_refresh(port: str) -> str:
         return "Jio rule refreshed"
 
 
+def _wg_force_on(tries: int = 4) -> None:
+    """Switch the WireGuard server back on after a restart's "on" step failed (seen 19 Dec 2026: another login took
+    the session between off and on, leaving the server off). Fresh session each try; raises if it never comes on."""
+    last = None
+    for _ in range(tries):
+        time.sleep(3)
+        try:
+            with tplink_client().session() as t:
+                if not (t.call("admin/wireguard?form=config") or {}).get("enable"):
+                    t.wg_set_server(enable=True)
+                if (t.call("admin/wireguard?form=config") or {}).get("enable"):
+                    return
+        except Exception as e:  # noqa: BLE001 - try again with a fresh session
+            last = e
+    raise TplinkError(f"The WireGuard server was switched off for a restart and could not be switched back on ({last}) - "
+                      "turn it on on the WireGuard Server page")
+
+
 WD_CONFIRM = ("jio-ipv6", "tp-ipv6", "jio-rule", "wg-on")   # remote-access checks that must all be OK afterwards
 
 
@@ -470,8 +494,11 @@ def wg_restart(how: str, waited: float = 0) -> dict:
                 raise TplinkError("The WireGuard server is off - the watchdog never turns it on")
             t.wg_set_server(enable=False)
             step("WireGuard server off", True)
-            time.sleep(3)
-            t.wg_set_server(enable=True)
+            try:
+                time.sleep(3)
+                t.wg_set_server(enable=True)
+            except Exception:  # noqa: BLE001 - whatever went wrong, never leave the server off
+                _wg_force_on()          # retry with a fresh session
             back = None
             for _ in range(10):
                 if any(r["interface"].startswith("wg") for r in t.routes()["system"]):
@@ -513,7 +540,17 @@ def _wg_watchdog_loop() -> None:
         try:
             st = wd_status()
             now = time.time()
-            if paused() or not st["enabled"] or _wd["busy"] or now < st["next"] or now < _wd["next_check"]:
+            if paused() or not st["enabled"] or _wd["busy"] or now < _wd["next_check"]:
+                continue
+            due = now >= st["next"]
+            if not due:                                  # between timed restarts: is the server still running?
+                _wd["next_check"] = now + WD_WAIT_RECHECK
+                with tplink_client().session() as t:
+                    on = bool((t.call("admin/wireguard?form=config") or {}).get("enable"))
+                    dead = on and not any(r["interface"].startswith("wg") for r in t.routes()["system"])
+                if dead:                                 # on, but nothing answers: nobody can be connected, restart now
+                    activity.error("tplink", "WireGuard watchdog", "the server is on but its interface is gone - restarting it now")
+                    wg_restart("auto - server stopped")
                 continue
             with tplink_client().session() as t:
                 on = bool((t.call("admin/wireguard?form=config") or {}).get("enable"))
@@ -3278,7 +3315,9 @@ def create_app(port: int) -> Flask:
         if source == "tplink":
             with tplink_client().session() as t:
                 return jsonify(entries=t.system_log())
-        abort(400, "source must be activity or tplink")
+        if source == "firmware":
+            return jsonify(entries=firmware_mod.entries())
+        abort(400, "source must be activity, tplink or firmware")
 
     @app.post("/api/logs/clear")
     def logs_clear():
@@ -3781,6 +3820,7 @@ def _prefetch_details() -> None:
         read_jio_details(fresh=True)
     except Exception as e:  # noqa: BLE001 - the tab shows the error if it is opened
         activity.error("jio", "Read gateway details", str(e)[:200])
+        firmware_mod.note("jio", f"Gateway details: {str(e)[:200]}")
 
 
 def collect(only: str | None = None, prev: dict | None = None) -> dict:
@@ -3805,8 +3845,10 @@ def collect(only: str | None = None, prev: dict | None = None) -> dict:
         _progress[name] = {"state": "error" if failed else "done", "since": t0, "took": took}
         if failed:
             activity.error(name, "Read router", out[name]["error"])
+            firmware_mod.note(name, out[name]["error"])
         else:
             _last_timing[name] = took
+            firmware_mod.observe(name, out[name].get("firmware") or "")
 
     # The two routers are independent, so read them at the same time.
     which = (("tplink", tplink_client),) if only == "tplink" and prev else (("tplink", tplink_client), ("jio", jio_client))
@@ -3935,8 +3977,11 @@ def remote_fix(fix: str) -> str:
     if fix == "wg-restart":
         with tplink_client().session() as t:
             t.wg_set_server(enable=False)
-            time.sleep(3)
-            t.wg_set_server(enable=True)
+            try:
+                time.sleep(3)
+                t.wg_set_server(enable=True)
+            except Exception:  # noqa: BLE001 - never leave the server off
+                _wg_force_on()
         return "WireGuard server restarted"
     if fix == "jio-wireguard-rule":
         return fix_jio_wireguard_rule()
@@ -4010,7 +4055,7 @@ def run_remote_check(auto_fix: bool = False) -> dict | None:
                 res = remote_check()
         prev = (_remote["result"] or {}).get("status")
         _remote.update(result=res, t=time.time())
-        if prev and prev != res["status"]:
+        if (prev and prev != res["status"]) or (not prev and res["status"] == "bad"):
             activity.add("ok" if res["status"] == "ok" else "error", "app", "Remote access check",
                          "all links OK" if res["status"] == "ok" else
                          "; ".join(c["title"] for c in res["checks"] if c["level"] in ("bad", "warn")))

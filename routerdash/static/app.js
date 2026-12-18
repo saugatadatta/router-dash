@@ -88,7 +88,7 @@ const TABS = [
   { id: "parental", label: "Parental Controls", icon: "kid", sub: "TP-Link Router HomeShield: profiles, content filters, bedtime and website lists", group: "Manage" },
   { id: "storage", label: "Storage", icon: "disk", sub: "The TP-Link Router's USB disk: sharing, media server, Time Machine, health scans and logs", group: "Manage" },
   { id: "diag", label: "Diagnostics", icon: "pulse", sub: "Ping, traceroute and route tables, run on the routers themselves - nothing is changed", group: "System" },
-  { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity and the TP-Link system log", group: "System" },
+  { id: "logs", label: "Logs", icon: "logs", sub: "RouterDash activity, the TP-Link system log and firmware history", group: "System" },
   { id: "settings", label: "Settings", icon: "gear", sub: "Router addresses, logins and passwords", group: "System" },
 ];
 
@@ -1130,7 +1130,7 @@ function renderJio(j) {
       meta: "", extra: `<div class="spark" id="spark-jio-mem"></div>` })}
     ${tile({ icon: "fiber", label: "WAN Link", value: "—", valueHtml: jioUptime(wanPort.uptime), tone: j.wan.gpon === "O5" ? "ok" : "warn", cls: "jt",
       extra: `<div class="jt-body">${jioSince(wanPort.uptime, j.read_t)}<div class="jt-line"><span>Now</span><b id="jio-wan-now" class="dirv"><i class="dk dn" title="Download">${ico("down")}</i><span id="jwn-dn">—</span><i class="dk up" title="Upload">${ico("up")}</i><span id="jwn-up">—</span><small>Mbps</small></b></div></div>`,
-      meta: `GPON ${esc(j.wan.gpon || "?")}${j.wan.gpon === "O5" ? " (in service)" : ""} · MAP-T ${j.mapt_enabled ? "on" : "off"}` })}
+      meta: `GPON ${esc(j.wan.gpon || "?")}${j.wan.gpon === "O5" ? " (in service)" : ""} · MAP-T ${j.mapt_enabled == null ? "unknown" : j.mapt_enabled ? "on" : "off"}` })}
     ${tile({ icon: "users", label: "Clients · Jio Gateway", value: j.lan_clients.length, unit: "devices", id: "jio-clients-tile", cls: "jt",
       extra: `<div class="jt-body" id="jio-clients-mini">${jioMini()}</div>`, meta: "Wi-Fi + wired, with a gateway address" })}
   </div>
@@ -1143,7 +1143,7 @@ function renderJio(j) {
     ${card("home", "LAN IPv6", kv([["Gateway address", j.lan_ipv6.address, 1], ["Prefix length", `/${j.lan_ipv6.prefix_len}`], ["Prefix delegation", j.lan_ipv6.prefix_delegation ? "on" : "off"]]))}
   </div>
   <div class="g3 mt">
-    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]), `<span class="row jio-age" id="jio-details-age"></span>`)}
+    ${card("fiber", `Jio Gateway · ${j.model}`, kv([["Role", "Main gateway (ISP)"], ["Firmware", j.firmware], ["Serial", j.serial], ["GPON", j.wan.gpon], ["MAP-T", j.mapt_enabled == null ? "unknown" : j.mapt_enabled ? "on" : "off"], ["WAN uptime", wanPort.uptime]]), `<span class="row jio-age" id="jio-details-age"></span>`)}
     <div class="slot" id="jio-sys"></div>
     <div class="slot" id="jio-lan"></div>
   </div>
@@ -1616,13 +1616,13 @@ function jioSecurityCard(sec) {
   const exposure = [
     { icon: "router", name: "DMZ (IPv4)", what: sec.dmz4 ? `Every inbound IPv4 connection goes to ${sec.dmz4_host || "one device"}` : "No device takes all inbound IPv4", bad: sec.dmz4 },
     { icon: "globe", name: "DMZ (IPv6)", what: sec.dmz6 ? `${sec.dmz6_host || "One device"} is open to all inbound IPv6` : "No device is open to all inbound IPv6", bad: sec.dmz6 },
-    { icon: "link", name: "UPnP", what: sec.upnp ? "Devices can open ports on the gateway by themselves" : "Devices can't open ports by themselves", bad: sec.upnp },
+    { icon: "link", name: "UPnP", what: sec.upnp == null ? "This gateway firmware doesn't show its UPnP setting" : sec.upnp ? "Devices can open ports on the gateway by themselves" : "Devices can't open ports by themselves", bad: !!sec.upnp, unknown: sec.upnp == null },
     { icon: "activity", name: "Ping on WAN", what: sec.wan_ping ? "Answers pings from the internet" : "Silent to pings from the internet", bad: sec.wan_ping },
   ];
   const guards = Object.entries(sec.protections).map(([k, v]) => ({ icon: (PROTECTION_INFO[k] || ["shield"])[0], name: k, what: (PROTECTION_INFO[k] || [, "Blocks this attack"])[1], bad: !v, on: v }));
   const issues = exposure.filter((x) => x.bad).length + guards.filter((x) => x.bad).length, total = exposure.length + guards.length;
   const row = (x, on) => `<li class="${x.bad ? "bad" : ""}"><span class="sicon">${ico(x.icon)}</span>
-      <div><strong>${esc(x.name)}</strong><p>${esc(x.what)}</p></div>${chip(`${x.bad ? "warn" : "ok"} fixed-state`, on ? "on" : "off")}</li>`;
+      <div><strong>${esc(x.name)}</strong><p>${esc(x.what)}</p></div>${chip(`${x.bad ? "warn" : x.unknown ? "" : "ok"} fixed-state`, x.unknown ? "unknown" : on ? "on" : "off")}</li>`;
   const score = `<div class="secscore ${issues ? "warn" : "ok"}"><span class="ring">${ico(issues ? "alert" : "check")}</span>
       <div><strong>${issues ? `${issues} of ${total} need attention` : `All ${total} as recommended`}</strong>
       <p>${issues ? "Highlighted rows differ from the safe setting." : "Nothing is exposed and every attack filter is on."}</p></div></div>`;
@@ -3672,6 +3672,8 @@ async function storageAction(b) {
   return true;
 }
 
+/* Logs > Firmware: what each row is. */
+const FW_KINDS = { changed: ["Firmware Changed", "warn"], first: ["First Seen", "info"], refused: ["Page Hidden", "warn"], error: ["New Error", "bad"] };
 async function loadLogs() {
   const L = state.logs;
   $("#tab-logs").innerHTML = logsShell(true);
@@ -3680,8 +3682,10 @@ async function loadLogs() {
 }
 function logsShell(loading) {
   const L = state.logs;
-  return `<div class="toolbar"><div class="seg" role="group">${[["activity", "RouterDash activity"], ["tplink", "TP-Link system log"]].map(([k, l]) => `<button data-act="logsrc" data-src="${k}" aria-pressed="${k === L.source}">${l}</button>`).join("")}</div>
-    <div class="row"><input id="log-filter" placeholder="Filter…" value="${esc(L.filter)}"><select id="log-level"><option value="">All levels</option>${(L.source === "activity" ? ["ok", "warn", "error", "info"] : ["ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"]).map((l) => `<option${L.level === l ? " selected" : ""}>${l}</option>`).join("")}</select>
+  return `<div class="toolbar"><div class="seg" role="group">${[["activity", "RouterDash activity"], ["tplink", "TP-Link system log"], ["firmware", "Firmware"]].map(([k, l]) => `<button data-act="logsrc" data-src="${k}" aria-pressed="${k === L.source}">${l}</button>`).join("")}</div>
+    <div class="row"><input id="log-filter" placeholder="Filter…" value="${esc(L.filter)}"><select id="log-level"><option value="">${L.source === "firmware" ? "Everything" : "All levels"}</option>${L.source === "firmware"
+      ? Object.entries(FW_KINDS).map(([k, [l]]) => `<option value="${k}"${L.level === k ? " selected" : ""}>${l}</option>`).join("")
+      : (L.source === "activity" ? ["ok", "warn", "error", "info"] : ["ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"]).map((l) => `<option${L.level === l ? " selected" : ""}>${l}</option>`).join("")}</select>
     <button class="btn small" data-act="logs-reload">${ico("refresh")}Reload</button>${L.source === "activity" ? `<button class="btn small danger" data-act="logs-clear">${ico("trash")}Clear</button>` : ""}</div></div>
     <div class="mt" id="log-body">${loading ? `<div class="empty">Loading…</div>` : ""}</div>`;
 }
@@ -3689,8 +3693,16 @@ function renderLogs() {
   const L = state.logs; const el = $("#tab-logs");
   if (!$("#log-body", el)) el.innerHTML = logsShell(false);
   const f = L.filter.toLowerCase();
-  const rows = L.entries.filter((e) => (!L.level || e.level === L.level) && (!f || JSON.stringify(e).toLowerCase().includes(f)));
+  const rows = L.entries.filter((e) => (!L.level || (L.source === "firmware" ? e.kind : e.level) === L.level) && (!f || JSON.stringify(e).toLowerCase().includes(f)));
   const tone = (l) => ({ ok: "ok", error: "bad", warn: "warn", ERROR: "bad", WARNING: "warn", info: "info", NOTICE: "info" }[l] || "neutral");
+  if (L.source === "firmware") {
+    const body = table(["Time", "Where", "Firmware", "What Happened", "Detail"], rows.map((e) => { const [l, tone] = FW_KINDS[e.kind] || [e.kind, "neutral"];
+      return `<tr>${td(new Date(e.time * 1000).toLocaleString())}${td({ tplink: "TP-Link", jio: "Jio" }[e.router] || e.router)}${tdh(`<span class="mono">${esc(e.version)}</span>`)}${tdh(chip(tone, l))}${td(e.detail)}</tr>`; }),
+      "No firmware recorded yet - RouterDash notes each router's version on its next read");
+    $("#log-body", el).innerHTML = card("logs", `${rows.length} of ${L.entries.length} entries`, body
+      + `<p class="hint">Kept apart from the activity log, so Clear there doesn't remove it. After a firmware change, RouterDash records each new kind of read error here for 7 days, and any page the new firmware stops showing.</p>`);
+    return;
+  }
   const body = L.source === "activity"
     ? table(["Time", "Result", "Where", "Action", "Detail"], rows.map((e) => `<tr>${td(new Date(e.time * 1000).toLocaleString())}${tdh(chip(tone(e.level), e.level))}${td({ tplink: "TP-Link", jio: "Jio", app: "App" }[e.router] || e.router)}${td(e.action)}${td(e.detail)}</tr>`), "No activity recorded yet")
     : table(["Time", "Level", "Type", "Message"], rows.map((e) => `<tr>${td(e.time)}${tdh(chip(tone(e.level), e.level))}${td(e.type)}${td(e.message)}</tr>`), "The router log is empty");

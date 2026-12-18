@@ -26,6 +26,9 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RouterDash"
 # which frees the gateway's single admin slot for its own web page.
 IDLE_LOGOUT = 120
 _SHARED: dict = {"s": None, "key": None, "last": 0.0}
+# Called with the page name when the gateway refuses an optional page while the session is fine (set by app.py to
+# record it against the gateway's firmware).
+ON_REFUSED = None
 
 
 class JioError(Exception):
@@ -239,20 +242,36 @@ class Jio:
                 if text is not None:
                     cache[name] = text
 
-    def page(self, name: str, fresh: bool = False) -> str:
-        """fresh=True for reads that come right before a change: their form token must be the newest one."""
+    def page(self, name: str, fresh: bool = False, optional: bool = False) -> str:
+        """fresh=True for reads that come right before a change: their form token must be the newest one.
+        optional=True for a page some firmware refuses while the session is fine (Jio R2.61 answers 401 for
+        maptConfiguration.html and upnpConfig.html): when a known-good page still reads, the refusal returns ""
+        instead of logging in again and failing the whole read. A session that really dropped logs in again as usual."""
         cached = self.__dict__.get("_cache", {}).pop(name, None)
         if cached is not None and not fresh:
             return cached
         r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
+        if optional and not _logged_in(r.text) and self._session_ok():
+            if ON_REFUSED:
+                ON_REFUSED(name)
+            return ""
         if not _logged_in(r.text):
             # The kept session expired, or another admin login (the gateway's own page, another RouterDash) took
             # the single admin slot: the gateway then answers 401 or a logged-out page. Log in again once, retry.
             self._relogin()
             r = self.s.get(self.cgi, params={"page": name}, headers={"Referer": self.cgi}, timeout=20)
         if not _logged_in(r.text):
+            if optional:
+                return ""
             raise JioError(f"Jio session dropped while reading {name}")
         return r.text
+
+    def _session_ok(self) -> bool:
+        """Is the session still signed in? deviceStatus.html reads on every firmware seen so far."""
+        try:
+            return _logged_in(self.s.get(self.cgi, params={"page": "deviceStatus.html"}, headers={"Referer": self.cgi}, timeout=20).text)
+        except requests.RequestException:
+            return False
 
     def post(self, data: dict, referer_page: str, ajax: bool = False) -> str:
         self.__dict__.get("_cache", {}).clear()       # a change makes prefetched pages stale
@@ -280,7 +299,8 @@ class Jio:
         rules = self.rules()
         services = self.services()
         lan6 = form_values(self.page("lanIPv6Config.html"))
-        mapt = form_values(self.page("maptConfiguration.html"))
+        mapt_html = self.page("maptConfiguration.html", optional=True)
+        mapt = form_values(mapt_html) if mapt_html else {}
         stats = self.statistics()
 
         return {
@@ -290,7 +310,7 @@ class Jio:
             "wan": _wan_info(wan),
             "lan_ipv6": {"address": lan6.get("StaticIp", ""), "prefix_len": lan6.get("PrefixLength", ""),
                           "prefix_delegation": lan6.get("prefixDelegation") == "1"},
-            "mapt_enabled": mapt.get("enable") == "1",
+            "mapt_enabled": (mapt.get("enable") == "1") if mapt_html else None,     # None: the gateway didn't show it
             "lan_clients": _lease_rows(lan_clients),
             "wifi": [{"ssid": r[0], "security": r[1]} for r in wifi if r],
             "ipv4_rules": rules["ipv4"],
@@ -360,7 +380,8 @@ class Jio:
         wifi_clients = table_rows(self.page("wirelessClients.html"))
         dmz4 = form_values(self.page("dmzHost.html"))
         dmz6 = form_values(self.page("dmzV6Host.html"))
-        upnp = form_values(self.page("upnpConfig.html"))
+        upnp_html = self.page("upnpConfig.html", optional=True)      # refused by firmware R2.61
+        upnp = form_values(upnp_html) if upnp_html else {}
         tm_html = self.page("dateAndTime.html")
         tm, tmf = label_values(tm_html), form_values(tm_html)
         lan = label_values(self.page("lanStatus.html"))
@@ -384,7 +405,7 @@ class Jio:
             "security": {
                 "dmz4": dmz4.get("dmz.enableDmz") == "1", "dmz4_host": dmz4.get("dmz.ipAddr", ""),
                 "dmz6": dmz6.get("dmz6.enableDmz") == "1", "dmz6_host": dmz6.get("dmz6.ipAddr", ""),
-                "upnp": upnp.get("upnpEnable") == "1",
+                "upnp": (upnp.get("upnpEnable") == "1") if upnp_html else None,   # None: the gateway didn't show it
                 "wan_ping": atk.get("ExternalPing") == "1",
                 "protections": {"Smurf": atk.get("SmurfAttack") == "1", "Ping of death": atk.get("PodAttack") == "1",
                                 "Fraggle": atk.get("FraggleAttack") == "1", "DNS amplification": atk.get("DnsAmpAttack") == "1"},
