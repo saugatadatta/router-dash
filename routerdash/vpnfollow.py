@@ -1,4 +1,4 @@
-"""VPN Merge: follow a device by its name when it comes back with a new random MAC.
+"""Follow a device by its name when it comes back with a new random MAC - for VPN Merge and Parental Controls.
 
 Phones, tablets and many newer devices use a private (random) MAC address, often a different one for each Wi-Fi
 network or a new one every so often. VPN Merge lists devices by MAC, so a phone that reconnects with a new one drops
@@ -14,7 +14,9 @@ Android and others keep one private address per Wi-Fi network, so a phone that m
 networks has two addresses, both still in use: each address's network is remembered (aps) and one per network is kept.
 
 Only private MACs are ever added or removed: a real hardware MAC is a different device even with the same name. Blank,
-"Unknown" and MAC-like names are never matched. Pure functions: the caller reads the router and applies the plan.
+"Unknown" and MAC-like names are never matched, nor two devices of different known types (a phone and a laptop that
+share a name). Pure functions: the caller reads the router and applies the plan. Parental Controls uses the same plan,
+with its profiles in place of tunnels (server_key = profile id, enabled always True).
 """
 from __future__ import annotations
 
@@ -39,6 +41,15 @@ def private(mac: str) -> bool:
         return bool(int(m[:2], 16) & 0x02)
     except ValueError:
         return False
+
+
+_GENERIC_TYPE = {"", "other", "others", "unknown", "--"}
+
+
+def same_type(a: str, b: str) -> bool:
+    """Types agree, or one of them isn't known (a new address is often typed later than its name)."""
+    a, b = (a or "").strip().casefold(), (b or "").strip().casefold()
+    return a in _GENERIC_TYPE or b in _GENERIC_TYPE or a == b
 
 
 def name_key(name: str) -> str:
@@ -87,7 +98,8 @@ def plan(assigned: list, candidates: list, seen: dict, now: float, dismissed: di
         if not k or k not in groups:
             continue
         # the tunnel to copy: from the entry with this name that was online most recently (a listed one still online wins)
-        ok = [(mm, a) for mm, a in groups[k] if not a.get("stale") and (profiles is None or a.get("server_key") in profiles)]
+        ok = [(mm, a) for mm, a in groups[k] if not a.get("stale") and (profiles is None or a.get("server_key") in profiles)
+              and same_type(c.get("type", ""), a.get("type", ""))]
         if not ok:
             continue
         src_mac, src = max(ok, key=lambda x: (x[0] in online, seen.get(x[0], 0)))

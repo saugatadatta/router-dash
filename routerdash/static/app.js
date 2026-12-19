@@ -2186,7 +2186,8 @@ function vfCtl() {
       Phones, tablets and many newer devices join with a private (random) address, sometimes a new one for each Wi-Fi network.
       VPN Merge lists devices by address, so a new one drops the device out of its tunnel.
       <span class="vf-p">When a device listed here comes back with a new private address and the same name, RouterDash adds it
-      to the same tunnel with the same VPN Access within about 30 s.</span>
+      to the same tunnel with the same VPN Access (on or off) within about 30 s - as long as the type matches too, so a phone
+      never follows a laptop with the same name.</span>
       <span class="vf-p">One address is kept for each Wi-Fi network the device uses (5G, 2.4G, guest), so moving between them never
       drops it out of the tunnel. An address is removed 10 min after the device starts using a newer one on the same network,
       or when a name has more than 3 addresses (the one unused longest goes).</span>
@@ -5748,6 +5749,37 @@ async function loadParental() {
   try { state.pc = await api("/api/parental"); state.pcError = null; } catch (e) { state.pcError = e.message; }
   renderParental();
   loadPcg();
+  loadPcf();
+}
+/* ---- Follow by Name: a device in a profile that comes back with a new private address joins the same profile again ---- */
+async function loadPcf() {
+  try { state.pcf = await api("/api/parental/follow"); } catch { state.pcf = null; }
+  drawPcf();
+}
+function drawPcf() {
+  const c = $("#pcf-ctl"); if (c) { c.innerHTML = pcfCtl(); fillIcons(c); }
+  const l = $("#pcf-log"); if (l) { const open = l.querySelector("details")?.open; l.innerHTML = pcfLog(open); fillIcons(l); }
+}
+setInterval(() => { if (state.tab === "parental" && !document.hidden && state.pcf) loadPcf(); }, 20000);
+function pcfCtl() {
+  const f = state.pcf; if (!f) return "";
+  return `<button class="switch${f.on ? " on" : ""}" role="switch" aria-checked="${f.on}" aria-label="Follow Devices by Name" data-act="pc-follow" data-on="${f.on}"><i></i></button>
+    <span class="vf-lbl">Follow by Name</span><button type="button" class="wx-q${state.pcfHelp ? " on" : ""}" data-act="pc-follow-help" aria-expanded="${!!state.pcfHelp}" aria-controls="pcf-pop" aria-label="What is Follow by Name?">?</button>
+    ${state.pcfHelp ? `<div class="wx-pop vf-pop" id="pcf-pop" role="note"><b>Follow Devices by Name</b>
+      Phones, tablets and many newer devices join with a private (random) address, sometimes a new one for each Wi-Fi network.
+      A profile lists devices by address, so a new one slips out of the profile's filters, bedtime and pause.
+      <span class="vf-p">When a device in a profile comes back with a new private address, the same name and the same type, RouterDash
+      adds it to that profile within about 20 s.</span>
+      <span class="vf-p">One address is kept for each Wi-Fi network the device uses. An address is removed 10 min after the device starts
+      using a newer one on the same network, or when a name has more than 3 addresses (the one unused longest goes).</span>
+      <span class="vf-p">Real hardware addresses, blank or "Unknown" names, devices already in another profile and any address you take out
+      of a profile yourself are left alone. The guest profile is filled by the Guest Network Profile below.</span></div>` : ""}`;
+}
+function pcfLog(open = false) {
+  const f = state.pcf; if (!f || !f.history?.length) return "";
+  const tone = { ok: "ok", error: "bad", warn: "warn" };
+  return `<details class="pcf-log"${open ? " open" : ""}><summary>${ico("clock")}Follow by Name Log <span class="muted">· ${f.history.length} recent</span></summary>
+    <ul>${f.history.map((h) => `<li class="${tone[h.level] || ""}"><span class="muted small">${esc(vwAgo(h.t))}</span><span>${esc(h.text)}</span></li>`).join("")}</ul></details>`;
 }
 /* ---- Guest Wi-Fi: the router filters by device, not network, so RouterDash keeps one profile filled with everyone
    on the guest Wi-Fi. ---- */
@@ -5828,8 +5860,9 @@ function renderParental() {
       ["Blocked websites", `up to ${L.websites} per profile`], ["Always allowed", `up to ${L.allowed} per profile`]])}
     <p class="hint">Daily time limits and per-app limits aren't in the router's web interface (they need the TP-Link Tether app and HomeShield Pro), so they aren't here.</p>`);
   el.innerHTML = `<div class="g3">
-      ${card("users", "Profiles", table(["Profile", "Devices", "Content filters", "Bedtime", "Internet", ""], rows, "No profiles yet - add one for each person whose devices you want to manage"),
-        `<span class="row">${reload}${add}</span>`, "span2")}
+      ${card("users", "Profiles", table(["Profile", "Devices", "Content filters", "Bedtime", "Internet", ""], rows, "No profiles yet - add one for each person whose devices you want to manage")
+        + `<div id="pcf-log">${pcfLog()}</div>`,
+        `<span class="row"><span class="vf-ctl" id="pcf-ctl">${pcfCtl()}</span>${reload}${add}</span>`, "span2")}
       ${about}
     </div><div class="mt" id="pc-guest">${pcgCard()}</div><div class="pcp-list">${ps.map((p) => `<div class="pcp-slot" id="pcp-${esc(p.id)}">${pcPanel(p)}</div>`).join("")}</div>`;
   applyMeters(el); pcWire(el); pcLoadReports();
@@ -6107,6 +6140,10 @@ async function parentalAction(b) {
       if (on && !(await confirmBox("Guest Wi-Fi parental controls", `Every device that joins the guest Wi-Fi is added to ${pname}, so its filters, bedtime and pause apply. Each add and remove is a save on the TP-Link Router, and each is logged. Devices RouterDash added are removed after ${keep} days away.`, "Turn on"))) return true;
       run(async () => { state.pcg = await api("/api/parental/guest", { on, profile, keep_days: keep }); drawPcg(); toast(on ? `Guest Wi-Fi goes into ${pname}` : "Guest Wi-Fi: off"); }); return true; }
     case "pc-reload": run(async () => { await loadParental(); await pcLoadReports(true); }); return true;
+    case "pc-follow": { const on = b.dataset.on !== "true";
+      run(async () => { state.pcf = await api("/api/parental/follow", { on }); drawPcf();
+        toast(on ? "Follow by Name is on: devices back with a new private address rejoin their profile" : "Follow by Name is off"); }); return true; }
+    case "pc-follow-help": state.pcfHelp = !state.pcfHelp; drawPcf(); return true;
     case "pc-sel": $(`#pcp-${b.dataset.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }); return true;
     case "pc-new": pcDialog(null); return true;
     case "pc-edit": if (prof) pcDialog(prof); return true;

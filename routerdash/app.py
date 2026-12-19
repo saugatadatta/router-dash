@@ -686,6 +686,12 @@ def _pcg_round() -> None:
             if m not in _pcg["noted"]:
                 notes.append(("info", f"{name} ({m}) is on the guest Wi-Fi but already in {others[d['owner']]} - left there"))
             continue
+        fo = _pcf_name_owner(d.get("name") or name, d.get("type", "")) if vpnfollow.private(m) else ""
+        if fo and fo in others:
+            if m not in _pcg["noted"]:
+                notes.append(("info", f"{name} ({m}) is on the guest Wi-Fi, but a device with its name is in {others[fo]} - "
+                                      "Follow by Name puts it there instead"))
+            continue
         add.append(m)
     keep = s["keep_days"] * 86400
     why = {m: f"not on the guest Wi-Fi for {s['keep_days']} days"
@@ -725,6 +731,122 @@ def _pcg_round() -> None:
         _pcg["seen_saved"] = now
 
 
+# ---- Parental Controls: follow devices by name ----------------------------------------------------------------
+# The same rules as VPN Merge's Follow by Name (vpnfollow.plan), with profiles in place of tunnels: a device in a profile
+# that comes back with a new private MAC (same name, same type) is added to that profile, and its old offline address is
+# removed 10 min after it starts using the new one on the same Wi-Fi network. The guest profile is left to the guest sync.
+PCF_HISTORY = 60
+_pcf: dict = {"seen": {}, "waiting": {}, "error_until": 0.0}
+
+
+def pcf_settings() -> dict:
+    s = dict(store.load().get("pc_follow") or {})
+    s.setdefault("on", True)
+    s.setdefault("dismissed", {})   # MAC -> when you took it out of a profile in RouterDash (not added back by name for 30 days)
+    s.setdefault("added", {})       # MAC -> when RouterDash added it by name
+    s.setdefault("aps", {})         # MAC -> the Wi-Fi network it was last used on
+    s.setdefault("history", [])
+    return s
+
+
+def _pcf_log(level: str, text: str, s: dict) -> None:
+    activity.add(level, "tplink", "Parental Controls: Follow by Name", text)
+    s["history"] = ([{"t": time.time(), "level": level, "text": text}] + s["history"])[:PCF_HISTORY]
+
+
+def _pcf_guest_profile() -> str:
+    g = pcg_settings()
+    return g["profile"] if g["on"] else ""
+
+
+def _pcf_name_owner(name: str, type_: str = "") -> str:
+    """The profile (not the guest one) that holds a device with this name and type, from the last read - '' if none."""
+    k = vpnfollow.name_key(name)
+    pc, gp = _pcg["pc"], _pcf_guest_profile()
+    if not k or not pc or not pcf_settings()["on"]:
+        return ""
+    ids = {p["id"] for p in pc["profiles"]} - {gp}
+    return next((d["owner"] for d in pc["devices"] if d.get("owner") in ids and vpnfollow.name_key(d.get("name", "")) == k
+                 and vpnfollow.same_type(type_, d.get("type", ""))), "")
+
+
+def _pcf_round() -> None:
+    s = pcf_settings()
+    now = time.time()
+    if not s["on"] or now < _pcf["error_until"] or now - (_live.get("clients_t") or 0) > 60:
+        _pcf["waiting"] = {} if not s["on"] else _pcf["waiting"]
+        return
+    pc = _pcg["pc"]
+    if pc is None or now - _pcg["pc_t"] > PCG_READ_EVERY:
+        with tplink_client().session() as t:
+            pc = t.parental()
+        _pcg["pc"], _pcg["pc_t"] = pc, now
+    gp = _pcf_guest_profile()
+    profs = {p["id"]: p for p in pc["profiles"] if p["id"] != gp}
+    listed = {d["mac"]: d for d in pc["devices"]}
+    assigned = [{"mac": d["mac"], "raw_mac": d["mac"].replace(":", "-"), "name": d.get("name", ""), "type": d.get("type", ""),
+                 "server_key": d["owner"], "enabled": True} for d in pc["devices"] if d.get("owner") in profs]
+    live = [{"mac": tplink_mod._mac(c["mac"]), "raw_mac": tplink_mod._mac(c["mac"]).replace(":", "-"), "name": c.get("name", ""),
+             "type": c.get("type", ""), "online": True, "ap": _vf_ap(c)} for c in (_live["clients"] or []) if c.get("mac")]
+    s["dismissed"] = vpnfollow.prune_dismissed(s["dismissed"], now)
+    aps_before = dict(s["aps"])
+    p = vpnfollow.plan(assigned, live, _pcf["seen"], now, s["dismissed"], set(profs), aps=s["aps"])
+    in_any = {x["id"] for x in pc["profiles"]}
+    # the router must list a device before a profile can hold it; one already in a profile (the guest one too) stays there
+    p["add"] = [a for a in p["add"] if a["mac"] in listed and listed[a["mac"]].get("owner") not in in_any]
+    _pcf["waiting"] = p["waiting"]
+    mine = {a["mac"] for a in assigned} | {a["mac"] for a in p["add"]}
+    s["aps"] = {m: v for m, v in s["aps"].items() if m in mine}
+    if not p["add"] and not p["remove"]:
+        if s["aps"] != aps_before:
+            s2 = pcf_settings()
+            s2["aps"] = s["aps"]
+            store.set_value("pc_follow", s2)
+        return
+    changes: dict = {}
+    for a in p["add"]:
+        changes.setdefault(a["server_key"], {"add": [], "remove": []})["add"].append(a)
+    for r in p["remove"]:
+        changes.setdefault(r["server_key"], {"add": [], "remove": []})["remove"].append(r)
+    with tplink_client().session() as t:
+        for pid, ch in changes.items():
+            prof = profs.get(pid)
+            if not prof:
+                continue
+            drop = {r["mac"] for r in ch["remove"]}
+            new = [m for m in prof["devices"] if m not in drop]
+            room = pc["limits"]["devices"] - len(new)
+            adds = ch["add"][:max(room, 0)]
+            for a in ch["add"][len(adds):]:
+                _pcf_log("warn", f"{prof['name']} is full ({pc['limits']['devices']} devices) - couldn't add {a['name']}'s new address {a['mac']}", s)
+            new += [a["mac"] for a in adds if a["mac"] not in new]
+            try:
+                t.parental_save({**prof, "devices": new})
+            except Exception as e:  # noqa: BLE001 - log it; the next round tries again
+                _pcf_log("error", f"Couldn't update {prof['name']}: {str(e)[:160]}", s)
+                continue
+            for a in adds:
+                s["added"][a["mac"]] = now
+                on = f" on {a['ap']} Wi-Fi" if a.get("ap") else ""
+                _pcf_log("ok", f"{a['name']} came back with a new private address {a['mac']}{on} - added it to {prof['name']}, like {a['from_mac']}", s)
+            for r in ch["remove"]:
+                s["added"].pop(r["mac"], None)
+                mins = round(r["offline_for"] / 60)
+                _pcf_log("ok", (f"Removed {r['name']}'s old {r['ap']} address {r['mac']} from {prof['name']} - on {r['ap']} Wi-Fi it now uses {r['newer']} (offline {mins} min)"
+                                if r["why"] == "replaced" else
+                                f"Removed {r['name']}'s address {r['mac']} from {prof['name']} - unused for {mins} min, and only the {vpnfollow.KEEP} most recent addresses per name are kept"), s)
+        _pcg["pc"], _pcg["pc_t"] = t.parental(), time.time()
+    s2 = pcf_settings()                   # keep a switch flipped meanwhile
+    s2.update(added=s["added"], dismissed=s["dismissed"], aps=s["aps"], history=s["history"])
+    store.set_value("pc_follow", s2)
+    _invalidate()
+
+
+def pcf_status() -> dict:
+    s = pcf_settings()
+    return {"on": s["on"], "history": s["history"][:20], "waiting": _pcf["waiting"] if s["on"] else {}, "aps": s["aps"]}
+
+
 def _pc_guest_loop() -> None:
     time.sleep(15)
     while True:
@@ -734,6 +856,14 @@ def _pc_guest_loop() -> None:
         except Exception as e:  # noqa: BLE001 - log it, wait a while, try again
             _pcg["error_until"] = time.time() + 300
             _pcg_log("error", f"Couldn't update the profile: {str(e)[:160]} - trying again in 5 min")
+        try:
+            if not paused():
+                _pcf_round()
+        except Exception as e:  # noqa: BLE001 - log it, wait a while, try again
+            _pcf["error_until"] = time.time() + 300
+            s = pcf_settings()
+            _pcf_log("error", f"Couldn't check profiles: {str(e)[:160]} - trying again in 5 min", s)
+            store.set_value("pc_follow", s)
         for _ in range(PCG_EVERY):
             if _pcg["kick"]:
                 break
@@ -2925,6 +3055,21 @@ def create_app(port: int) -> Flask:
         _pcg["kick"] = on
         return jsonify(pcg_status())
 
+    @app.get("/api/parental/follow")
+    def parental_follow_get():
+        return jsonify(pcf_status())
+
+    @app.post("/api/parental/follow")
+    def parental_follow_set():
+        on = bool((request.get_json() or {}).get("on"))
+        s = pcf_settings()
+        if s["on"] != on:
+            s["on"] = on
+            _pcf_log("info", "Switched on: devices that come back with a new private address join their profile again" if on
+                     else "Switched off by you - addresses already added stay in their profiles", s)
+            store.set_value("pc_follow", s)
+        return jsonify(pcf_status())
+
     @app.get("/api/parental/<oid>/details")
     def parental_details(oid):
         if not re.fullmatch(r"\d{1,6}", oid):
@@ -2937,8 +3082,16 @@ def create_app(port: int) -> Flask:
     def parental_save():
         prof = (request.get_json() or {}).get("profile") or {}
         with tplink_client().session() as t:
+            before = next((p["devices"] for p in t.parental()["profiles"] if p["id"] == str(prof.get("id") or "-1")), [])
             t.parental_save(prof)
             out = t.parental()
+        taken = set(before) - {tplink_mod._mac(m) for m in prof.get("devices") or []}
+        if taken:                                   # taken out by you: Follow by Name won't add them back by name
+            fs = pcf_settings()
+            fs["dismissed"].update({m: time.time() for m in taken})
+            fs["added"] = {m: v for m, v in fs["added"].items() if m not in taken}
+            store.set_value("pc_follow", fs)
+        _pcg["pc"], _pcg["pc_t"] = out, time.time()
         bt = prof.get("bedtime") or {}
         note(f"{prof.get('name', '')} ({'new' if str(prof.get('id') or '-1') == '-1' else 'edited'}) · "
              f"{len(prof.get('devices') or [])} device(s) · {len(prof.get('categories') or [])} filter(s) · "

@@ -1619,6 +1619,15 @@ def _parental_guest(now: float) -> dict:
             "history": [{"t": now - a, "level": lv, "text": tx} for a, lv, tx in H], "every": 20}
 
 
+def _parental_follow(now: float) -> dict:
+    """Parental Controls > Follow by Name as a demo visitor sees it: a tablet came back with a new private address."""
+    H = [(9 * 60, "ok", "Removed Kids Tablet's old 5G address 7C:14:E8:61:2A:F0 from Kids - on 5G Wi-Fi it now uses 9A:3D:52:E0:14:6B (offline 10 min)"),
+         (19 * 60, "ok", "Kids Tablet came back with a new private address 9A:3D:52:E0:14:6B on 5G Wi-Fi - added it to Kids, like 7C:14:E8:61:2A:F0"),
+         (2 * 86400, "ok", "Teen Phone came back with a new private address 6E:81:0C:3F:A2:D7 on 2.4G Wi-Fi - added it to Teen, like 5E:22:91:B0:7C:44"),
+         (9 * 86400, "info", "Switched on: devices that come back with a new private address join their profile again")]
+    return {"on": True, "history": [{"t": now - a, "level": lv, "text": tx} for a, lv, tx in H], "waiting": {}, "aps": {}}
+
+
 def _parental_details(oid: str, now: float):
     p = next((x for x in _PC_PROFILES if x["id"] == oid), None)
     if p is None:
@@ -2273,6 +2282,7 @@ _ROUTES = {
                                                          "g5": {"ref": -42.0, "n": 3.3, "cal": ""}}},
     "/api/parental": lambda a, now: _parental(now),
     "/api/parental/guest": lambda a, now: _parental_guest(now),
+    "/api/parental/follow": lambda a, now: _parental_follow(now),
     "/api/security": lambda a, now: _security(now),
     "/api/settings": _ep_settings,
     "/api/speedtest": lambda a, now: _speedtest(a, now),
